@@ -15,13 +15,14 @@ const (
 	AlgR2Affine                        // R2: single-state affine recurrence via binary exponentiation O(log(k+1))/chunk
 	AlgR3LinRec2                       // R3: 2-state affine linear recurrence via binary exponentiation O(log(k+1))/chunk
 	AlgR4FloatExact                    // R4: exact IEEE-754 dyadic/integer float reductions (#58/#60)
+	AlgR5ArrRed                        // R5: read-only dense integer array repeated reduction O(nm) -> O(n) per chunk
 	AlgDryRun                          // Analyze & record telemetry only; do not attach AlgPlan or emit fast path
 	AlgTrace                           // Emit runtime execution/fallback counter updates (diagnostic mode)
 
-	AlgDefault = AlgEnabled | AlgR1ArithRed | AlgR2Affine | AlgR3LinRec2 | AlgR4FloatExact
+	AlgDefault = AlgEnabled | AlgR1ArithRed | AlgR2Affine | AlgR3LinRec2 | AlgR4FloatExact | AlgR5ArrRed
 )
 
-// ParseAlgFlags parses MOELUA_JIT_ALG ("", "all", "default", "off", "0", "dry", "r1", "r2", "r3", "r4", "floatred",
+// ParseAlgFlags parses MOELUA_JIT_ALG ("", "all", "default", "off", "0", "dry", "r1", "r2", "r3", "r4", "floatred", "r5", "arrred",
 // or comma-separated combinations like "r1,dry") plus optional diagnostic trace mode.
 func ParseAlgFlags(spec string, diag bool) AlgFlags {
 	s := strings.TrimSpace(strings.ToLower(spec))
@@ -46,13 +47,15 @@ func ParseAlgFlags(spec string, diag bool) AlgFlags {
 				f |= AlgEnabled | AlgR3LinRec2
 			case "r4", "floatred":
 				f |= AlgEnabled | AlgR4FloatExact
+			case "r5", "arrred":
+				f |= AlgEnabled | AlgR5ArrRed
 			case "dry", "dryrun":
 				f |= AlgDryRun
 			case "trace", "diag":
 				f |= AlgTrace
 			}
 		}
-		if f&AlgDryRun != 0 && f&(AlgR1ArithRed|AlgR2Affine|AlgR3LinRec2|AlgR4FloatExact) == 0 {
+		if f&AlgDryRun != 0 && f&(AlgR1ArithRed|AlgR2Affine|AlgR3LinRec2|AlgR4FloatExact|AlgR5ArrRed) == 0 {
 			f |= AlgDefault
 		}
 	}
@@ -71,6 +74,7 @@ const (
 	AlgR2AffineRecur
 	AlgR3LinRec2Recur
 	AlgR4ExactFloatRed
+	AlgR5DenseIntArrRed
 )
 
 func (k AlgKind) String() string {
@@ -83,6 +87,8 @@ func (k AlgKind) String() string {
 		return "R3"
 	case AlgR4ExactFloatRed:
 		return "R4"
+	case AlgR5DenseIntArrRed:
+		return "R5"
 	default:
 		return "none"
 	}
@@ -201,6 +207,14 @@ type AlgPlan struct {
 	R4Offset int64
 	R4Slot   SlotAddFInv
 
+	// R5: read-only dense integer array repeated reduction O(nm) -> O(n) per chunk.
+	R5ArrVal     ValID
+	R5LoVal      ValID
+	R5HiVal      ValID
+	R5ScaleConst bool
+	R5ScaleImm   int64
+	R5ScaleVal   ValID
+
 	MinSteps int64
 	Trace    bool
 	Summary  string
@@ -243,6 +257,7 @@ type AlgReport struct {
 	R2        AlgRuleStats
 	R3        AlgRuleStats
 	R4        AlgRuleStats
+	R5        AlgRuleStats
 	Decisions []AlgDecision
 }
 
@@ -262,11 +277,14 @@ func (r *AlgReport) RecordDecision(d AlgDecision) {
 			r.R3.addReject(d.Reason)
 		case AlgR4ExactFloatRed:
 			r.R4.addReject(d.Reason)
+		case AlgR5DenseIntArrRed:
+			r.R5.addReject(d.Reason)
 		default:
 			r.R1.addReject(d.Reason)
 			r.R2.addReject(d.Reason)
 			r.R3.addReject(d.Reason)
 			r.R4.addReject(d.Reason)
+			r.R5.addReject(d.Reason)
 		}
 	}
 }
@@ -286,6 +304,8 @@ func (r *AlgReport) RecordEmit(kind AlgKind, codeBytes int, rej AlgRejectReason)
 		st = &r.R3
 	case AlgR4ExactFloatRed:
 		st = &r.R4
+	case AlgR5DenseIntArrRed:
+		st = &r.R5
 	default:
 		return
 	}
@@ -682,13 +702,19 @@ func AnalyzeAlgPlan(reg *LoopRegion, flags AlgFlags, sink *AlgReport) {
 	if reg == nil {
 		return
 	}
-	if flags&AlgEnabled == 0 || flags&(AlgR1ArithRed|AlgR2Affine|AlgR3LinRec2|AlgR4FloatExact) == 0 {
+	if flags&AlgEnabled == 0 || flags&(AlgR1ArithRed|AlgR2Affine|AlgR3LinRec2|AlgR4FloatExact|AlgR5ArrRed) == 0 {
 		if sink != nil {
 			sink.RecordDecision(AlgDecision{EntryPC: reg.EntryPC, Reason: AlgRejectDisabled})
 		}
 		return
 	}
 	t0 := time.Now()
+	if reg.Kind == LoopForInt && reg.HasInnerFor && !reg.HasInnerWhile && len(reg.Blocks) == 4 {
+		if flags&AlgR5ArrRed != 0 {
+			tryAnalyzeR5(reg, flags, sink, t0)
+		}
+		return
+	}
 	if reg.Kind != LoopForInt || reg.HasInnerFor || reg.HasInnerWhile || len(reg.Blocks) != 1 || reg.Blocks[0].Term.Kind != TermBackedge {
 		if sink != nil {
 			sink.RecordDecision(AlgDecision{EntryPC: reg.EntryPC, Reason: AlgRejectNotSingleBlockFor})
@@ -1520,6 +1546,456 @@ func tryAnalyzeR4(reg *LoopRegion, flags AlgFlags, sink *AlgReport, t0 time.Time
 	if sink != nil {
 		sink.RecordDecision(*dec)
 		sink.R4.CompileNs += uint64(dec.CompileNs)
+	}
+	return true
+}
+
+// tryAnalyzeR5 recognizes a read-only dense integer array repeated reduction inside a
+// 2-level nested LoopForInt:
+//
+//	for i = lo1, hi1, st1 do
+//	  for j = lo2, hi2, 1 do
+//	    s = s + scale * a[j]
+//	  end
+//	end
+//
+// with zero writes/calls/side effects, dense TArrInt (metaRef==0, non-weak, no holes),
+// loop-invariant lo2/hi2/scale, and non-ZeroInit integer accumulator s.
+func tryAnalyzeR5(reg *LoopRegion, flags AlgFlags, sink *AlgReport, t0 time.Time) bool {
+	reject := func(r AlgRejectReason) bool {
+		if sink != nil {
+			sink.RecordDecision(AlgDecision{
+				EntryPC:   reg.EntryPC,
+				Kind:      AlgR5DenseIntArrRed,
+				Reason:    r,
+				CompileNs: time.Since(t0).Nanoseconds(),
+			})
+		}
+		return false
+	}
+	if len(reg.Vars) != 4 {
+		return reject(AlgRejectStateShape)
+	}
+	outerIdxVar := -1
+	for i, lv := range reg.Vars {
+		if lv.IsForIdx {
+			outerIdxVar = i
+		} else if lv.Synthetic || lv.Type != TInt {
+			return reject(AlgRejectStateShape)
+		}
+	}
+	if outerIdxVar < 0 {
+		return reject(AlgRejectStateShape)
+	}
+
+	preDefs := make(map[ValID]*Inst, len(reg.Preheader))
+	stepVal := NoVal
+	for i := range reg.Preheader {
+		pi := &reg.Preheader[i]
+		if pi.Dead {
+			continue
+		}
+		preDefs[pi.ID] = pi
+		if pi.Op == OpLoopStep {
+			stepVal = pi.ID
+		}
+	}
+	if !reg.HasConstStep && stepVal == NoVal {
+		return reject(AlgRejectStateShape)
+	}
+
+	b0, b1, b2, b3 := reg.Blocks[0], reg.Blocks[1], reg.Blocks[2], reg.Blocks[3]
+	// b3 (outer suffix) must be empty backedge.
+	if b3.Term.Kind != TermBackedge {
+		return reject(AlgRejectStateShape)
+	}
+	for i := range b3.Insts {
+		if !b3.Insts[i].Dead {
+			return reject(AlgRejectSideEffectOrOp)
+		}
+	}
+
+	// b0 (outer prefix): only constants, sets to innerIdx/innerHi (taking last write per var),
+	// and a single OpCmpI(lo, hi, CmpLE).
+	var loVal, hiVal ValID = NoVal, NoVal
+	var cmpID ValID = NoVal
+	var cmpInst *Inst
+	b0Consts := make(map[ValID]*Inst, 2)
+	b0LastSet := make(map[int]*Inst, 2)
+	for i := range b0.Insts {
+		in := &b0.Insts[i]
+		if in.Dead {
+			continue
+		}
+		switch in.Op {
+		case OpConstInt:
+			b0Consts[in.ID] = in
+		case OpSetVar:
+			b0LastSet[int(in.AuxIdx)] = in
+		case OpCmpI:
+			if in.AuxCond != CmpLE || cmpID != NoVal {
+				return reject(AlgRejectSideEffectOrOp)
+			}
+			cmpID = in.ID
+			cmpInst = in
+		default:
+			return reject(AlgRejectSideEffectOrOp)
+		}
+	}
+	if len(b0LastSet) != 2 || cmpInst == nil {
+		return reject(AlgRejectStateShape)
+	}
+	if b0.Term.Kind != TermCondBr || b0.Term.Succ[0] != 1 || b0.Term.Succ[1] != 3 || b0.Term.CondVal != cmpID {
+		return reject(AlgRejectStateShape)
+	}
+	// Resolve which of b0LastSet is innerIdx and which is innerHi via b0's OpCmpI(lo, hi, CmpLE).
+	var b0Sets []*Inst
+	for _, s := range b0LastSet {
+		b0Sets = append(b0Sets, s)
+	}
+	s0, s1 := b0Sets[0], b0Sets[1]
+	innerIdxVar, innerHiVar := -1, -1
+	if s0.Args[0] == cmpInst.Args[0] && s1.Args[0] == cmpInst.Args[1] {
+		innerIdxVar, innerHiVar = int(s0.AuxIdx), int(s1.AuxIdx)
+		loVal, hiVal = s0.Args[0], s1.Args[0]
+	} else if s1.Args[0] == cmpInst.Args[0] && s0.Args[0] == cmpInst.Args[1] {
+		innerIdxVar, innerHiVar = int(s1.AuxIdx), int(s0.AuxIdx)
+		loVal, hiVal = s1.Args[0], s0.Args[0]
+	} else {
+		return reject(AlgRejectStateShape)
+	}
+	if innerIdxVar == innerHiVar || innerIdxVar == outerIdxVar || innerHiVar == outerIdxVar {
+		return reject(AlgRejectStateShape)
+	}
+	loPre := preDefs[loVal]
+	loB0 := b0Consts[loVal]
+	if (loPre == nil || loPre.Type != TInt) && loB0 == nil {
+		return reject(AlgRejectStateShape)
+	}
+	hiPre := preDefs[hiVal]
+	hiB0 := b0Consts[hiVal]
+	if (hiPre == nil || hiPre.Type != TInt) && hiB0 == nil {
+		return reject(AlgRejectStateShape)
+	}
+
+	// Identify the sole remaining LoopVar: the integer accumulator stateVar.
+	stateVar := -1
+	for i := range reg.Vars {
+		if i != outerIdxVar && i != innerIdxVar && i != innerHiVar {
+			stateVar = i
+			break
+		}
+	}
+	if stateVar < 0 {
+		return reject(AlgRejectStateShape)
+	}
+	sv := reg.Vars[stateVar]
+	if sv.Type != TInt || !sv.Written || sv.ZeroInit || sv.Synthetic {
+		return reject(AlgRejectStateShape)
+	}
+
+	// b1 (inner prep): only OpGetVar(innerIdx/innerHi), OpGuardInnerPoll(ImmI==0), OpGuardDynamicRange.
+	if b1.Term.Kind != TermJump || b1.Term.Succ[0] != 2 {
+		return reject(AlgRejectStateShape)
+	}
+	var arrVal ValID = NoVal
+	sawPoll := false
+	for i := range b1.Insts {
+		in := &b1.Insts[i]
+		if in.Dead {
+			continue
+		}
+		switch in.Op {
+		case OpGetVar:
+			if int(in.AuxIdx) != innerIdxVar && int(in.AuxIdx) != innerHiVar {
+				return reject(AlgRejectSideEffectOrOp)
+			}
+		case OpGuardInnerPoll:
+			if in.ImmI != 0 {
+				return reject(AlgRejectSideEffectOrOp)
+			}
+			sawPoll = true
+		case OpGuardDynamicRange:
+			if arrVal != NoVal {
+				return reject(AlgRejectStateShape)
+			}
+			arrVal = in.Args[0]
+		default:
+			return reject(AlgRejectSideEffectOrOp)
+		}
+	}
+	if !sawPoll || arrVal == NoVal {
+		return reject(AlgRejectStateShape)
+	}
+	piArr, okArr := preDefs[arrVal]
+	if !okArr || piArr.Type != TArrInt {
+		return reject(AlgRejectStateShape)
+	}
+
+	// b2 (inner body): pure single-array reduction `s = s + scale * a[j]` + `j = j + 1`.
+	if b2.Term.Kind != TermCondBr || b2.Term.Succ[0] != 2 || b2.Term.Succ[1] != 3 {
+		return reject(AlgRejectStateShape)
+	}
+	b2Defs := make(map[ValID]*Inst, len(b2.Insts))
+	var elemLoad, stateSet, idxSet, b2Cmp *Inst
+	for i := range b2.Insts {
+		in := &b2.Insts[i]
+		if in.Dead {
+			continue
+		}
+		b2Defs[in.ID] = in
+		switch in.Op {
+		case OpConstInt, OpGetVar, OpAddIImm, OpAddI, OpSubI, OpMulI, OpNegI, OpShlI, OpShrI:
+		case OpLoadArrInt:
+			if elemLoad != nil || !in.BCE || in.Args[0] != arrVal {
+				return reject(AlgRejectSideEffectOrOp)
+			}
+			elemLoad = in
+		case OpSetVar:
+			switch int(in.AuxIdx) {
+			case stateVar:
+				if stateSet != nil {
+					return reject(AlgRejectStateShape)
+				}
+				stateSet = in
+			case innerIdxVar:
+				if idxSet != nil {
+					return reject(AlgRejectStateShape)
+				}
+				idxSet = in
+			default:
+				return reject(AlgRejectStateShape)
+			}
+		case OpCmpI:
+			if in.AuxCond != CmpLE || b2Cmp != nil {
+				return reject(AlgRejectSideEffectOrOp)
+			}
+			b2Cmp = in
+		default:
+			return reject(AlgRejectSideEffectOrOp)
+		}
+	}
+	if elemLoad == nil || stateSet == nil || idxSet == nil || b2Cmp == nil {
+		return reject(AlgRejectStateShape)
+	}
+	// Verify load index is innerIdxVar.
+	li := b2Defs[elemLoad.Args[1]]
+	if li == nil || li.Op != OpGetVar || int(li.AuxIdx) != innerIdxVar {
+		return reject(AlgRejectStateShape)
+	}
+	// Verify innerIdx' = innerIdx + 1.
+	inc := b2Defs[idxSet.Args[0]]
+	if inc == nil || inc.Op != OpAddIImm || inc.ImmI != 1 {
+		return reject(AlgRejectStateShape)
+	}
+	incBase := b2Defs[inc.Args[0]]
+	if incBase == nil || incBase.Op != OpGetVar || int(incBase.AuxIdx) != innerIdxVar {
+		return reject(AlgRejectStateShape)
+	}
+	// Verify b2 loop condition is CmpLE(innerIdx', innerHiVar).
+	if b2.Term.CondVal != b2Cmp.ID || b2Cmp.Args[0] != inc.ID {
+		return reject(AlgRejectStateShape)
+	}
+	hiRead := b2Defs[b2Cmp.Args[1]]
+	if hiRead == nil || hiRead.Op != OpGetVar || int(hiRead.AuxIdx) != innerHiVar {
+		return reject(AlgRejectStateShape)
+	}
+
+	// Symbolically evaluate stateSet.Args[0] as sCoeff*s + eCoeff*elem + cTerm (mod 2^64).
+	type elemLin struct {
+		sCoeff *invExpr
+		eCoeff *invExpr
+		cTerm  *invExpr
+	}
+	elZero := elemLin{invConst(0), invConst(0), invConst(0)}
+	isInv := func(e elemLin) bool { return e.sCoeff.isZero() && e.eCoeff.isZero() }
+	var evalElem func(id ValID, depth int) (elemLin, AlgRejectReason)
+	evalElem = func(id ValID, depth int) (elemLin, AlgRejectReason) {
+		if depth > 64 {
+			return elZero, AlgRejectNonlinear
+		}
+		if pi, ok := preDefs[id]; ok {
+			if pi.Op == OpConstInt {
+				return elemLin{invConst(0), invConst(0), invConst(pi.ImmI)}, AlgRejectNone
+			}
+			if pi.Type == TInt {
+				return elemLin{invConst(0), invConst(0), invVal(pi.ID)}, AlgRejectNone
+			}
+			return elZero, AlgRejectSideEffectOrOp
+		}
+		in := b2Defs[id]
+		if in == nil {
+			return elZero, AlgRejectSideEffectOrOp
+		}
+		if in == elemLoad {
+			return elemLin{invConst(0), invConst(1), invConst(0)}, AlgRejectNone
+		}
+		switch in.Op {
+		case OpConstInt:
+			return elemLin{invConst(0), invConst(0), invConst(in.ImmI)}, AlgRejectNone
+		case OpGetVar:
+			if int(in.AuxIdx) == stateVar {
+				return elemLin{invConst(1), invConst(0), invConst(0)}, AlgRejectNone
+			}
+			return elZero, AlgRejectStateShape
+		case OpAddIImm:
+			l, rej := evalElem(in.Args[0], depth+1)
+			if rej != AlgRejectNone {
+				return elZero, rej
+			}
+			return elemLin{l.sCoeff, l.eCoeff, invBin(OpAddI, l.cTerm, invConst(in.ImmI))}, AlgRejectNone
+		case OpNegI:
+			l, rej := evalElem(in.Args[0], depth+1)
+			if rej != AlgRejectNone {
+				return elZero, rej
+			}
+			return elemLin{invNeg(l.sCoeff), invNeg(l.eCoeff), invNeg(l.cTerm)}, AlgRejectNone
+		case OpAddI, OpSubI:
+			l, rej := evalElem(in.Args[0], depth+1)
+			if rej != AlgRejectNone {
+				return elZero, rej
+			}
+			r, rej := evalElem(in.Args[1], depth+1)
+			if rej != AlgRejectNone {
+				return elZero, rej
+			}
+			op := in.Op
+			return elemLin{
+				invBin(op, l.sCoeff, r.sCoeff),
+				invBin(op, l.eCoeff, r.eCoeff),
+				invBin(op, l.cTerm, r.cTerm),
+			}, AlgRejectNone
+		case OpMulI:
+			l, rej := evalElem(in.Args[0], depth+1)
+			if rej != AlgRejectNone {
+				return elZero, rej
+			}
+			r, rej := evalElem(in.Args[1], depth+1)
+			if rej != AlgRejectNone {
+				return elZero, rej
+			}
+			if isInv(l) {
+				return elemLin{
+					invBin(OpMulI, l.cTerm, r.sCoeff),
+					invBin(OpMulI, l.cTerm, r.eCoeff),
+					invBin(OpMulI, l.cTerm, r.cTerm),
+				}, AlgRejectNone
+			}
+			if isInv(r) {
+				return elemLin{
+					invBin(OpMulI, r.cTerm, l.sCoeff),
+					invBin(OpMulI, r.cTerm, l.eCoeff),
+					invBin(OpMulI, r.cTerm, l.cTerm),
+				}, AlgRejectNone
+			}
+			return elZero, AlgRejectNonlinear
+		case OpShlI, OpShrI:
+			l, rej := evalElem(in.Args[0], depth+1)
+			if rej != AlgRejectNone {
+				return elZero, rej
+			}
+			r, rej := evalElem(in.Args[1], depth+1)
+			if rej != AlgRejectNone {
+				return elZero, rej
+			}
+			if isInv(l) && isInv(r) {
+				return elemLin{invConst(0), invConst(0), invBin(in.Op, l.cTerm, r.cTerm)}, AlgRejectNone
+			}
+			if isInv(r) && r.cTerm.isConst {
+				sh := r.cTerm.imm
+				if in.Op == OpShrI {
+					sh = -sh
+				}
+				if sh >= 0 && sh <= 63 {
+					k := invConst(int64(uint64(1) << uint(sh)))
+					return elemLin{
+						invBin(OpMulI, k, l.sCoeff),
+						invBin(OpMulI, k, l.eCoeff),
+						invBin(OpMulI, k, l.cTerm),
+					}, AlgRejectNone
+				}
+			}
+			return elZero, AlgRejectNonlinear
+		default:
+			return elZero, AlgRejectSideEffectOrOp
+		}
+	}
+	ef, rej := evalElem(stateSet.Args[0], 0)
+	if rej != AlgRejectNone {
+		return reject(rej)
+	}
+	if !ef.sCoeff.isOne() || !ef.cTerm.isZero() || ef.eCoeff.isZero() {
+		return reject(AlgRejectStateShape)
+	}
+
+	if sink != nil {
+		sink.R5.Identified++
+	}
+	summary := fmt.Sprintf("R5: s' = s + m * %s * sum(a[v%d..v%d])", formatInv(ef.eCoeff), loVal, hiVal)
+	if flags&AlgDryRun != 0 {
+		dec := &AlgDecision{
+			EntryPC:   reg.EntryPC,
+			Kind:      AlgR5DenseIntArrRed,
+			Accepted:  false,
+			Reason:    AlgRejectDryRun,
+			Summary:   summary,
+			CompileNs: time.Since(t0).Nanoseconds(),
+		}
+		reg.AlgDiag = dec
+		if sink != nil {
+			sink.RecordDecision(*dec)
+			sink.R5.CompileNs += uint64(dec.CompileNs)
+		}
+		return true
+	}
+	scConst, scImm, scVal := materializeInv(reg, ef.eCoeff)
+	hoistConst := func(c int64) ValID {
+		for i := range reg.Preheader {
+			pi := &reg.Preheader[i]
+			if !pi.Dead && pi.Op == OpConstInt && pi.ImmI == c {
+				return pi.ID
+			}
+		}
+		id := reg.newVal()
+		reg.Preheader = append(reg.Preheader, Inst{ID: id, Op: OpConstInt, Type: TInt, ImmI: c, UpvalIdx: -1})
+		return id
+	}
+	if loPre == nil && loB0 != nil {
+		loVal = hoistConst(loB0.ImmI)
+	}
+	if hiPre == nil && hiB0 != nil {
+		hiVal = hoistConst(hiB0.ImmI)
+	}
+	plan := &AlgPlan{
+		Kind:         AlgR5DenseIntArrRed,
+		IdxVar:       outerIdxVar,
+		StateVar:     stateVar,
+		HasConstStep: reg.HasConstStep,
+		ConstStep:    reg.ConstStep,
+		StepVal:      stepVal,
+		R5ArrVal:     arrVal,
+		R5LoVal:      loVal,
+		R5HiVal:      hiVal,
+		R5ScaleConst: scConst,
+		R5ScaleImm:   scImm,
+		R5ScaleVal:   scVal,
+		MinSteps:     2,
+		Trace:        flags&AlgTrace != 0,
+		Summary:      summary,
+	}
+	reg.Alg = plan
+	dec := &AlgDecision{
+		EntryPC:   reg.EntryPC,
+		Kind:      AlgR5DenseIntArrRed,
+		Accepted:  true,
+		Reason:    AlgRejectNone,
+		Summary:   summary,
+		CompileNs: time.Since(t0).Nanoseconds(),
+	}
+	reg.AlgDiag = dec
+	if sink != nil {
+		sink.RecordDecision(*dec)
+		sink.R5.CompileNs += uint64(dec.CompileNs)
 	}
 	return true
 }
