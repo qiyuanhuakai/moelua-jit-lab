@@ -1,0 +1,861 @@
+//go:build (arm64 || amd64) && !moeluanojit && !moeluafloatnil && !moeluafaithful && !moeluaregcheck
+
+package vm
+
+import (
+	"runtime"
+
+	"github.com/yuchanns/moelua/bytecode"
+	"github.com/yuchanns/moelua/internal/arena"
+	"github.com/yuchanns/moelua/internal/jit/ir"
+)
+
+// protoNeedsFeedback reports whether any innermost loop in p contains dynamic operations
+// (field access, calls, or table indexing) that benefit from a one-time Tier-2 recompilation
+// with warmed Shape ICs, observed array kinds, and inlinable leaf callee prototypes.
+func protoNeedsFeedback(p *bytecode.Proto) bool {
+	cands := ir.DiscoverLoops(p)
+candidates:
+	for _, c := range cands {
+		needsFeedback := false
+		for pc := c.BodyPC; pc < c.EndPC; pc++ {
+			switch p.Code[pc].Op() {
+			case bytecode.OP_GETFIELD, bytecode.OP_SETFIELD, bytecode.OP_CALL,
+				bytecode.OP_GETTABLE, bytecode.OP_SETTABLE, bytecode.OP_GETI, bytecode.OP_SETI:
+				needsFeedback = true
+			case bytecode.OP_NEWTABLE, bytecode.OP_CLOSURE, bytecode.OP_CONCAT:
+				// These operations unconditionally fail scanAndInferTypes.
+				// Feedback cannot rescue this candidate. Other loops in
+				// the same proto must still be considered independently.
+				continue candidates
+			}
+		}
+		if needsFeedback {
+			return true
+		}
+	}
+	// Also request Tier-2 feedback for loop-free protos with OP_SELF + OP_CALL pairs
+	// so monomorphic leaf methods (e.g. list:is_shorter_than) can be inlined transactionally.
+	for pc := 0; pc < len(p.Code); pc++ {
+		w := p.Code[pc]
+		if w.Op() != bytecode.OP_CALL || (w.C() != 1 && w.C() != 2) || w.B() < 2 {
+			continue
+		}
+		a := w.A()
+		for back := pc - 1; back >= 0 && back >= pc-8; back-- {
+			bw := p.Code[back]
+			if bw.Op() == bytecode.OP_SELF && bw.A() == a {
+				return true
+			}
+			if bw.Op() == bytecode.OP_CALL || bw.Op() == bytecode.OP_TAILCALL || bw.Op() == bytecode.OP_JMP ||
+				bw.Op() == bytecode.OP_FORLOOP || bw.Op() == bytecode.OP_FORPREP || bw.Op() == bytecode.OP_RETURN0 ||
+				bw.Op() == bytecode.OP_RETURN1 || bw.Op() == bytecode.OP_RETURN || bw.A() == a {
+				break
+			}
+		}
+	}
+	return false
+}
+
+// collectJITFeedback harvests live monomorphic Shape ICs, table array kinds, and pure leaf
+// Lua callees from the current frame and boundProto for Tier-2 optimizing loop compilation.
+func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value, enableSIMD bool) *ir.Feedback {
+	fb := &ir.Feedback{
+		EnableSIMD: enableSIMD,
+	}
+	p := bp.proto
+	if p == nil {
+		return fb
+	}
+
+	// 1. Harvest warmed monomorphic own-slot Shape ICs for GETFIELD/SETFIELD.
+	for pc, slot := range bp.icSlots {
+		if slot < 0 || int(slot) >= len(bp.ic) || pc >= len(p.Code) {
+			continue
+		}
+		op := p.Code[pc].Op()
+		if op != bytecode.OP_GETFIELD && op != bytecode.OP_SETFIELD {
+			continue
+		}
+		ic := &bp.ic[slot]
+		if ic.kind == icOwnSlot && ic.shapeRef != arena.NullRef && ic.slot >= 0 {
+			if fb.FieldICs == nil {
+				fb.FieldICs = make(map[int]ir.FieldFeedback, 8)
+			}
+			ff := ir.FieldFeedback{
+				ShapeRef: uint32(ic.shapeRef),
+				Slot:     uint16(ic.slot),
+			}
+			if op == bytecode.OP_GETFIELD && regs != nil {
+				bSlot := p.Code[pc].B()
+				if bSlot < int(bp.maxStack) && regs[bSlot].IsTable() {
+					if t := s.asTable(regs[bSlot]); t != nil && t.shapeRef == ic.shapeRef && int(ic.slot) < int(t.slotsLen) {
+						v := *t.slotPtr(s.arena, int(ic.slot))
+						switch {
+						case v.IsInt():
+							ff.ValKind = ir.FieldInt
+						case v.IsFloat():
+							ff.ValKind = ir.FieldFloat
+						case v.IsTable():
+							ff.ValKind = ir.FieldTable
+							if ft := s.asTable(v); ft != nil && ft.arrKind != arrEmpty {
+								ff.ArrKind = uint8(ft.arrKind)
+							}
+						}
+					}
+				}
+			}
+			fb.FieldICs[pc] = ff
+		}
+	}
+
+	// 2. Discover loops first, then harvest live Table.arrKind ONLY for slots used as loop tables.
+	cands := ir.DiscoverLoops(p)
+	var loopTblSlots [256]bool
+	for _, cand := range cands {
+		for pc := cand.BodyPC; pc < cand.EndPC; pc++ {
+			w := p.Code[pc]
+			switch w.Op() {
+			case bytecode.OP_GETI, bytecode.OP_GETTABLE:
+				loopTblSlots[uint8(w.B())] = true
+			case bytecode.OP_SETI, bytecode.OP_SETTABLE:
+				loopTblSlots[uint8(w.A())] = true
+			}
+		}
+	}
+	if regs != nil {
+		limit := int(bp.maxStack)
+		if limit > 256 {
+			limit = 256
+		}
+		for r := 0; r < limit; r++ {
+			if !loopTblSlots[r] {
+				continue
+			}
+			v := regs[r]
+			if v.IsTable() {
+				t := s.asTable(v)
+				if t == nil {
+					continue
+				}
+				if t.arrKind == arrEmpty || t.arrLen == 0 {
+					if fb.EmptyArrSlots == nil {
+						fb.EmptyArrSlots = make(map[uint8]bool, 4)
+					}
+					fb.EmptyArrSlots[uint8(r)] = true
+				} else {
+					if fb.ArrKinds == nil {
+						fb.ArrKinds = make(map[uint8]uint8, 8)
+					}
+					fb.ArrKinds[uint8(r)] = uint8(t.arrKind)
+				}
+			}
+		}
+		// Seed inner row array kinds (e.g. `local vi, vj = a[i], a[j]` in lu_factor / matrix_copy)
+		// for 2-level nested for loops when the outer table is arrGeneric holding arrFloat/arrInt rows.
+		for _, cand := range cands {
+			if cand.Inner == nil {
+				continue
+			}
+			for pc := cand.BodyPC; pc < cand.Inner.EntryPC; pc++ {
+				w := p.Code[pc]
+				if w.Op() != bytecode.OP_GETTABLE {
+					continue
+				}
+				dst, src := uint8(w.A()), uint8(w.B())
+				if int(src) >= limit || fb.ArrKinds[src] != uint8(arrGeneric) || fb.ArrKinds[dst] != 0 {
+					continue
+				}
+				if !regs[src].IsTable() {
+					continue
+				}
+				tbl := s.asTable(regs[src])
+				if tbl == nil || tbl.arrKind != arrGeneric || tbl.arrLen == 0 || tbl.arrRef == arena.NullRef {
+					continue
+				}
+				ev := *(*Value)(s.arena.PtrFast(tbl.arrRef))
+				if ev.IsTable() {
+					if et := s.asTable(ev); et != nil && (et.arrKind == arrFloat || et.arrKind == arrInt) {
+						fb.ArrKinds[dst] = uint8(et.arrKind)
+					}
+				}
+			}
+		}
+	}
+
+	// 3. Harvest live upvalues (Table.arrKind and pure leaf Lua callees for OP_CALL inlining).
+	var upvalVals []Value
+	if cl != nil && cl.upvalsRef != arena.NullRef && cl.nUpvals > 0 {
+		upvalVals = make([]Value, cl.nUpvals)
+		for i := range int(cl.nUpvals) {
+			uv := s.closureUpval(cl, i)
+			if uv == nil {
+				continue
+			}
+			v := uv.Get(s)
+			upvalVals[i] = v
+			if v.IsTable() {
+				t := s.asTable(v)
+				if t != nil && t.arrKind != arrEmpty {
+					if fb.UpvalArrs == nil {
+						fb.UpvalArrs = make(map[int]uint8, 4)
+					}
+					fb.UpvalArrs[i] = uint8(t.arrKind)
+				}
+			}
+		}
+	}
+
+	// 4. Identify small pure leaf Lua callees, intrinsics (via upval or OP_MOVE local chain),
+	// and monomorphic OP_SELF method lookups inside loops.
+	for _, cand := range cands {
+		for pc := cand.BodyPC; pc < cand.EndPC; pc++ {
+			w := p.Code[pc]
+			if w.Op() == bytecode.OP_SELF {
+				slot, hasIC := int32(-1), false
+				if pc < len(bp.icSlots) {
+					slot = bp.icSlots[pc]
+					hasIC = slot >= 0 && int(slot) < len(bp.ic)
+				}
+				if !hasIC {
+					continue
+				}
+				ic := &bp.ic[slot]
+				if ic.shapeRef == arena.NullRef {
+					continue
+				}
+				var mval Value
+				isProto := false
+				targetShape := ic.shapeRef
+				icNoMeta := ic.noMeta
+				icSlotVal := uint16(max(0, ic.slot))
+				if ic.kind == icProtoVal {
+					mval = ic.val
+					isProto = true
+				} else if ic.kind == icOwnSlot && ic.slot >= 0 && regs != nil {
+					bSlot := w.B()
+					if bSlot < int(bp.maxStack) && regs[bSlot].IsTable() {
+						if t := s.asTable(regs[bSlot]); t != nil && t.shapeRef == ic.shapeRef && int(ic.slot) < int(t.slotsLen) {
+							mval = *t.slotPtr(s.arena, int(ic.slot))
+						}
+					}
+				}
+				// Prefer a metaProxy shape when present in ic or its poly entries (e.g. balls[5..100]).
+				if targetShape != arena.NullRef && !arena.AsSmall[Shape](s.arena, targetShape).isMetaProxy() && ic.polyRef != arena.NullRef {
+					poly := (*[4]polyEntry)(s.arena.PtrSmall(ic.polyRef))
+					for pi := range int(ic.polyCount) {
+						pe := &poly[pi]
+						if pe.kind == icProtoVal && pe.shapeRef != arena.NullRef && arena.AsSmall[Shape](s.arena, pe.shapeRef).isMetaProxy() {
+							targetShape = pe.shapeRef
+							mval = pe.val
+							isProto = true
+							icNoMeta = pe.noMeta
+							icSlotVal = uint16(max(0, pe.slot))
+							break
+						}
+					}
+				}
+				if !mval.IsClosure() {
+					continue
+				}
+				ccl := s.asClosure(mval)
+				if ccl == nil {
+					continue
+				}
+				cbp := s.boundProtoOf(ccl)
+				if cbp == nil || cbp.proto == nil || cbp.isVararg {
+					continue
+				}
+				// Harvest warmed monomorphic field ICs inside the callee method (e.g. `return self.x` or `Ball:bounce()`).
+				// Match targetShape across primary + poly so all GETFIELD/SETFIELD sites share one canonical ShapeRef!
+				var cfICs map[int]ir.FieldFeedback
+				for cpc, cslot := range cbp.icSlots {
+					if cslot < 0 || int(cslot) >= len(cbp.ic) || cpc >= len(cbp.proto.Code) {
+						continue
+					}
+					cop := cbp.proto.Code[cpc].Op()
+					if cop != bytecode.OP_GETFIELD && cop != bytecode.OP_SETFIELD {
+						continue
+					}
+					cic := &cbp.ic[cslot]
+					matchShape := arena.NullRef
+					matchSlot := int32(-1)
+					if cic.kind == icOwnSlot && cic.shapeRef == targetShape && cic.slot >= 0 {
+						matchShape = cic.shapeRef
+						matchSlot = cic.slot
+					} else if cic.polyRef != arena.NullRef {
+						poly := (*[4]polyEntry)(s.arena.PtrSmall(cic.polyRef))
+						for pi := range int(cic.polyCount) {
+							pe := &poly[pi]
+							if pe.kind == icOwnSlot && pe.shapeRef == targetShape && pe.slot >= 0 {
+								matchShape = pe.shapeRef
+								matchSlot = pe.slot
+								break
+							}
+						}
+					}
+					if matchShape == arena.NullRef && cic.kind == icOwnSlot && cic.shapeRef != arena.NullRef && cic.slot >= 0 {
+						matchShape = cic.shapeRef
+						matchSlot = cic.slot
+					}
+					if matchShape == arena.NullRef || matchSlot < 0 {
+						continue
+					}
+					if cfICs == nil {
+						cfICs = make(map[int]ir.FieldFeedback, 4)
+					}
+					cff := ir.FieldFeedback{
+						ShapeRef: uint32(matchShape),
+						Slot:     uint16(matchSlot),
+					}
+					var sampleTbl *Table
+					if regs != nil && w.B() < int(bp.maxStack) && regs[w.B()].IsTable() {
+						if rt := s.asTable(regs[w.B()]); rt != nil && rt.shapeRef == matchShape {
+							sampleTbl = rt
+						}
+					}
+					if sampleTbl == nil && regs != nil {
+						lim := int(bp.maxStack)
+						if lim > 64 {
+							lim = 64
+						}
+						for r := 0; r < lim && sampleTbl == nil; r++ {
+							if !regs[r].IsTable() {
+								continue
+							}
+							arrT := s.asTable(regs[r])
+							if arrT == nil || arrT.arrKind != arrGeneric || arrT.arrLen == 0 {
+								continue
+							}
+							nScan := int(arrT.arrLen)
+							if nScan > 8 {
+								nScan = 8
+							}
+							for k := 0; k < nScan; k++ {
+								ev := *arrT.arrValPtr(s.arena, uint64(k))
+								if ev.IsTable() {
+									if rt := s.asTable(ev); rt != nil && rt.shapeRef == matchShape {
+										sampleTbl = rt
+										break
+									}
+								}
+							}
+						}
+					}
+					if sampleTbl != nil && int(matchSlot) < int(sampleTbl.slotsLen) {
+						rv := *sampleTbl.slotPtr(s.arena, int(matchSlot))
+						if rv.IsInt() {
+							cff.ValKind = ir.FieldInt
+						} else if rv.IsFloat() {
+							cff.ValKind = ir.FieldFloat
+						} else if rv.IsTable() {
+							cff.ValKind = ir.FieldTable
+							if ft := s.asTable(rv); ft != nil && ft.arrKind != arrEmpty {
+								cff.ArrKind = uint8(ft.arrKind)
+							}
+						}
+					}
+					cfICs[cpc] = cff
+				}
+				// For any GETFIELD/SETFIELD PC in the callee not yet warmed in cic/polyRef,
+				// look up its field key directly on targetShape so all sites share one canonical shape.
+				if targetShape != arena.NullRef && cbp.consts != nil {
+					tsh := arena.AsSmall[Shape](s.arena, targetShape)
+					for cpc, cw := range cbp.proto.Code {
+						if _, exists := cfICs[cpc]; exists {
+							continue
+						}
+						cop := cw.Op()
+						var kIdx int
+						if cop == bytecode.OP_GETFIELD {
+							kIdx = cw.C()
+						} else if cop == bytecode.OP_SETFIELD {
+							kIdx = cw.B()
+						} else {
+							continue
+						}
+						if kIdx < 0 || kIdx >= len(cbp.consts) || !cbp.consts[kIdx].IsString() {
+							continue
+						}
+						key := s.asString(cbp.consts[kIdx])
+						if key == nil || !key.IsShort() {
+							continue
+						}
+						matchSlot := tsh.lookupKey(s, key)
+						if matchSlot < 0 {
+							continue
+						}
+						if cfICs == nil {
+							cfICs = make(map[int]ir.FieldFeedback, 4)
+						}
+						cff := ir.FieldFeedback{
+							ShapeRef: uint32(targetShape),
+							Slot:     uint16(matchSlot),
+						}
+						var sampleTbl *Table
+						if regs != nil && w.B() < int(bp.maxStack) && regs[w.B()].IsTable() {
+							if rt := s.asTable(regs[w.B()]); rt != nil && rt.shapeRef == targetShape {
+								sampleTbl = rt
+							}
+						}
+						if sampleTbl == nil && regs != nil {
+							lim := int(bp.maxStack)
+							if lim > 64 {
+								lim = 64
+							}
+							for r := 0; r < lim && sampleTbl == nil; r++ {
+								if !regs[r].IsTable() {
+									continue
+								}
+								arrT := s.asTable(regs[r])
+								if arrT == nil || arrT.arrKind != arrGeneric || arrT.arrLen == 0 {
+									continue
+								}
+								nScan := int(arrT.arrLen)
+								if nScan > 8 {
+									nScan = 8
+								}
+								for k := 0; k < nScan; k++ {
+									ev := *arrT.arrValPtr(s.arena, uint64(k))
+									if ev.IsTable() {
+										if rt := s.asTable(ev); rt != nil && rt.shapeRef == targetShape {
+											sampleTbl = rt
+											break
+										}
+									}
+								}
+							}
+						}
+						if sampleTbl != nil && int(matchSlot) < int(sampleTbl.slotsLen) {
+							rv := *sampleTbl.slotPtr(s.arena, int(matchSlot))
+							if rv.IsInt() {
+								cff.ValKind = ir.FieldInt
+							} else if rv.IsFloat() {
+								cff.ValKind = ir.FieldFloat
+							}
+						}
+						cfICs[cpc] = cff
+					}
+				}
+				hasAbsUV := false
+				absUVIdx := int32(-1)
+				if ccl.nUpvals == 1 && s.natives.absIdx != 0 && ccl.upvalsRef != arena.NullRef {
+					if uv := s.closureUpval(ccl, 0); uv != nil && uv.Get(s) == staticNativeValue(s.natives.absIdx) {
+						hasAbsUV = true
+						absUVIdx = 0
+					}
+				}
+				if fb.SelfCalls == nil {
+					fb.SelfCalls = make(map[int]*ir.SelfCall, 4)
+				}
+				fb.SelfCalls[pc] = &ir.SelfCall{
+					ShapeRef:       uint32(targetShape),
+					Slot:           icSlotVal,
+					ICSlot:         slot,
+					IsProtoVal:     isProto,
+					NoMeta:         icNoMeta,
+					ProtoEpoch:     s.protoEpoch,
+					MethodProtoIdx: ccl.protoIdx,
+					MethodProto:    cbp.proto,
+					NumParams:      int(cbp.numParams),
+					HasAbsUpval:    hasAbsUV,
+					AbsUpvalIdx:    absUVIdx,
+					CalleeFieldICs: cfICs,
+				}
+				continue
+			}
+			if w.Op() != bytecode.OP_CALL || (w.C() != 2 && w.C() != 1) || w.B() < 1 {
+				continue
+			}
+			a := uint8(w.A())
+			var callee Value
+			// Trace backwards across OP_MOVE chains inside the loop body to find either
+			// an OP_GETUPVAL or an invariant pre-loop local register.
+			foundUV := false
+			uvIdx := -1
+			cur := a
+			aborted := false
+			for back := pc - 1; back >= cand.BodyPC; back-- {
+				bw := p.Code[back]
+				bop := bw.Op()
+				if bop == bytecode.OP_GETUPVAL && uint8(bw.A()) == cur {
+					uv := bw.B()
+					if uv < len(upvalVals) {
+						callee = upvalVals[uv]
+						foundUV = true
+						uvIdx = uv
+					}
+					break
+				}
+				if bop == bytecode.OP_MOVE && uint8(bw.A()) == cur {
+					cur = uint8(bw.B())
+					continue
+				}
+				switch bop {
+				case bytecode.OP_SETI, bytecode.OP_SETTABLE, bytecode.OP_SETFIELD,
+					bytecode.OP_EQ, bytecode.OP_LT, bytecode.OP_LE, bytecode.OP_EQK, bytecode.OP_EQI,
+					bytecode.OP_LTI, bytecode.OP_LEI, bytecode.OP_GTI, bytecode.OP_GEI,
+					bytecode.OP_TEST, bytecode.OP_JMP:
+				default:
+					if uint8(bw.A()) == cur {
+						aborted = true
+						back = cand.BodyPC - 1
+					}
+				}
+			}
+			if !foundUV && !aborted && regs != nil && int(cur) < int(bp.maxStack) {
+				callee = regs[cur]
+			}
+			// Recognize observed math.sqrt / math.abs intrinsics (upvalue OR aliased local!).
+			if w.C() == 2 && w.B() == 2 && callee.tag == tagStaticNative {
+				nIdx := uint32(callee.bits)
+				var ik uint8
+				if nIdx != 0 && nIdx == s.natives.sqrtIdx {
+					ik = ir.IntrinsicSqrt
+				} else if nIdx != 0 && nIdx == s.natives.absIdx {
+					ik = ir.IntrinsicAbs
+				}
+				if ik != ir.IntrinsicNone {
+					if fb.IntrinsicCalls == nil {
+						fb.IntrinsicCalls = make(map[int]ir.IntrinsicCall, 4)
+					}
+					srcIdx := int(cur)
+					if foundUV {
+						srcIdx = uvIdx
+					}
+					fb.IntrinsicCalls[pc] = ir.IntrinsicCall{
+						Kind:      ik,
+						FromLocal: !foundUV,
+						SrcIdx:    srcIdx,
+					}
+					continue
+				}
+			}
+			// Specialize a single-result assert only for an observed
+			// upvalue. This is a compilation hint, not a proof of identity.
+			// Execution still guards the descriptor and the argument.
+			if foundUV && w.C() == 2 && w.B() >= 2 && s.natives.assertIdx != 0 &&
+				callee == staticNativeValue(s.natives.assertIdx) {
+				if fb.AssertCalls == nil {
+					fb.AssertCalls = make(map[int]bool)
+				}
+				fb.AssertCalls[pc] = true
+				continue
+			}
+			if !callee.IsClosure() {
+				continue
+			}
+			ccl := s.asClosure(callee)
+			if ccl == nil {
+				continue
+			}
+			cbp := s.boundProtoOf(ccl)
+			if cbp == nil || cbp.proto == nil || cbp.isVararg {
+				continue
+			}
+			var uvKinds []ir.CalleeUpvalKind
+			if ccl.nUpvals > 0 && ccl.nUpvals <= 2 && ccl.upvalsRef != arena.NullRef {
+				uvKinds = make([]ir.CalleeUpvalKind, ccl.nUpvals)
+				allOK := true
+				for ui := range int(ccl.nUpvals) {
+					uv := s.closureUpval(ccl, ui)
+					if uv == nil {
+						allOK = false
+						break
+					}
+					v := uv.Get(s)
+					switch {
+					case v.IsInt():
+						uvKinds[ui] = ir.CalleeUpvalClosedInt
+					case uv.ownerRef == arena.NullRef && v.IsTable():
+						t := s.asTable(v)
+						if t != nil && t.arrKind == arrInt {
+							uvKinds[ui] = ir.CalleeUpvalArrInt
+						} else if t != nil && t.arrKind == arrFloat {
+							uvKinds[ui] = ir.CalleeUpvalArrFloat
+						} else if t != nil && t.arrKind == arrGeneric && t.arrLen > 0 {
+							chk := int(t.arrLen)
+							if chk > 32 {
+								chk = 32
+							}
+							allF := true
+							for k := 0; k < chk; k++ {
+								if !t.arrValPtr(s.arena, uint64(k)).IsFloat() {
+									allF = false
+									break
+								}
+							}
+							if allF {
+								uvKinds[ui] = ir.CalleeUpvalArrGenericFloat
+							} else {
+								allOK = false
+							}
+						} else {
+							allOK = false
+						}
+					default:
+						allOK = false
+					}
+					if !allOK {
+						break
+					}
+				}
+				if !allOK {
+					uvKinds = nil
+				}
+			}
+			if fb.InlineCalls == nil {
+				fb.InlineCalls = make(map[int]*ir.InlineTarget, 4)
+			}
+			fb.InlineCalls[pc] = &ir.InlineTarget{
+				ProtoIdx:   ccl.protoIdx,
+				Proto:      cbp.proto,
+				NumParams:  int(cbp.numParams),
+				FromLocal:  !foundUV,
+				LocalSlot:  cur,
+				UpvalKinds: uvKinds,
+			}
+		}
+	}
+
+	// 5. Harvest monomorphic 0-upvalue leaf OP_SELF + OP_CALL pairs for baseline transactional inlining
+	// (e.g. queens:get_row_column, queens:set_row_column, permute:swap).
+	var isJmpTgt []bool
+	for pc := 0; pc < len(p.Code); pc++ {
+		w := p.Code[pc]
+		if w.Op() == bytecode.OP_JMP {
+			tgt := pc + 1 + w.SJ()
+			if tgt >= 0 && tgt < len(p.Code) {
+				if isJmpTgt == nil {
+					isJmpTgt = make([]bool, len(p.Code))
+				}
+				isJmpTgt[tgt] = true
+			}
+		}
+	}
+	for pc := 0; pc < len(p.Code); pc++ {
+		w := p.Code[pc]
+		if w.Op() != bytecode.OP_CALL || (w.C() != 1 && w.C() != 2) || w.B() < 2 {
+			continue
+		}
+		a := w.A()
+		selfPC := -1
+		for back := pc - 1; back >= 0 && back >= pc-8; back-- {
+			if isJmpTgt != nil && isJmpTgt[back+1] {
+				break
+			}
+			bw := p.Code[back]
+			if bw.Op() == bytecode.OP_SELF && bw.A() == a {
+				selfPC = back
+				break
+			}
+			if bw.Op() == bytecode.OP_CALL || bw.Op() == bytecode.OP_TAILCALL || bw.Op() == bytecode.OP_JMP ||
+				bw.Op() == bytecode.OP_FORLOOP || bw.Op() == bytecode.OP_FORPREP || bw.Op() == bytecode.OP_RETURN0 ||
+				bw.Op() == bytecode.OP_RETURN1 || bw.Op() == bytecode.OP_RETURN {
+				break
+			}
+			if bw.A() == a {
+				break
+			}
+		}
+		if selfPC < 0 || selfPC >= len(bp.icSlots) {
+			continue
+		}
+		slot := bp.icSlots[selfPC]
+		if slot < 0 || int(slot) >= len(bp.ic) {
+			continue
+		}
+		ic := &bp.ic[slot]
+		if ic.shapeRef == arena.NullRef {
+			continue
+		}
+		sw := p.Code[selfPC]
+		var mval Value
+		isProto := false
+		if ic.kind == icProtoVal {
+			mval = ic.val
+			isProto = true
+		} else if ic.kind == icOwnSlot && ic.slot >= 0 && regs != nil && sw.B() < int(bp.maxStack) && regs[sw.B()].IsTable() {
+			if t := s.asTable(regs[sw.B()]); t != nil && t.shapeRef == ic.shapeRef && int(ic.slot) < int(t.slotsLen) {
+				mval = *t.slotPtr(s.arena, int(ic.slot))
+			}
+		}
+		if !mval.IsClosure() {
+			continue
+		}
+		ccl := s.asClosure(mval)
+		if ccl == nil || ccl.nUpvals != 0 {
+			continue
+		}
+		cbp := s.boundProtoOf(ccl)
+		if cbp == nil || cbp.proto == nil || cbp.isVararg || len(cbp.proto.Code) > 24 || int(cbp.numParams) != w.B()-1 {
+			continue
+		}
+		targetShape := ic.shapeRef
+		var sampleTbl *Table
+		if regs != nil {
+			if sw.B() < int(bp.maxStack) && regs[sw.B()].IsTable() {
+				if rt := s.asTable(regs[sw.B()]); rt != nil && rt.shapeRef == targetShape {
+					sampleTbl = rt
+				}
+			}
+			if sampleTbl == nil && regs[0].IsTable() {
+				if rt := s.asTable(regs[0]); rt != nil && rt.shapeRef == targetShape {
+					sampleTbl = rt
+				}
+			}
+		}
+		var cfICs map[int]ir.FieldFeedback
+		tsh := arena.AsSmall[Shape](s.arena, targetShape)
+		for cpc, cw := range cbp.proto.Code {
+			if cw.Op() != bytecode.OP_GETFIELD {
+				continue
+			}
+			if cw.B() != 0 {
+				if cpc >= len(cbp.icSlots) || cbp.icSlots[cpc] < 0 || int(cbp.icSlots[cpc]) >= len(cbp.ic) {
+					continue
+				}
+				cic := &cbp.ic[cbp.icSlots[cpc]]
+				var nodeShape arena.ObjRef
+				var nodeSlot int32 = -1
+				var nodeNoMeta, nodeProtoAbsent bool
+				var nodeEpoch uint64
+				var nilShape arena.ObjRef
+				var nilNoMeta bool
+				inspect := func(kind icKind, sh arena.ObjRef, sl int32, noMeta, protoAbsent bool, epoch uint64, val Value) {
+					if sh == arena.NullRef {
+						return
+					}
+					if kind == icOwnSlot && sl >= 0 && nodeShape == arena.NullRef {
+						nodeShape = sh
+						nodeSlot = sl
+						nodeNoMeta = noMeta
+						nodeProtoAbsent = protoAbsent
+						nodeEpoch = epoch
+					} else if kind == icProtoVal && val.IsNil() && nilShape == arena.NullRef && (noMeta || epoch == s.protoEpoch) {
+						nilShape = sh
+						nilNoMeta = noMeta
+					}
+				}
+				inspect(cic.kind, cic.shapeRef, cic.slot, cic.noMeta, cic.protoAbsent, cic.epoch, cic.val)
+				if cic.polyRef != arena.NullRef {
+					poly := (*[4]polyEntry)(s.arena.PtrSmall(cic.polyRef))
+					for pi := range int(cic.polyCount) {
+						pe := &poly[pi]
+						inspect(pe.kind, pe.shapeRef, pe.slot, pe.noMeta, pe.protoAbsent, pe.epoch, pe.val)
+					}
+				}
+				ownNilSafe := nodeNoMeta || (nodeProtoAbsent && nodeEpoch == s.protoEpoch)
+				if nodeShape == arena.NullRef || (!ownNilSafe && nilShape == arena.NullRef) {
+					continue
+				}
+				noMetaAll := nodeNoMeta
+				if nilShape != arena.NullRef {
+					noMetaAll = noMetaAll && nilNoMeta
+				}
+				if cfICs == nil {
+					cfICs = make(map[int]ir.FieldFeedback, 4)
+				}
+				cfICs[cpc] = ir.FieldFeedback{
+					ShapeRef:    uint32(nodeShape),
+					Slot:        uint16(nodeSlot),
+					NilShapeRef: uint32(nilShape),
+					ProtoEpoch:  s.protoEpoch,
+					NoMeta:      noMetaAll,
+					OwnNilSafe:  ownNilSafe,
+				}
+				continue
+			}
+			matchSlot := int32(-1)
+			if cpc < len(cbp.icSlots) && cbp.icSlots[cpc] >= 0 && int(cbp.icSlots[cpc]) < len(cbp.ic) {
+				cic := &cbp.ic[cbp.icSlots[cpc]]
+				if cic.kind == icOwnSlot && cic.shapeRef == targetShape && cic.slot >= 0 {
+					matchSlot = cic.slot
+				} else if cic.polyRef != arena.NullRef {
+					poly := (*[4]polyEntry)(s.arena.PtrSmall(cic.polyRef))
+					for pi := range int(cic.polyCount) {
+						pe := &poly[pi]
+						if pe.kind == icOwnSlot && pe.shapeRef == targetShape && pe.slot >= 0 {
+							matchSlot = pe.slot
+							break
+						}
+					}
+				}
+			}
+			if matchSlot < 0 && cbp.consts != nil {
+				kIdx := cw.C()
+				if kIdx >= 0 && kIdx < len(cbp.consts) && cbp.consts[kIdx].IsString() {
+					if key := s.asString(cbp.consts[kIdx]); key != nil && key.IsShort() {
+						matchSlot = tsh.lookupKey(s, key)
+					}
+				}
+			}
+			if matchSlot < 0 {
+				continue
+			}
+			if cfICs == nil {
+				cfICs = make(map[int]ir.FieldFeedback, 4)
+			}
+			cff := ir.FieldFeedback{
+				ShapeRef: uint32(targetShape),
+				Slot:     uint16(matchSlot),
+			}
+			if sampleTbl != nil && int(matchSlot) < int(sampleTbl.slotsLen) {
+				rv := *sampleTbl.slotPtr(s.arena, int(matchSlot))
+				switch {
+				case rv.IsInt():
+					cff.ValKind = ir.FieldInt
+				case rv.IsFloat():
+					cff.ValKind = ir.FieldFloat
+				case rv.IsTable():
+					cff.ValKind = ir.FieldTable
+					if ft := s.asTable(rv); ft != nil && ft.arrKind != arrEmpty {
+						cff.ArrKind = uint8(ft.arrKind)
+					}
+				}
+			}
+			cfICs[cpc] = cff
+		}
+		if len(cfICs) == 0 {
+			continue
+		}
+		if fb.BaseCallSelf == nil {
+			fb.BaseCallSelf = make(map[int]*ir.SelfCall, 4)
+		}
+		fb.BaseCallSelf[pc] = &ir.SelfCall{
+			ShapeRef:       uint32(targetShape),
+			Slot:           uint16(max(0, ic.slot)),
+			ICSlot:         slot,
+			IsProtoVal:     isProto,
+			NoMeta:         ic.noMeta,
+			ProtoEpoch:     s.protoEpoch,
+			MethodProtoIdx: ccl.protoIdx,
+			MethodProto:    cbp.proto,
+			NumParams:      int(cbp.numParams),
+			CalleeFieldICs: cfICs,
+		}
+	}
+
+	return fb
+}
+
+// tier2HasEffect reports whether compiling bp with feedback fb produces any Tier-2
+// optimization (optimized loop region, inlined baseline leaf self-call, or assert fast path).
+func tier2HasEffect(bp *boundProto, fb *ir.Feedback) bool {
+	if fb == nil || bp == nil || bp.proto == nil {
+		return false
+	}
+	if len(fb.AssertCalls) > 0 {
+		return true
+	}
+	for _, sc := range fb.BaseCallSelf {
+		if analyzeBaselineLeafMethod(sc) != nil {
+			return true
+		}
+	}
+	numGPR, numFP := 6, 12
+	if runtime.GOARCH == "arm64" {
+		numGPR, numFP = 12, 16
+	}
+	return len(ir.OptimizeProto(bp.proto, fb, numGPR, numFP, 32)) > 0
+}

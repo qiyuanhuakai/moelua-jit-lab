@@ -1,0 +1,655 @@
+package ir
+
+// AllocateRegisters performs fast linear-scan register allocation over reg for a target
+// with numGPR allocatable scratch GPRs, numFP allocatable FP/SIMD registers, and up to
+// maxSpills 64-bit spill slots in jitExecCtx.optSpill.
+//
+// Allocation policy:
+//   - Mutable LoopVars and Preheader hoisted values (arrBase, constants, invariants) get first
+//     priority for dedicated hardware registers so the inner loop has near-zero spills.
+//   - Per-block SSA temporaries use live-interval linear scan, releasing registers as soon as
+//     their last use passes.
+//   - Returns nil if even with maxSpills the loop exceeds register + spill capacity.
+func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResult {
+	if reg == nil {
+		return nil
+	}
+	nVals := int(reg.NextVal)
+	res := &AllocResult{
+		ValLoc: make([]RegLoc, nVals),
+		VarLoc: make([]RegLoc, len(reg.Vars)),
+		LenLoc: make([]RegLoc, nVals),
+	}
+	for i := range res.ValLoc {
+		res.ValLoc[i] = RegLoc{Phys: -1, Spill: -1}
+		res.LenLoc[i] = RegLoc{Phys: -1, Spill: -1}
+	}
+	for i := range res.VarLoc {
+		res.VarLoc[i] = RegLoc{Phys: -1, Spill: -1}
+	}
+
+	// Track which hardware registers are permanently pinned across the entire loop (vars + preheader).
+	gprPinned := make([]bool, numGPR)
+	fpPinned := make([]bool, numFP)
+	nextSpill := 0
+
+	allocPinned := func(isFP bool) (RegLoc, bool) {
+		if isFP {
+			for r := 0; r < numFP; r++ {
+				if !fpPinned[r] {
+					fpPinned[r] = true
+					return RegLoc{IsFP: true, Phys: int8(r), Spill: -1}, true
+				}
+			}
+		} else {
+			for r := 0; r < numGPR; r++ {
+				if !gprPinned[r] {
+					gprPinned[r] = true
+					return RegLoc{IsFP: false, Phys: int8(r), Spill: -1}, true
+				}
+			}
+		}
+		if nextSpill >= maxSpills {
+			return RegLoc{}, false
+		}
+		sl := int8(nextSpill)
+		nextSpill++
+		return RegLoc{IsFP: isFP, Phys: -1, Spill: sl}, true
+	}
+
+	// 1. Reserve LoopVars FIRST so the hottest inner-loop accumulators and index
+	// ALWAYS win hardware registers! For 2-level nested loops (HasInnerFor / HasInnerWhile),
+	// compute execution-frequency scores so exit-only vars (e.g. sum/maxflips/sign) never
+	// displace hot loop vars (e.g. q1/flips/q.len) or inner-loop arrays/vars.
+	var innerBlk *Block
+	if reg.HasInnerFor && len(reg.Blocks) >= 3 {
+		innerBlk = reg.Blocks[2]
+	} else if reg.HasInnerWhile && reg.InnerWhileHeadBlk >= 0 && reg.InnerWhileHeadBlk < len(reg.Blocks) {
+		innerBlk = reg.Blocks[reg.InnerWhileHeadBlk]
+	}
+	varScore := make([]int, len(reg.Vars))
+	arrScore := make([]int, nVals)
+	arrLenScore := make([]int, nVals)
+	varInInner := make([]bool, len(reg.Vars))
+	arrInInner := make([]bool, nVals)
+	arrLenInInner := make([]bool, nVals)
+	for _, blk := range reg.Blocks {
+		w := 1
+		if blk == innerBlk {
+			w = 10
+		} else if blk.Term.Kind == TermExit {
+			w = 0
+		}
+		if blk.Term.CondVal != NoVal {
+			arrScore[blk.Term.CondVal] += w
+		}
+		for idx := range blk.Insts {
+			in := &blk.Insts[idx]
+			if in.Dead {
+				continue
+			}
+			if in.Op == OpGetVar || in.Op == OpSetVar {
+				if in.AuxIdx >= 0 && int(in.AuxIdx) < len(varScore) {
+					varScore[in.AuxIdx] += w
+					if blk == innerBlk {
+						varInInner[in.AuxIdx] = true
+					}
+				}
+			}
+			for k := uint8(0); k < in.NumArgs; k++ {
+				if a := in.Args[k]; a != NoVal {
+					arrScore[a] += w
+					if blk == innerBlk {
+						arrInInner[a] = true
+					}
+				}
+			}
+			switch in.Op {
+			case OpLoadArrInt, OpLoadArrFloat, OpLoadArrGenericFloat, OpLoadArrBool, OpLoadArrTable,
+				OpStoreArrInt, OpStoreArrFlt, OpStoreArrGenericFlt, OpStoreArrBool:
+				if !in.BCE && in.Args[0] != NoVal {
+					arrLenScore[in.Args[0]] += w
+					if blk == innerBlk {
+						arrLenInInner[in.Args[0]] = true
+					}
+				}
+			}
+		}
+	}
+	sortVarOrder := func(indices []int) {
+		for i := 1; i < len(indices); i++ {
+			cur := indices[i]
+			cs := varScore[cur]
+			if reg.Vars[cur].IsForIdx {
+				cs = 1 << 30
+			}
+			j := i - 1
+			for j >= 0 {
+				ps := varScore[indices[j]]
+				if reg.Vars[indices[j]].IsForIdx {
+					ps = 1 << 30
+				}
+				if ps >= cs {
+					break
+				}
+				indices[j+1] = indices[j]
+				j--
+			}
+			indices[j+1] = cur
+		}
+	}
+	if innerBlk != nil {
+		var innerOrder []int
+		for i := range reg.Vars {
+			if varInInner[i] {
+				innerOrder = append(innerOrder, i)
+			}
+		}
+		sortVarOrder(innerOrder)
+		for _, i := range innerOrder {
+			loc, ok := allocPinned(reg.Vars[i].Type.IsFPReg())
+			if !ok {
+				return nil
+			}
+			res.VarLoc[i] = loc
+		}
+	} else {
+		order := make([]int, len(reg.Vars))
+		for i := range reg.Vars {
+			order[i] = i
+		}
+		sortVarOrder(order)
+		for _, i := range order {
+			loc, ok := allocPinned(reg.Vars[i].Type.IsFPReg())
+			if !ok {
+				return nil
+			}
+			res.VarLoc[i] = loc
+		}
+	}
+
+	// 2. Identify which preheader values are actually used inside the loop body (vs preheader-only).
+	usedInBody := make([]bool, nVals)
+	needsDynLen := make([]bool, nVals)
+	for _, blk := range reg.Blocks {
+		if blk.Term.CondVal != NoVal {
+			usedInBody[blk.Term.CondVal] = true
+		}
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			if in.Dead {
+				continue
+			}
+			for k := uint8(0); k < in.NumArgs; k++ {
+				if in.Args[k] != NoVal {
+					usedInBody[in.Args[k]] = true
+				}
+			}
+			// Un-BCE'd array accesses need the hoisted arrLen in body!
+			switch in.Op {
+			case OpLoadArrInt, OpLoadArrFloat, OpLoadArrGenericFloat, OpLoadArrBool, OpLoadArrTable,
+				OpStoreArrInt, OpStoreArrFlt, OpStoreArrGenericFlt, OpStoreArrBool:
+				if !in.BCE && in.Args[0] != NoVal {
+					needsDynLen[in.Args[0]] = true
+				}
+			case OpGuardDynamicRange, OpLoadArrLen:
+				if in.Args[0] != NoVal {
+					needsDynLen[in.Args[0]] = true
+				}
+			}
+		}
+	}
+	// Also mark arrLen needed for every preheader OpGuardRange / OpGuardMaskBound / OpGuardArrMinLen / OpGuardArrGenericAllFloat / OpLoadArrTable!
+	for i := range reg.Preheader {
+		in := &reg.Preheader[i]
+		if !in.Dead && (in.Op == OpGuardRange || in.Op == OpGuardMaskBound || in.Op == OpGuardArrMinLen || in.Op == OpGuardArrGenericAllFloat || (in.Op == OpLoadArrTable && !in.BCE)) && in.Args[0] != NoVal {
+			needsDynLen[in.Args[0]] = true
+		}
+	}
+	if reg.Vec != nil {
+		for _, sp := range reg.Vec.Splats {
+			if sp.ScalarVal != NoVal {
+				usedInBody[sp.ScalarVal] = true
+			}
+		}
+		for _, p := range reg.Vec.Ptrs {
+			usedInBody[p.ArrVal] = true
+			if p.BaseOff != NoVal {
+				usedInBody[p.BaseOff] = true
+			}
+		}
+	}
+
+	// Allocate pinned registers/spills for preheader values needed inside the body or loop control.
+	// Always keep free GPRs and FP regs for body temporaries & emitter scratch!
+	minBodyGPR := 3
+	if innerBlk != nil {
+		minBodyGPR = 1
+	}
+	const minBodyFP = 3
+	countFree := func(pinned []bool) int {
+		n := 0
+		for _, p := range pinned {
+			if !p {
+				n++
+			}
+		}
+		return n
+	}
+	allocPre := func(isFP bool) (RegLoc, bool) {
+		if isFP {
+			if countFree(fpPinned) > minBodyFP {
+				return allocPinned(true)
+			}
+		} else {
+			if countFree(gprPinned) > minBodyGPR {
+				return allocPinned(false)
+			}
+		}
+		if nextSpill >= maxSpills {
+			return RegLoc{}, false
+		}
+		sl := int8(nextSpill)
+		nextSpill++
+		return RegLoc{IsFP: isFP, Phys: -1, Spill: sl}, true
+	}
+
+	// For 2-level nested loops, allocate:
+	//   (a) inner-block array bases (and inner-needed dynamic lengths)
+	//   (b) hot non-inner LoopVars (varScore > 0, descending)
+	//   (c) hot outer dynamic array lengths (arrLenScore > 0) for inner-block arrays
+	//   (d) OpLoopCnt (below)
+	//   (e) cold/exit-only LoopVars (varScore == 0, e.g. sum/maxflips/sign)
+	if innerBlk != nil {
+		for i := range reg.Preheader {
+			in := &reg.Preheader[i]
+			if in.Dead || res.ValLoc[in.ID].Phys >= 0 || res.ValLoc[in.ID].Spill >= 0 {
+				continue
+			}
+			isArr := in.Op == OpGuardTableArr || in.Op == OpGuardCalleeUpvalArr || in.Op == OpGuardValArr
+			if !isArr || !arrInInner[in.ID] {
+				continue
+			}
+			loc, ok := allocPre(in.Type.IsFPReg())
+			if !ok {
+				return nil
+			}
+			res.ValLoc[in.ID] = loc
+			if arrLenInInner[in.ID] && needsDynLen[in.ID] {
+				lloc, ok := allocPre(false)
+				if !ok {
+					return nil
+				}
+				res.LenLoc[in.ID] = lloc
+			}
+		}
+		var hotOuter, coldOuter []int
+		for i := range reg.Vars {
+			if varInInner[i] {
+				continue
+			}
+			if varScore[i] > 0 {
+				hotOuter = append(hotOuter, i)
+			} else {
+				coldOuter = append(coldOuter, i)
+			}
+		}
+		sortVarOrder(hotOuter)
+		for _, i := range hotOuter {
+			loc, ok := allocPre(reg.Vars[i].Type.IsFPReg())
+			if !ok {
+				return nil
+			}
+			res.VarLoc[i] = loc
+		}
+		for i := range reg.Preheader {
+			in := &reg.Preheader[i]
+			if in.Dead {
+				continue
+			}
+			isArr := in.Op == OpGuardTableArr || in.Op == OpGuardCalleeUpvalArr || in.Op == OpGuardValArr
+			if isArr && arrInInner[in.ID] && arrLenScore[in.ID] > 0 && needsDynLen[in.ID] &&
+				res.LenLoc[in.ID].Phys < 0 && res.LenLoc[in.ID].Spill < 0 {
+				lloc, ok := allocPre(false)
+				if !ok {
+					return nil
+				}
+				res.LenLoc[in.ID] = lloc
+			}
+		}
+		for _, i := range coldOuter {
+			loc, ok := allocPre(reg.Vars[i].Type.IsFPReg())
+			if !ok {
+				return nil
+			}
+			res.VarLoc[i] = loc
+		}
+	}
+
+	// LoopCnt & LoopStep: allocate first for single-level loops (after inner regs/arrays for nested loops).
+	for i := range reg.Preheader {
+		in := &reg.Preheader[i]
+		if in.Dead {
+			continue
+		}
+		switch in.Op {
+		case OpLoopCnt:
+			var loc RegLoc
+			var ok bool
+			if innerBlk != nil {
+				loc, ok = allocPre(false)
+			} else {
+				loc, ok = allocPinned(false)
+			}
+			if !ok {
+				return nil
+			}
+			res.ValLoc[in.ID] = loc
+		case OpLoopStep:
+			if !reg.HasConstStep {
+				loc, ok := allocPre(false)
+				if !ok {
+					return nil
+				}
+				res.ValLoc[in.ID] = loc
+			}
+		}
+	}
+
+	// Alias preheader initializers that are used ONLY to initialize a single LoopVar
+	// directly to that LoopVar's pinned location so they don't waste a second hardware
+	// register or spill slot.
+	for i := range reg.Preheader {
+		in := &reg.Preheader[i]
+		if in.Dead || res.ValLoc[in.ID].Phys >= 0 || res.ValLoc[in.ID].Spill >= 0 {
+			continue
+		}
+		if usedInBody[in.ID] {
+			continue
+		}
+		switch in.Op {
+		case OpConstInt, OpConstFloat, OpConstBool,
+			OpUnboxInt, OpUnboxFloat, OpUnboxNumFloat, OpUnboxBool:
+		default:
+			continue
+		}
+		usedByPre := false
+		for j := i + 1; j < len(reg.Preheader); j++ {
+			pj := &reg.Preheader[j]
+			if pj.Dead {
+				continue
+			}
+			for k := uint8(0); k < pj.NumArgs; k++ {
+				if pj.Args[k] == in.ID {
+					usedByPre = true
+				}
+			}
+		}
+		if usedByPre {
+			continue
+		}
+		initCount := 0
+		initVar := -1
+		for vi, lv := range reg.Vars {
+			if !lv.IsForIdx && lv.InitVal == in.ID {
+				initCount++
+				initVar = vi
+			}
+		}
+		if initCount == 1 && res.VarLoc[initVar].IsFP == in.Type.IsFPReg() {
+			res.ValLoc[in.ID] = res.VarLoc[initVar]
+		}
+	}
+
+	// Remaining preheader values used inside the body (or needed by OpGuardRange/Vars init).
+	// Allocate hoisted array bases first (inner-loop arrays first for HasInnerFor), then invariants/constants.
+	passes := []struct{ arr, innerOnly bool }{{true, false}, {false, false}}
+	if arrInInner != nil {
+		passes = []struct{ arr, innerOnly bool }{{true, true}, {true, false}, {false, false}}
+	}
+	for _, pass := range passes {
+		for i := range reg.Preheader {
+			in := &reg.Preheader[i]
+			if in.Dead {
+				continue
+			}
+			isArr := in.Op == OpGuardTableArr || in.Op == OpGuardCalleeUpvalArr || in.Op == OpGuardValArr
+			if res.ValLoc[in.ID].Phys >= 0 || res.ValLoc[in.ID].Spill >= 0 {
+				if isArr && pass.arr && needsDynLen[in.ID] && res.LenLoc[in.ID].Phys < 0 && res.LenLoc[in.ID].Spill < 0 {
+					lloc, ok := allocPre(false)
+					if !ok {
+						return nil
+					}
+					res.LenLoc[in.ID] = lloc
+				}
+				continue
+			}
+			if in.Op == OpLoopIdx || in.Op == OpLoopCnt || in.Op == OpLoopStep ||
+				in.Op == OpGuardRange || in.Op == OpGuardMaskBound || in.Op == OpGuardArrMinLen || in.Op == OpGuardArrGenericAllFloat || in.Op == OpGuardIntRange ||
+				in.Op == OpGuardUpvalSqrt || in.Op == OpGuardUpvalAbs ||
+				in.Op == OpGuardRegSqrt || in.Op == OpGuardRegAbs ||
+				in.Op == OpGuardProtoEpoch || in.Op == OpGuardICCalleeAbs ||
+				in.Op == OpLoadArrLen {
+				continue
+			}
+			if isArr != pass.arr {
+				continue
+			}
+			if pass.innerOnly && !arrInInner[in.ID] {
+				continue
+			}
+			// Preheader values only used by LoopVar InitVal don't need permanent slots unless also used in body
+			// or by OpGuardRange.
+			usedPre := false
+			for j := i + 1; j < len(reg.Preheader); j++ {
+				pj := &reg.Preheader[j]
+				if pj.Dead {
+					continue
+				}
+				for k := uint8(0); k < pj.NumArgs; k++ {
+					if pj.Args[k] == in.ID {
+						usedPre = true
+					}
+				}
+			}
+			for _, lv := range reg.Vars {
+				if lv.InitVal == in.ID {
+					usedPre = true
+				}
+			}
+			if !usedInBody[in.ID] && !usedPre {
+				continue
+			}
+			loc, ok := allocPre(in.Type.IsFPReg())
+			if !ok {
+				return nil
+			}
+			res.ValLoc[in.ID] = loc
+			if isArr && needsDynLen[in.ID] {
+				lloc, ok := allocPre(false)
+				if !ok {
+					return nil
+				}
+				res.LenLoc[in.ID] = lloc
+			}
+		}
+	}
+
+	// Also allocate OpLoadArrLen if used by OpGuardRange or body.
+	for i := range reg.Preheader {
+		in := &reg.Preheader[i]
+		if in.Dead || in.Op != OpLoadArrLen {
+			continue
+		}
+		if res.LenLoc[in.Args[0]].Phys >= 0 || res.LenLoc[in.Args[0]].Spill >= 0 {
+			res.ValLoc[in.ID] = res.LenLoc[in.Args[0]]
+			continue
+		}
+		// Only allocate if referenced in body or preheader.
+		loc, ok := allocPre(false)
+		if !ok {
+			return nil
+		}
+		res.ValLoc[in.ID] = loc
+		res.LenLoc[in.Args[0]] = loc
+	}
+
+	// 3. Per-block linear-scan allocation for body SSA temporaries using the remaining unpinned regs!
+	for _, blk := range reg.Blocks {
+		// Compute last use index within this block for each body-defined ValID.
+		lastUse := make(map[ValID]int, len(blk.Insts))
+		for idx := range blk.Insts {
+			in := &blk.Insts[idx]
+			if in.Dead {
+				continue
+			}
+			for k := uint8(0); k < in.NumArgs; k++ {
+				if a := in.Args[k]; a != NoVal {
+					lastUse[a] = idx
+				}
+			}
+		}
+		if blk.Term.CondVal != NoVal {
+			lastUse[blk.Term.CondVal] = len(blk.Insts)
+		}
+
+		gprBusy := make([]bool, numGPR)
+		copy(gprBusy, gprPinned)
+		fpBusy := make([]bool, numFP)
+		copy(fpBusy, fpPinned)
+		spillBusy := make([]bool, maxSpills)
+		for s := 0; s < nextSpill && s < maxSpills; s++ {
+			spillBusy[s] = true
+		}
+		preSpills := nextSpill
+		allocSpill := func() (int8, bool) {
+			for s := preSpills; s < maxSpills; s++ {
+				if !spillBusy[s] {
+					spillBusy[s] = true
+					if s >= nextSpill {
+						nextSpill = s + 1
+					}
+					return int8(s), true
+				}
+			}
+			return -1, false
+		}
+
+		active := make(map[ValID]RegLoc, 8)
+		freeDead := func(curIdx int) {
+			for id, loc := range active {
+				if lastUse[id] <= curIdx {
+					if loc.Phys >= 0 {
+						if loc.IsFP {
+							fpBusy[loc.Phys] = false
+						} else {
+							gprBusy[loc.Phys] = false
+						}
+					} else if int(loc.Spill) >= preSpills && int(loc.Spill) < maxSpills {
+						spillBusy[loc.Spill] = false
+					}
+					delete(active, id)
+				}
+			}
+		}
+
+		for idx := range blk.Insts {
+			in := &blk.Insts[idx]
+			if in.Dead {
+				continue
+			}
+			// Release registers whose last use was strictly BEFORE this instruction (or at this instruction
+			// after reading args; to keep emitter simple without dst==src clobber hazards on 2-addr ops,
+			// free BEFORE allocating only for values whose lastUse < idx!).
+			freeDead(idx - 1)
+
+			// Side-effect-only instructions don't define a value.
+			if in.Type == TUnknown || in.Op == OpSetVar || in.Op == OpStoreClosedInt || in.Op == OpGuardSlotTag || in.Op == OpGuardSlotCalleePro ||
+				in.Op == OpGuardInnerPoll || in.Op == OpGuardDynamicRange || in.Op == OpGuardDynamicRangeLen || in.Op == OpGuardNotAlias ||
+				in.Op == OpStoreArrInt || in.Op == OpStoreArrFlt || in.Op == OpStoreArrGenericFlt || in.Op == OpStoreArrBool ||
+				in.Op == OpStoreSlotFloat || in.Op == OpStoreSlotInt {
+				continue
+			}
+			if in.Op == OpLoadArrLen && in.Args[0] != NoVal && (res.LenLoc[in.Args[0]].Phys >= 0 || res.LenLoc[in.Args[0]].Spill >= 0) {
+				res.ValLoc[in.ID] = res.LenLoc[in.Args[0]]
+				continue
+			}
+			// OpGetVar for a LoopVar: alias directly to the LoopVar's pinned RegLoc if the LoopVar is
+			// not overwritten before this OpGetVar's last use! That eliminates redundant register copies!
+			if in.Op == OpGetVar {
+				vi := int(in.AuxIdx)
+				lu := lastUse[in.ID]
+				overwritten := false
+				for j := idx + 1; j < lu && j < len(blk.Insts); j++ {
+					if !blk.Insts[j].Dead && blk.Insts[j].Op == OpSetVar && int(blk.Insts[j].AuxIdx) == vi {
+						overwritten = true
+						break
+					}
+				}
+				if !overwritten {
+					res.ValLoc[in.ID] = res.VarLoc[vi]
+					continue
+				}
+			}
+
+			isFP := in.Type.IsFPReg()
+			loc := RegLoc{IsFP: isFP, Phys: -1, Spill: -1}
+			if isFP {
+				for r := 0; r < numFP; r++ {
+					if !fpBusy[r] {
+						fpBusy[r] = true
+						loc.Phys = int8(r)
+						break
+					}
+				}
+			} else {
+				for r := 0; r < numGPR; r++ {
+					if !gprBusy[r] {
+						gprBusy[r] = true
+						loc.Phys = int8(r)
+						break
+					}
+				}
+			}
+			if loc.Phys < 0 {
+				sl, ok := allocSpill()
+				if !ok {
+					return nil
+				}
+				loc.Spill = sl
+			}
+			res.ValLoc[in.ID] = loc
+			if in.Op == OpGuardValArr && needsDynLen[in.ID] {
+				lloc := RegLoc{IsFP: false, Phys: -1, Spill: -1}
+				for r := 0; r < numGPR; r++ {
+					if !gprBusy[r] {
+						gprBusy[r] = true
+						lloc.Phys = int8(r)
+						break
+					}
+				}
+				if lloc.Phys < 0 {
+					sl, ok := allocSpill()
+					if !ok {
+						return nil
+					}
+					lloc.Spill = sl
+				}
+				res.LenLoc[in.ID] = lloc
+			}
+			if lastUse[in.ID] > idx {
+				active[in.ID] = loc
+			} else if loc.Phys >= 0 {
+				// Unused or immediately dead: free right away.
+				if loc.IsFP {
+					fpBusy[loc.Phys] = false
+				} else {
+					gprBusy[loc.Phys] = false
+				}
+			}
+		}
+	}
+
+	res.UsedSpills = nextSpill
+	return res
+}

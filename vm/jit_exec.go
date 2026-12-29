@@ -1,0 +1,1275 @@
+//go:build (arm64 || amd64) && !moeluanojit && !moeluafloatnil && !moeluafaithful && !moeluaregcheck
+
+package vm
+
+import (
+	"runtime"
+	"slices"
+	"unsafe"
+
+	"github.com/yuchanns/moelua/bytecode"
+	"github.com/yuchanns/moelua/internal/arena"
+	"github.com/yuchanns/moelua/internal/jit/call"
+	"github.com/yuchanns/moelua/internal/jit/execmem"
+)
+
+// protoHasLoop reports whether p contains any numeric/generic loop or backward branch.
+// Protos with loops compile on first entry so top-level compute scripts immediately
+// execute natively; loop-free functions wait until jitCompileThreshold calls.
+func protoHasLoop(p *bytecode.Proto) bool {
+	for _, w := range p.Code {
+		switch w.Op() {
+		case bytecode.OP_FORLOOP, bytecode.OP_TFORLOOP:
+			return true
+		case bytecode.OP_JMP:
+			if w.SJ() < 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// getOrCompileJIT returns the compiled jitFunc for bp if already compiled or once
+// its hotness threshold is reached. Returns nil while the function remains cold or
+// if compilation fails/is skipped (including memory-limit pressure).
+func (j *jitState) getOrCompileJIT(s *State, bp *boundProto) *jitFunc {
+	idx := bp.protoIdx
+	if !j.ensureIdx(s, idx) {
+		return nil
+	}
+	if f := j.funcs[idx]; f != nil {
+		if f.proto == bp.proto {
+			return f
+		}
+		j.invalidateProto(s, idx)
+	}
+	if j.entries[idx] == jitEntrySkip {
+		return nil
+	}
+	h := j.hotness[idx] + 1
+	j.hotness[idx] = h
+	if h < jitCompileThreshold && !protoHasLoop(bp.proto) {
+		return nil
+	}
+	if s != nil && s.memLimit > 0 && !s.mem.CanFit(jitFuncStructBytes) {
+		return nil
+	}
+	f, err := getOrCompileSharedTier1(bp, !j.disableSIMD)
+	if err != nil || f == nil || len(f.pcEntries) == 0 {
+		j.entries[idx] = jitEntrySkip
+		return nil
+	}
+	f.tier = 1
+	owned := f.ownedBytes()
+	if s != nil && s.memLimit > 0 && !s.mem.CanFit(owned) {
+		f.free()
+		return nil
+	}
+	j.funcs[idx] = f
+	j.entries[idx] = f.pcEntries[0]
+	j.pcTables[idx] = uintptr(unsafe.Pointer(&f.pcEntries[0]))
+	j.adjustMeta(s, owned)
+	return f
+}
+
+// maybeUpgradeTier2 recompiles a Tier-1 proto once with live Shape ICs, table array kinds,
+// and inlinable leaf callee feedback. Safely frees the replaced code region because all
+// native return targets resolve dynamically through pcTables and no native frame is active.
+func (s *State) maybeUpgradeTier2(cl *Closure, bp *boundProto, regs *[256]Value) *jitFunc {
+	j := s.jit
+	idx := bp.protoIdx
+	old := j.funcs[idx]
+	if old == nil {
+		return nil
+	}
+	isRecompile := old.tier >= 2
+	if !isRecompile {
+		if !old.hasFeedbackQ {
+			return old
+		}
+		// Defer initial Tier-2 upgrade briefly when an OP_SELF IC inside a loop is still empty
+		// (e.g. poll fired during a setup loop before the method-call loop ran once).
+		if old.tier2Recompiles < 16 && bp.proto != nil {
+			for pc, slot := range bp.icSlots {
+				if slot >= 0 && int(slot) < len(bp.ic) && pc < len(bp.proto.Code) &&
+					bp.proto.Code[pc].Op() == bytecode.OP_SELF && bp.ic[slot].kind == icEmpty {
+					old.tier2Recompiles++
+					return old
+				}
+			}
+		}
+	} else if old.tier != 2 || old.tier2Recompiles >= 2 || old.depArrCount == 0 || !old.arrKindDrifted(s, cl, bp, regs) {
+		return old
+	}
+	pcTableBytes := int64(len(bp.proto.Code)) * int64(unsafe.Sizeof(uintptr(0)))
+	baseOwn := jitFuncStructBytes + jitCodeStructBytes + pcTableBytes
+	oldOwn := old.ownedBytes()
+	if s.memLimit > 0 {
+		// Pre-check minimum Tier-2 cost (exclusive 1-page executable region + jitCode + pcEntries)
+		// before collecting feedback or compiling native machine code.
+		minDelta := baseOwn + int64(execmem.RoundUpPage(1)) - oldOwn
+		if minDelta > 0 && !s.mem.CanFit(minDelta) {
+			if isRecompile {
+				old.tier2Recompiles = 2
+			} else {
+				old.hasFeedbackQ = false
+			}
+			return old
+		}
+	}
+	fb := collectJITFeedback(s, cl, bp, regs, !j.disableSIMD)
+	if !tier2HasEffect(bp, fb) {
+		if isRecompile {
+			old.tier2Recompiles = 2
+		} else if len(fb.EmptyArrSlots) > 0 && old.tier2Recompiles < 4 {
+			old.tier2Recompiles++
+		} else {
+			old.hasFeedbackQ = false
+		}
+		return old
+	}
+	var depArrs [4]arrKindDep
+	var depArrCount uint8
+	if len(fb.ArrKinds) > 0 || len(fb.UpvalArrs) > 0 {
+		arrList := make([]arrKindDep, 0, len(fb.ArrKinds)+len(fb.UpvalArrs))
+		for slot, ak := range fb.ArrKinds {
+			arrList = append(arrList, arrKindDep{idx: slot, kind: arrKind(ak)})
+		}
+		for uv, ak := range fb.UpvalArrs {
+			if uv >= 0 && uv < 256 {
+				arrList = append(arrList, arrKindDep{idx: uint8(uv), isUpval: true, kind: arrKind(ak)})
+			}
+		}
+		slices.SortFunc(arrList, func(a, b arrKindDep) int {
+			if a.isUpval != b.isUpval {
+				if !a.isUpval {
+					return -1
+				}
+				return 1
+			}
+			if a.idx < b.idx {
+				return -1
+			}
+			if a.idx > b.idx {
+				return 1
+			}
+			return 0
+		})
+		for i := range min(len(arrList), len(depArrs)) {
+			depArrs[i] = arrList[i]
+			depArrCount++
+		}
+	}
+	var depShapes []arena.ObjRef
+	if len(fb.FieldICs) > 0 || len(fb.SelfCalls) > 0 || len(fb.BaseCallSelf) > 0 {
+		deps := make([]arena.ObjRef, 0, len(fb.FieldICs)+len(fb.SelfCalls)*2+len(fb.BaseCallSelf)*2)
+		for _, ff := range fb.FieldICs {
+			shRef := arena.ObjRef(ff.ShapeRef)
+			if shRef != arena.NullRef && !slices.Contains(deps, shRef) {
+				deps = append(deps, shRef)
+			}
+		}
+		for _, sc := range fb.SelfCalls {
+			if sc == nil {
+				continue
+			}
+			if shRef := arena.ObjRef(sc.ShapeRef); shRef != arena.NullRef && !slices.Contains(deps, shRef) {
+				deps = append(deps, shRef)
+			}
+			for _, ff := range sc.CalleeFieldICs {
+				if shRef := arena.ObjRef(ff.ShapeRef); shRef != arena.NullRef && !slices.Contains(deps, shRef) {
+					deps = append(deps, shRef)
+				}
+			}
+		}
+		for _, sc := range fb.BaseCallSelf {
+			if sc == nil {
+				continue
+			}
+			if shRef := arena.ObjRef(sc.ShapeRef); shRef != arena.NullRef && !slices.Contains(deps, shRef) {
+				deps = append(deps, shRef)
+			}
+			for _, ff := range sc.CalleeFieldICs {
+				if shRef := arena.ObjRef(ff.ShapeRef); shRef != arena.NullRef && !slices.Contains(deps, shRef) {
+					deps = append(deps, shRef)
+				}
+				if shRef := arena.ObjRef(ff.NilShapeRef); shRef != arena.NullRef && !slices.Contains(deps, shRef) {
+					deps = append(deps, shRef)
+				}
+			}
+		}
+		depShapes = slices.Clip(deps)
+	}
+	var depCallees []uint32
+	if len(fb.InlineCalls) > 0 || len(fb.SelfCalls) > 0 || len(fb.BaseCallSelf) > 0 {
+		deps := make([]uint32, 0, len(fb.InlineCalls)+len(fb.SelfCalls)+len(fb.BaseCallSelf))
+		for _, it := range fb.InlineCalls {
+			if it != nil && it.ProtoIdx != 0 && !slices.Contains(deps, it.ProtoIdx) {
+				deps = append(deps, it.ProtoIdx)
+			}
+		}
+		for _, sc := range fb.SelfCalls {
+			if sc != nil && sc.MethodProtoIdx != 0 && !slices.Contains(deps, sc.MethodProtoIdx) {
+				deps = append(deps, sc.MethodProtoIdx)
+			}
+		}
+		for _, sc := range fb.BaseCallSelf {
+			if sc != nil && sc.MethodProtoIdx != 0 && !slices.Contains(deps, sc.MethodProtoIdx) {
+				deps = append(deps, sc.MethodProtoIdx)
+			}
+		}
+		depCallees = slices.Clip(deps)
+	}
+	depBytes := int64(cap(depShapes))*int64(unsafe.Sizeof(arena.ObjRef(0))) +
+		int64(cap(depCallees))*int64(unsafe.Sizeof(uint32(0)))
+	var canPublish func(regionBytes int64) bool
+	if s.memLimit > 0 {
+		minDelta := baseOwn + int64(execmem.RoundUpPage(1)) + depBytes - oldOwn
+		if minDelta > 0 && !s.mem.CanFit(minDelta) {
+			if isRecompile {
+				old.tier2Recompiles = 2
+			} else {
+				old.hasFeedbackQ = false
+			}
+			return old
+		}
+		canPublish = func(regionBytes int64) bool {
+			delta := baseOwn + regionBytes + depBytes - oldOwn
+			return delta <= 0 || s.mem.CanFit(delta)
+		}
+	}
+	f2, err := compileBaselineNativeWithBudget(bp, fb, canPublish)
+	if err != nil || f2 == nil || len(f2.pcEntries) == 0 {
+		if isRecompile {
+			old.tier2Recompiles = 2
+		} else {
+			old.hasFeedbackQ = false // avoid retrying while preserving Tier-1 ownership accounting
+		}
+		return old
+	}
+	f2.tier = 2
+	f2.depShapes = depShapes
+	f2.depCallees = depCallees
+	f2.depArrKinds = depArrs
+	f2.depArrCount = depArrCount
+	if isRecompile {
+		f2.tier2Recompiles = old.tier2Recompiles + 1
+	}
+	netDelta := f2.ownedBytes() - oldOwn
+	if s.memLimit > 0 && netDelta > 0 && !s.mem.CanFit(netDelta) {
+		f2.free()
+		if isRecompile {
+			old.tier2Recompiles = 2
+		} else {
+			old.hasFeedbackQ = false
+		}
+		return old
+	}
+	if old.hasDeps() && j.tier2DepCount > 0 {
+		j.tier2DepCount--
+	}
+	if f2.hasDeps() {
+		j.tier2DepCount++
+	}
+	j.funcs[idx] = f2
+	j.entries[idx] = f2.pcEntries[0]
+	j.pcTables[idx] = uintptr(unsafe.Pointer(&f2.pcEntries[0]))
+	j.adjustMeta(s, netDelta)
+	old.free()
+	return f2
+}
+
+// runJIT executes Lua frames using the native baseline JIT for hot/looping functions,
+// falling back to single-instruction stepAsmCold for cold opcodes, IC misses, metamethods,
+// allocations, GC barriers, hooks, and cold functions.
+func (s *State) runJIT(th *Thread, entryDepth int) error {
+	trampEntry, trampEpilogue, ok := getJITTrampoline()
+	if !ok {
+		if s.intrFlag != nil {
+			return s.runHooked(th, entryDepth)
+		}
+		return s.runFallbackNoJIT(th, entryDepth)
+	}
+	thp := getJITHelpers()
+
+	var ev frameEnv
+	ev.entryDepth = entryDepth
+	var ctx jitExecCtx
+	ctx.entryDepth = int64(entryDepth)
+	ctx.th = uintptr(unsafe.Pointer(th))
+	ctx.thSelf = uint32(th.self)
+	ctx.epilogue = trampEpilogue
+	ctx.helperRetRestore = thp.retRestore
+	ctx.helperTblSetOOB = thp.tblSetOOB
+	ctx.helperMetaIdx = thp.metaIdx
+	ctx.helperMetaNew = thp.metaNew
+	ctx.helperNewTblSmall = thp.newTblSmall
+	ctx.helperNewTblBuf = thp.newTblBuf
+	ctx.sqrtIdx = s.natives.sqrtIdx
+	ctx.absIdx = s.natives.absIdx
+	ctx.floorIdx = uint32(s.natives.floorIdx)
+	ctx.assertIdx = s.natives.assertIdx
+	ctx.setMetaIdx = s.natives.setMetaIdx
+	ctx.pcallIdx = s.natives.pcallIdx
+	ctx.strByteIdx = s.natives.strByteIdx
+	ctx.strSubIdx = s.natives.strSubIdx
+	ctx.stateNCCalls = uintptr(unsafe.Pointer(&s.nCcalls))
+
+	var regs *[256]Value
+	var pc int
+	var jf *jitFunc
+
+reloadFrame:
+	if th.nframe <= entryDepth {
+		return nil
+	}
+	ev.frames = th.framesSlice(s.arena)
+	cf := &ev.frames[th.nframe-1]
+	if cf.kind != frameLua || cf.finish != finishNone {
+		done, err := s.prepareLuaFrame(th, entryDepth)
+		if err != nil {
+			return err
+		}
+		if done {
+			return nil
+		}
+		if s.needsHookedRun(th) {
+			return s.runHooked(th, entryDepth)
+		}
+		ev.frames = th.framesSlice(s.arena)
+		cf = &ev.frames[th.nframe-1]
+	}
+	ev.ci = th.nframe - 1
+	ev.cl = s.frameClosure(cf)
+	if bp := s.boundProtoOf(ev.cl); bp != ev.bp {
+		ev.bp = bp
+		ev.consts = bp.consts
+		ev.insns = bp.insns
+	}
+	ev.base = cf.base
+	pc = cf.pc
+	ev.stack = th.stackSlice(s.arena)
+	regs = windowIn(ev.stack, ev.base)
+	if s.closeSelfPending || s.intrFlag != nil {
+		reload, err := s.checkAsyncInterrupt(th, &ev, pc, entryDepth)
+		if err != nil {
+			return err
+		}
+		if reload {
+			goto reloadFrame
+		}
+	}
+	jf = s.jit.getOrCompileJIT(s, ev.bp)
+	if jf != nil && jf.tier == 1 && jf.hasFeedbackQ {
+		idx := ev.bp.protoIdx
+		s.jit.hotness[idx]++
+		if s.jit.hotness[idx] >= 3 {
+			jf = s.maybeUpgradeTier2(ev.cl, ev.bp, regs)
+		}
+	}
+
+	var cachedUpvalCl *Closure
+	var cachedUpvalPages uintptr
+	for {
+		if jf == nil {
+			// Cold loop-free function (or compilation skipped): step until return or hot callee.
+			ipc := pc
+			w := ev.insns.at(ipc)
+			nextPC, reload, done, err := s.stepJITUncompiled(th, &ev, ipc, w, regs, entryDepth)
+			if err != nil {
+				return err
+			}
+			if done {
+				return nil
+			}
+			if s.needsHookedRun(th) {
+				if !reload {
+					th.framesSlice(s.arena)[ev.ci].pc = nextPC
+				}
+				return s.runHooked(th, entryDepth)
+			}
+			if reload {
+				goto reloadFrame
+			}
+			if s.closeSelfPending || s.intrFlag != nil {
+				ireload, ierr := s.checkAsyncInterrupt(th, &ev, nextPC, entryDepth)
+				if ierr != nil {
+					return ierr
+				}
+				if ireload {
+					goto reloadFrame
+				}
+			}
+			pc = nextPC
+			ev.frames = th.framesSlice(s.arena)
+			ev.stack = th.stackSlice(s.arena)
+			regs = windowIn(ev.stack, ev.base)
+			continue
+		}
+
+		// Refresh pointer-free JIT execution context from live rooted slices.
+		pagesPtr := uintptr(unsafe.Pointer(unsafe.SliceData(s.arena.PagePtrs())))
+		ctx.regs = uintptr(unsafe.Pointer(regs))
+		ctx.consts = uintptr(unsafe.Pointer(unsafe.SliceData(ev.consts)))
+		ctx.pagePtrs = pagesPtr
+		ctx.largeSpans = uintptr(unsafe.Pointer(unsafe.SliceData(s.arena.LargeSpans())))
+		ctx.stack = uintptr(unsafe.Pointer(unsafe.SliceData(ev.stack)))
+		ctx.frames = uintptr(unsafe.Pointer(unsafe.SliceData(ev.frames)))
+		if !s.allocCanFail() && s.memLimit == 0 && s.intrFlag == nil && !s.closeSelfPending &&
+			!s.needsHookedRun(th) && s.collector.CanFastJITAlloc() {
+			ctx.arenaPtr = uintptr(unsafe.Pointer(s.arena))
+			ctx.collectorPtr = uintptr(unsafe.Pointer(s.collector))
+			ctx.ledgerPtr = uintptr(unsafe.Pointer(&s.mem))
+			ctx.pageMeta = s.arena.PageMetaPtr()
+			ctx.rootShapeRef = uint32(s.shapes.rootRef)
+			if s.jit.singleByteRefs != nil {
+				ctx.byteStrsPtr = uintptr(unsafe.Pointer(&s.jit.singleByteRefs[0]))
+			} else {
+				ctx.byteStrsPtr = 0
+			}
+		} else {
+			ctx.arenaPtr = 0
+			ctx.byteStrsPtr = 0
+		}
+		ctx.protos = uintptr(unsafe.Pointer(unsafe.SliceData(s.protos)))
+		ctx.ic = uintptr(unsafe.Pointer(unsafe.SliceData(ev.bp.ic)))
+		if ev.cl != cachedUpvalCl || pagesPtr != cachedUpvalPages {
+			cachedUpvalCl = ev.cl
+			cachedUpvalPages = pagesPtr
+			if ev.cl.upvalsRef != arena.NullRef {
+				ctx.clUpvals = uintptr(s.arena.PtrSmall(ev.cl.upvalsRef))
+			} else {
+				ctx.clUpvals = 0
+			}
+		}
+		ctx.curBP = uintptr(unsafe.Pointer(ev.bp))
+		ctx.curCF = uintptr(unsafe.Pointer(&ev.frames[ev.ci]))
+		ctx.curClRef = uint32(ev.cl.self)
+		ctx.curPCTable = uintptr(unsafe.Pointer(unsafe.SliceData(jf.pcEntries)))
+		ctx.jitEntries = uintptr(unsafe.Pointer(unsafe.SliceData(s.jit.entries)))
+		ctx.jitPCTables = uintptr(unsafe.Pointer(unsafe.SliceData(s.jit.pcTables)))
+		ctx.jitProtoCap = int64(len(s.jit.entries))
+		ctx.protoEpoch = s.protoEpoch
+		ctx.pc = int64(pc)
+		if ctx.poll <= 0 {
+			ctx.poll = jitPollInterval
+		}
+		ctx.ci = int64(ev.ci)
+		ctx.base = int64(ev.base)
+		ctx.entryPC = jf.pcEntries[pc]
+
+	reenter:
+		exitCode := call.Call(trampEntry, unsafe.Pointer(&ctx))
+		if exitCode == jitExitDone {
+			runtime.KeepAlive(s)
+			return nil
+		}
+		if exitCode == jitExitPoll {
+			// Sync active frame if native Lua-to-Lua call/return changed it before polling.
+			if ci := int(ctx.ci); ci != ev.ci || int(ctx.base) != ev.base || ctx.curBP != uintptr(unsafe.Pointer(ev.bp)) {
+				ev.ci = ci
+				ev.base = int(ctx.base)
+				cf = &ev.frames[ev.ci]
+				ev.cl = s.frameClosure(cf)
+				if bp := s.boundProtoOf(ev.cl); bp != ev.bp {
+					ev.bp = bp
+					ev.consts = bp.consts
+					ev.insns = bp.insns
+					jf = s.jit.funcs[bp.protoIdx]
+				}
+				regs = windowIn(ev.stack, ev.base)
+			} else if cf := &ev.frames[ev.ci]; cf.clRef != ev.cl.self {
+				ev.cl = s.frameClosure(cf)
+			}
+			pc = int(ctx.pc)
+			if s.closeSelfPending || s.intrFlag != nil {
+				reload, err := s.checkAsyncInterrupt(th, &ev, pc, entryDepth)
+				if err != nil {
+					runtime.KeepAlive(s)
+					return err
+				}
+				if reload {
+					goto reloadFrame
+				}
+			}
+			if jf == nil || pc < 0 || pc >= len(jf.pcEntries) {
+				goto reloadFrame
+			}
+			if jf.tier == 1 && jf.hasFeedbackQ {
+				jf = s.maybeUpgradeTier2(ev.cl, ev.bp, regs)
+			} else if jf.tier == 2 && jf.tier2Recompiles < 2 && jf.depArrCount > 0 && jf.arrKindDrifted(s, ev.cl, ev.bp, regs) {
+				jf = s.maybeUpgradeTier2(ev.cl, ev.bp, regs)
+			}
+			// Fast resume for hot Tier-2 self-contained loops: skip scanning active frames when
+			// not at a CALL/TAILCALL and still in entryDepth.
+			notAtCall := pc >= 0 && pc < len(ev.bp.proto.Code)
+			if notAtCall {
+				op := ev.bp.proto.Code[pc].Op()
+				notAtCall = op != bytecode.OP_CALL && op != bytecode.OP_TAILCALL
+			}
+			skipScan := jf.tier == 2 && ev.ci == entryDepth && notAtCall
+			if !skipScan {
+				// Also upgrade a hot Tier-1 callee right before OP_CALL (handles loops calling a
+				// helper like NBody's advance() via native JIT-to-JIT tail-jump that never returns to Go).
+				if pc >= 0 && pc < len(ev.bp.proto.Code) {
+					if cw := ev.bp.proto.Code[pc]; cw.Op() == bytecode.OP_CALL || cw.Op() == bytecode.OP_TAILCALL {
+						if fn := regs[cw.A()]; fn.IsClosure() {
+							if ccl := s.asClosure(fn); ccl != nil {
+								cbp := s.boundProtoOf(ccl)
+								if cbp != nil && cbp != ev.bp && int(cbp.protoIdx) < len(s.jit.funcs) {
+									if cjf := s.jit.funcs[cbp.protoIdx]; cjf != nil && cjf.tier == 1 && cjf.hasFeedbackQ {
+										hasSelf := false
+										for _, sw := range cbp.proto.Code {
+											if sw.Op() == bytecode.OP_SELF {
+												hasSelf = true
+												break
+											}
+										}
+										if !hasSelf {
+											s.maybeUpgradeTier2(ccl, cbp, nil)
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+				// Also upgrade any active Tier-1 frame on the call stack (e.g. when poll fired in a callee).
+				for fi := ev.ci - 1; fi >= entryDepth; fi-- {
+					fcf := &ev.frames[fi]
+					if fcf.kind != frameLua {
+						continue
+					}
+					if fcl := s.frameClosure(fcf); fcl != nil {
+						fbp := s.boundProtoOf(fcl)
+						if fbp != nil && int(fbp.protoIdx) < len(s.jit.funcs) {
+							if fjf := s.jit.funcs[fbp.protoIdx]; fjf != nil && fjf.tier == 1 && fjf.hasFeedbackQ {
+								s.maybeUpgradeTier2(fcl, fbp, windowIn(ev.stack, fcf.base))
+							}
+						}
+					}
+				}
+			}
+			if (jf.tier >= 2 || !jf.hasFeedbackQ) && notAtCall &&
+				s.memLimit == 0 && s.intrFlag == nil && !s.closeSelfPending && !s.needsHookedRun(th) {
+				if jf.tier2Polls < 2 {
+					jf.tier2Polls++
+					ctx.poll = jitPollInterval
+				} else {
+					ctx.poll = jitTier2PollInterval
+				}
+			} else {
+				ctx.poll = jitPollInterval
+			}
+			ctx.curCF = uintptr(unsafe.Pointer(&ev.frames[ev.ci]))
+			ctx.curClRef = uint32(ev.cl.self)
+			ctx.curPCTable = uintptr(unsafe.Pointer(unsafe.SliceData(jf.pcEntries)))
+			ctx.entryPC = jf.pcEntries[pc]
+			goto reenter
+		}
+		if exitCode == jitExitReload {
+			goto reloadFrame
+		}
+
+		// jitExitCold: sync frameEnv if native OP_CALL/OP_TAILCALL/OP_RETURN changed active frame.
+		if ci := int(ctx.ci); ci != ev.ci || int(ctx.base) != ev.base || ctx.curBP != uintptr(unsafe.Pointer(ev.bp)) {
+			ev.ci = ci
+			ev.base = int(ctx.base)
+			cf = &ev.frames[ev.ci]
+			ev.cl = s.frameClosure(cf)
+			if bp := s.boundProtoOf(ev.cl); bp != ev.bp {
+				ev.bp = bp
+				ev.consts = bp.consts
+				ev.insns = bp.insns
+				jf = s.jit.funcs[bp.protoIdx]
+			}
+			regs = windowIn(ev.stack, ev.base)
+		} else if cf := &ev.frames[ev.ci]; cf.clRef != ev.cl.self {
+			ev.cl = s.frameClosure(cf)
+		}
+		ipc := int(ctx.pc)
+		w := ev.insns.at(ipc)
+		// Resume at the instruction following EXTRAARG only for an active
+		// slab hit. All paths that can change roots or run GC use stepAsmCold.
+		if w.Op() == bytecode.OP_NEWTABLE && !w.K() && w.VC() == 0 && w.VB() <= 2 &&
+			jf != nil && ipc+2 < len(jf.pcEntries) && !s.gcNeedsStep() && !s.allocCanFail() &&
+			s.intrFlag == nil && !s.closeSelfPending && !s.needsHookedRun(th) {
+			if ref := s.collector.TryAllocActive(int(unsafe.Sizeof(Table{})), gcKindTable); ref != arena.NullRef {
+				regs[w.A()] = TableValue(s.initSmallRecord(ref))
+				cachedUpvalCl = ev.cl
+				ctx.pc = int64(ipc + 2)
+				ctx.entryPC = jf.pcEntries[ipc+2]
+				goto reenter
+			}
+		}
+		if w.Op() == bytecode.OP_TAILCALL && w.B() == 3 && !w.K() && w.A() < len(regs)-2 &&
+			regs[w.A()+1].IsTable() && regs[w.A()+2].IsTable() &&
+			s.tryCachedSetMetatable(th, &ev, ipc, w, regs) {
+			goto reloadFrame
+		}
+		if w.Op() == bytecode.OP_CALL && (w.B() == 2 || w.B() == 3) && w.C() >= 1 && w.C() <= 3 &&
+			jf != nil && ipc+1 < len(jf.pcEntries) &&
+			s.natives.pcallIdx != 0 && s.natives.errorIdx != 0 &&
+			regs[w.A()] == staticNativeValue(s.natives.pcallIdx) &&
+			regs[w.A()+1] == staticNativeValue(uint32(s.natives.errorIdx)) &&
+			s.memLimit == 0 && !s.allocCanFail() && !s.gcNeedsStep() &&
+			th.hookMask == 0 && !th.inHook && !th.suppressHook && th.errFuncSlot == 0 &&
+			s.intrFlag == nil && !s.closeSelfPending && !s.needsHookedRun(th) &&
+			s.tryFastPCallError(th, &ev, ipc, w, regs) {
+			ev.frames = th.framesSlice(s.arena)
+			ev.stack = th.stackSlice(s.arena)
+			regs = windowIn(ev.stack, ev.base)
+			ctx.stack = uintptr(unsafe.Pointer(unsafe.SliceData(ev.stack)))
+			ctx.regs = uintptr(unsafe.Pointer(regs))
+			ctx.pc = int64(ipc + 1)
+			ctx.entryPC = jf.pcEntries[ipc+1]
+			goto reenter
+		}
+		if w.Op() == bytecode.OP_NEWTABLE && !w.K() && (w.VB() > 2 || w.VC() != 0) &&
+			jf != nil && ipc+2 < len(jf.pcEntries) && !s.allocCanFail() && s.intrFlag == nil &&
+			!s.closeSelfPending && !s.needsHookedRun(th) {
+			if t := s.tryNewBufferedTable(w); t != nil {
+				// Match the ordinary NEWTABLE stack and high-water updates.
+				// A pair hit cannot incur a GC step or move any Arena pages.
+				ev.frames[ev.ci].pc = ipc + 1
+				th.highStack = th.stackSize()
+				th.highFrames = th.framesLen()
+				th.top = ev.base + w.A() + 1
+				regs[w.A()] = TableValue(t)
+				s.gcCheckArmed = false
+				cachedUpvalCl = ev.cl
+				ctx.pc = int64(ipc + 2)
+				ctx.entryPC = jf.pcEntries[ipc+2]
+				goto reenter
+			}
+		}
+		nextPC, reload, done, err := s.stepAsmCold(th, &ev, ipc, w, regs, entryDepth)
+		if err != nil {
+			runtime.KeepAlive(s)
+			return err
+		}
+		if done {
+			runtime.KeepAlive(s)
+			return nil
+		}
+		if s.needsHookedRun(th) {
+			if !reload {
+				th.framesSlice(s.arena)[ev.ci].pc = nextPC
+			}
+			runtime.KeepAlive(s)
+			return s.runHooked(th, entryDepth)
+		}
+		if reload {
+			goto reloadFrame
+		}
+		if s.closeSelfPending || s.intrFlag != nil {
+			ireload, ierr := s.checkAsyncInterrupt(th, &ev, nextPC, entryDepth)
+			if ierr != nil {
+				runtime.KeepAlive(s)
+				return ierr
+			}
+			if ireload {
+				goto reloadFrame
+			}
+		}
+		pc = nextPC
+		ev.frames = th.framesSlice(s.arena)
+		ev.stack = th.stackSlice(s.arena)
+		regs = windowIn(ev.stack, ev.base)
+		if jf == nil || jf.proto != ev.bp.proto {
+			jf = s.jit.getOrCompileJIT(s, ev.bp)
+		}
+	}
+}
+
+// tryNewBufferedTable handles a record with external slots or a table
+// with an array and inline record fields. Preserve separate buffer identity
+// so normal table growth, demotion and collection need no special cases.
+func (s *State) tryFastPCallError(th *Thread, ev *frameEnv, ipc int, w bytecode.Instruction, regs *[256]Value) bool {
+	a := w.A()
+	b := w.B()
+	cArg := w.C()
+	errVal := NilValue()
+	if b == 3 {
+		msg := regs[a+2]
+		if msg.IsString() {
+			if s.isMemErrString(msg) {
+				return false
+			}
+			key := (uint64(ev.bp.protoIdx) << 32) | uint64(ipc)
+			if s.jit.errorWhereCache == nil {
+				s.jit.errorWhereCache = make(map[uint64]string, 8)
+			}
+			where, ok := s.jit.errorWhereCache[key]
+			if !ok {
+				ev.frames[ev.ci].pc = ipc + 1
+				where = s.errorWhere(1)
+				s.jit.errorWhereCache[key] = where
+			}
+			if where != "" {
+				mstr := s.strVal(msg)
+				var buf [256]byte
+				if len(where)+len(mstr) <= len(buf) {
+					n := copy(buf[:], where)
+					n += copy(buf[n:], mstr)
+					ls, err := s.InternKey(string(buf[:n]))
+					if err != nil {
+						return false
+					}
+					errVal = StringValue(ls)
+				} else {
+					joined, err := s.joinStrings(where, mstr)
+					if err != nil {
+						return false
+					}
+					ls, err := s.InternKey(joined)
+					if err != nil {
+						return false
+					}
+					errVal = StringValue(ls)
+				}
+			} else {
+				errVal = msg
+			}
+		} else {
+			errVal = msg
+		}
+	}
+	ev.frames[ev.ci].pc = ipc + 1
+	regs = windowIn(th.stackSlice(s.arena), ev.base)
+	nret := cArg - 1
+	if nret >= 1 {
+		regs[a] = FalseValue()
+	}
+	if nret >= 2 {
+		regs[a+1] = errVal
+	}
+	return true
+}
+
+func (s *State) tryNewBufferedTable(w bytecode.Instruction) *Table {
+	n := w.VC()
+	if n == 0 {
+		n = 1 << (w.VB() - 1)
+		if n > maxShapeProps {
+			return nil
+		}
+	} else if w.VB() > 2 {
+		return nil
+	}
+	ref, buf := s.collector.TryAllocActivePair(int(unsafe.Sizeof(Table{})), gcKindTable, n*int(unsafe.Sizeof(Value{})))
+	if ref == arena.NullRef {
+		return nil
+	}
+	t := s.initSmallRecord(ref)
+	if w.VC() == 0 {
+		fillNil(arena.SliceFast[Value](s.arena, buf, 0, n))
+		t.storageRef = buf
+		t.slotsCap = uint8(n)
+	} else {
+		t.arrRef = buf
+		t.arrCap = uint32(n)
+		t.arrKind = arrGeneric
+	}
+	return t
+}
+
+func (s *State) runFallbackNoJIT(th *Thread, entryDepth int) error {
+	return s.run(th, entryDepth)
+}
+
+// sortJITCache caches a compiled table.sort comparator's jitExecCtx and rooted slice
+// pointers across repeated sortComp calls inside a single table.sort invocation.
+type sortJITCache struct {
+	active       bool
+	dirty        bool
+	clRef        arena.ObjRef
+	cl           *Closure
+	bp           *boundProto
+	jf           *jitFunc
+	trampEntry   uintptr
+	trampEpi     uintptr
+	lastPages    uintptr
+	lastStackGen uint32
+	lastFrameGen uint32
+	ctx          jitExecCtx
+}
+
+func (s *State) callSortCompJIT(th *Thread, c *sortJITCache, fn, a, b Value) (bool, bool, error) {
+	if s.jit == nil || !s.jit.enabled || !fn.IsClosure() || s.closeSelfPending ||
+		s.intrFlag != nil || s.nCcalls >= maxCCalls-1 || th.hookMask != 0 ||
+		th.inHook || th.suppressHook || s.needsHookedRun(th) {
+		return false, false, nil
+	}
+	cl := s.asClosure(fn)
+	if cl == nil {
+		return false, false, nil
+	}
+	if !c.active || c.clRef != cl.self || c.cl != cl || c.jf == nil ||
+		int(c.bp.protoIdx) >= len(s.jit.funcs) || s.jit.funcs[c.bp.protoIdx] != c.jf {
+		bp := s.boundProtoOf(cl)
+		if bp == nil || bp.isVararg {
+			return false, false, nil
+		}
+		jf := s.jit.getOrCompileJIT(s, bp)
+		if jf == nil || len(jf.pcEntries) == 0 {
+			return false, false, nil
+		}
+		trampEntry, trampEpi, ok := getJITTrampoline()
+		if !ok {
+			return false, false, nil
+		}
+		c.clRef = cl.self
+		c.cl = cl
+		c.bp = bp
+		c.jf = jf
+		c.trampEntry = trampEntry
+		c.trampEpi = trampEpi
+		c.lastPages = 0
+		c.lastStackGen = ^uint32(0)
+		c.lastFrameGen = ^uint32(0)
+		c.dirty = true
+		c.ctx.th = uintptr(unsafe.Pointer(th))
+		c.ctx.thSelf = uint32(th.self)
+		c.ctx.epilogue = trampEpi
+		thp := getJITHelpers()
+		c.ctx.helperRetRestore = thp.retRestore
+		c.ctx.helperTblSetOOB = thp.tblSetOOB
+		c.ctx.helperMetaIdx = thp.metaIdx
+		c.ctx.helperMetaNew = thp.metaNew
+		c.ctx.helperNewTblSmall = thp.newTblSmall
+		c.ctx.helperNewTblBuf = thp.newTblBuf
+		c.ctx.sqrtIdx = s.natives.sqrtIdx
+		c.ctx.absIdx = s.natives.absIdx
+		c.ctx.assertIdx = s.natives.assertIdx
+		c.ctx.setMetaIdx = s.natives.setMetaIdx
+		c.ctx.pcallIdx = s.natives.pcallIdx
+		c.ctx.strByteIdx = s.natives.strByteIdx
+		c.ctx.strSubIdx = s.natives.strSubIdx
+		c.ctx.stateNCCalls = uintptr(unsafe.Pointer(&s.nCcalls))
+		c.ctx.consts = uintptr(unsafe.Pointer(unsafe.SliceData(bp.consts)))
+		c.ctx.ic = uintptr(unsafe.Pointer(unsafe.SliceData(bp.ic)))
+		c.ctx.curBP = uintptr(unsafe.Pointer(bp))
+		c.ctx.curClRef = uint32(cl.self)
+		c.ctx.curPCTable = uintptr(unsafe.Pointer(unsafe.SliceData(jf.pcEntries)))
+		c.active = true
+	}
+
+	bp := c.bp
+	maxStack := int(bp.maxStack)
+	frames := th.framesSlice(s.arena)
+	funcIdx := s.luaFrameTopIn(th, frames)
+	argBase := funcIdx + 1
+	need := argBase + 2 + maxStack
+	if need > maxStackSlots || need+stackSlack > th.stackLen || th.nframe >= th.framesCap {
+		return false, false, nil
+	}
+
+	savedNCcalls := s.nCcalls
+	s.nCcalls++
+	th.nny++
+
+	stack := th.stackSlice(s.arena)
+	stack[funcIdx] = fn
+	nparams := int(bp.numParams)
+	if nparams >= 2 {
+		stack[argBase] = a
+		stack[argBase+1] = b
+		if maxStack > 2 {
+			fillNil(stack[argBase+2 : argBase+maxStack])
+		}
+	} else {
+		if nparams == 1 {
+			stack[argBase] = a
+		}
+		if maxStack > nparams {
+			fillNil(stack[argBase+nparams : argBase+maxStack])
+		}
+	}
+	frameEnd := argBase + maxStack
+	th.top = frameEnd
+	th.noteStack(max(frameEnd, argBase+2))
+
+	entryDepth := th.nframe
+	nf := &frames[entryDepth]
+	if nf.dirty {
+		*nf = callFrame{}
+	}
+	nf.clRef = cl.self
+	nf.base = argBase
+	nf.funcIdx = funcIdx
+	nf.pc = 0
+	nf.nresults = 1
+	nf.oldPC = -1
+	th.nframe = entryDepth + 1
+	th.noteFrame(th.nframe)
+
+	pagesPtr := uintptr(unsafe.Pointer(unsafe.SliceData(s.arena.PagePtrs())))
+	pagesChanged := pagesPtr != c.lastPages
+	if pagesChanged {
+		c.lastPages = pagesPtr
+		c.ctx.pagePtrs = pagesPtr
+		c.ctx.largeSpans = uintptr(unsafe.Pointer(unsafe.SliceData(s.arena.LargeSpans())))
+		c.ctx.pageMeta = s.arena.PageMetaPtr()
+		if cl.upvalsRef != arena.NullRef {
+			c.ctx.clUpvals = uintptr(s.arena.PtrSmall(cl.upvalsRef))
+		} else {
+			c.ctx.clUpvals = 0
+		}
+	}
+	if th.stackGen != c.lastStackGen {
+		c.lastStackGen = th.stackGen
+		c.ctx.stack = uintptr(unsafe.Pointer(unsafe.SliceData(stack)))
+	}
+	if th.framesGen != c.lastFrameGen {
+		c.lastFrameGen = th.framesGen
+		c.ctx.frames = uintptr(unsafe.Pointer(unsafe.SliceData(frames)))
+	}
+	if c.dirty || pagesChanged || c.ctx.arenaPtr == 0 {
+		if !s.allocCanFail() && s.memLimit == 0 && s.intrFlag == nil && !s.closeSelfPending &&
+			!s.needsHookedRun(th) && s.collector.CanFastJITAlloc() {
+			c.ctx.arenaPtr = uintptr(unsafe.Pointer(s.arena))
+			c.ctx.collectorPtr = uintptr(unsafe.Pointer(s.collector))
+			c.ctx.ledgerPtr = uintptr(unsafe.Pointer(&s.mem))
+			c.ctx.rootShapeRef = uint32(s.shapes.rootRef)
+			if s.jit.singleByteRefs != nil {
+				c.ctx.byteStrsPtr = uintptr(unsafe.Pointer(&s.jit.singleByteRefs[0]))
+			} else {
+				c.ctx.byteStrsPtr = 0
+			}
+		} else {
+			c.ctx.arenaPtr = 0
+			c.ctx.byteStrsPtr = 0
+		}
+		c.ctx.protos = uintptr(unsafe.Pointer(unsafe.SliceData(s.protos)))
+		c.ctx.jitEntries = uintptr(unsafe.Pointer(unsafe.SliceData(s.jit.entries)))
+		c.ctx.jitPCTables = uintptr(unsafe.Pointer(unsafe.SliceData(s.jit.pcTables)))
+		c.ctx.jitProtoCap = int64(len(s.jit.entries))
+		c.ctx.protoEpoch = s.protoEpoch
+		c.dirty = false
+	}
+	c.ctx.regs = uintptr(unsafe.Pointer(windowIn(stack, argBase)))
+	c.ctx.curCF = uintptr(unsafe.Pointer(nf))
+	c.ctx.curClRef = uint32(cl.self)
+	c.ctx.curPCTable = uintptr(unsafe.Pointer(unsafe.SliceData(c.jf.pcEntries)))
+	c.ctx.entryDepth = int64(entryDepth)
+	c.ctx.ci = int64(entryDepth)
+	c.ctx.base = int64(argBase)
+	c.ctx.pc = 0
+	c.ctx.poll = jitPollInterval
+	c.ctx.entryPC = c.jf.pcEntries[0]
+
+	exitCode := call.Call(c.trampEntry, unsafe.Pointer(&c.ctx))
+	var err error
+	if exitCode != jitExitDone {
+		c.dirty = true
+		if exitCode == jitExitPoll || exitCode == jitExitCold {
+			if ci := int(c.ctx.ci); ci >= entryDepth && ci < th.nframe {
+				th.framesSlice(s.arena)[ci].pc = int(c.ctx.pc)
+			}
+		}
+		err = s.runJIT(th, entryDepth)
+	}
+	if s.collector == nil {
+		s.nCcalls = savedNCcalls
+		if savedNCcalls == 0 {
+			s.closeSelfPending = false
+		}
+		return true, false, ErrStateClosed
+	}
+	if uerr := th.takeUncaughtErr(s); uerr != nil {
+		err = uerr
+	}
+	if err == nil && s.closeSelfPending {
+		err = errCoroCloseSelf
+	}
+
+	var ret Value
+	var retErr error
+	if err != nil {
+		retErr = s.finishCallError(th, funcIdx, entryDepth, savedNCcalls, err, false)
+	} else if exitCode == jitExitDone && entryDepth > 0 && th.top == funcIdx+1 {
+		ret = stack[funcIdx]
+		stack[funcIdx] = NilValue()
+		th.top = funcIdx
+	} else {
+		if th.top > funcIdx {
+			ret = th.stackSlice(s.arena)[funcIdx]
+		} else {
+			ret = NilValue()
+		}
+		th.clearCallTop(s, funcIdx, entryDepth)
+	}
+	th.nny--
+	s.nCcalls = savedNCcalls
+	if s.nCcalls == 0 {
+		s.closeSelfPending = false
+	}
+	runtime.KeepAlive(s)
+	return true, !ret.IsFalsy(), retErr
+}
+
+// stepJITUncompiled executes a single bytecode instruction for a cold loop-free function
+// (before it reaches jitCompileThreshold) or an uncompilable function, delegating all
+// complex opcodes to stepAsmCold/coldOp.
+//
+//go:noinline
+func (s *State) stepJITUncompiled(th *Thread, ev *frameEnv, ipc int, w bytecode.Instruction, regs *[256]Value, entryDepth int) (nextPC int, reload bool, done bool, err error) {
+	pc := ipc + 1
+	a := uint8(w >> bytecode.PosA)
+
+	switch bytecode.OpCode(w & 0x7f) {
+	case bytecode.OP_MOVE:
+		regs[a] = regs[uint8(w>>bytecode.PosB)]
+		return pc, false, false, nil
+	case bytecode.OP_LOADI:
+		regs[a].SetInt(int64(w.SBx()))
+		return pc, false, false, nil
+	case bytecode.OP_LOADF:
+		regs[a].SetFloat(float64(w.SBx()))
+		return pc, false, false, nil
+	case bytecode.OP_LOADK:
+		regs[a] = ev.consts[w.Bx()]
+		return pc, false, false, nil
+	case bytecode.OP_LOADFALSE:
+		regs[a].SetBool(false)
+		return pc, false, false, nil
+	case bytecode.OP_LFALSESKIP:
+		regs[a].SetBool(false)
+		return pc + 1, false, false, nil
+	case bytecode.OP_LOADTRUE:
+		regs[a].SetBool(true)
+		return pc, false, false, nil
+	case bytecode.OP_LOADNIL:
+		b := int(uint8(w >> bytecode.PosB))
+		for i := 0; i <= b; i++ {
+			regs[uint8(int(a)+i)].SetNil()
+		}
+		return pc, false, false, nil
+	case bytecode.OP_ADDI:
+		rb := regs[uint8(w>>bytecode.PosB)]
+		sc := int64(w.SC())
+		if rb.IsInt() {
+			regs[a].SetInt(rb.Int() + sc)
+			return pc + 1, false, false, nil
+		}
+		if rb.IsFloat() {
+			regs[a].SetFloat(rb.Float() + float64(sc))
+			return pc + 1, false, false, nil
+		}
+		return pc, false, false, nil
+	case bytecode.OP_ADDK:
+		rb, kc := regs[uint8(w>>bytecode.PosB)], ev.consts[uint8(w>>bytecode.PosC)]
+		if BothInt(rb, kc) {
+			regs[a].SetInt(rb.Int() + kc.Int())
+			return pc + 1, false, false, nil
+		}
+		if BothFloat(rb, kc) {
+			regs[a].SetFloat(rb.Float() + kc.Float())
+			return pc + 1, false, false, nil
+		}
+	case bytecode.OP_SUBK:
+		rb, kc := regs[uint8(w>>bytecode.PosB)], ev.consts[uint8(w>>bytecode.PosC)]
+		if BothInt(rb, kc) {
+			regs[a].SetInt(rb.Int() - kc.Int())
+			return pc + 1, false, false, nil
+		}
+		if BothFloat(rb, kc) {
+			regs[a].SetFloat(rb.Float() - kc.Float())
+			return pc + 1, false, false, nil
+		}
+	case bytecode.OP_MULK:
+		rb, kc := regs[uint8(w>>bytecode.PosB)], ev.consts[uint8(w>>bytecode.PosC)]
+		if BothInt(rb, kc) {
+			regs[a].SetInt(rb.Int() * kc.Int())
+			return pc + 1, false, false, nil
+		}
+		if BothFloat(rb, kc) {
+			regs[a].SetFloat(rb.Float() * kc.Float())
+			return pc + 1, false, false, nil
+		}
+	case bytecode.OP_ADD:
+		rb, rc := regs[uint8(w>>bytecode.PosB)], regs[uint8(w>>bytecode.PosC)]
+		if BothInt(rb, rc) {
+			regs[a].SetInt(rb.Int() + rc.Int())
+			return pc + 1, false, false, nil
+		}
+		if BothFloat(rb, rc) {
+			regs[a].SetFloat(rb.Float() + rc.Float())
+			return pc + 1, false, false, nil
+		}
+	case bytecode.OP_SUB:
+		rb, rc := regs[uint8(w>>bytecode.PosB)], regs[uint8(w>>bytecode.PosC)]
+		if BothInt(rb, rc) {
+			regs[a].SetInt(rb.Int() - rc.Int())
+			return pc + 1, false, false, nil
+		}
+		if BothFloat(rb, rc) {
+			regs[a].SetFloat(rb.Float() - rc.Float())
+			return pc + 1, false, false, nil
+		}
+	case bytecode.OP_MUL:
+		rb, rc := regs[uint8(w>>bytecode.PosB)], regs[uint8(w>>bytecode.PosC)]
+		if BothInt(rb, rc) {
+			regs[a].SetInt(rb.Int() * rc.Int())
+			return pc + 1, false, false, nil
+		}
+		if BothFloat(rb, rc) {
+			regs[a].SetFloat(rb.Float() * rc.Float())
+			return pc + 1, false, false, nil
+		}
+	case bytecode.OP_UNM:
+		rb := regs[uint8(w>>bytecode.PosB)]
+		if rb.IsInt() {
+			regs[a].SetInt(-rb.Int())
+			return pc, false, false, nil
+		}
+		if rb.IsFloat() {
+			regs[a].SetFloat(-rb.Float())
+			return pc, false, false, nil
+		}
+	case bytecode.OP_NOT:
+		regs[a].SetBool(regs[uint8(w>>bytecode.PosB)].IsFalsy())
+		return pc, false, false, nil
+	case bytecode.OP_JMP:
+		return pc + w.SJ(), false, false, nil
+	case bytecode.OP_LT:
+		ra, rb := regs[a], regs[uint8(w>>bytecode.PosB)]
+		if BothInt(ra, rb) {
+			if (ra.Int() < rb.Int()) != w.K() {
+				return pc + 1, false, false, nil
+			}
+			return pc + 1 + ev.insns.at(pc).SJ(), false, false, nil
+		}
+		if BothFloat(ra, rb) {
+			if (ra.Float() < rb.Float()) != w.K() {
+				return pc + 1, false, false, nil
+			}
+			return pc + 1 + ev.insns.at(pc).SJ(), false, false, nil
+		}
+	case bytecode.OP_LE:
+		ra, rb := regs[a], regs[uint8(w>>bytecode.PosB)]
+		if BothInt(ra, rb) {
+			if (ra.Int() <= rb.Int()) != w.K() {
+				return pc + 1, false, false, nil
+			}
+			return pc + 1 + ev.insns.at(pc).SJ(), false, false, nil
+		}
+		if BothFloat(ra, rb) {
+			if (ra.Float() <= rb.Float()) != w.K() {
+				return pc + 1, false, false, nil
+			}
+			return pc + 1 + ev.insns.at(pc).SJ(), false, false, nil
+		}
+	case bytecode.OP_EQI:
+		ra := regs[a]
+		im := int64(w.SB())
+		var cond bool
+		if ra.IsInt() {
+			cond = ra.Int() == im
+		} else if ra.IsFloat() {
+			cond = ra.Float() == float64(im)
+		}
+		if cond != w.K() {
+			return pc + 1, false, false, nil
+		}
+		return pc + 1 + ev.insns.at(pc).SJ(), false, false, nil
+	case bytecode.OP_LTI:
+		ra, im := regs[a], int64(w.SB())
+		if ra.IsInt() {
+			if (ra.Int() < im) != w.K() {
+				return pc + 1, false, false, nil
+			}
+			return pc + 1 + ev.insns.at(pc).SJ(), false, false, nil
+		}
+		if ra.IsFloat() {
+			if (ra.Float() < float64(im)) != w.K() {
+				return pc + 1, false, false, nil
+			}
+			return pc + 1 + ev.insns.at(pc).SJ(), false, false, nil
+		}
+	case bytecode.OP_LEI:
+		ra, im := regs[a], int64(w.SB())
+		if ra.IsInt() {
+			if (ra.Int() <= im) != w.K() {
+				return pc + 1, false, false, nil
+			}
+			return pc + 1 + ev.insns.at(pc).SJ(), false, false, nil
+		}
+		if ra.IsFloat() {
+			if (ra.Float() <= float64(im)) != w.K() {
+				return pc + 1, false, false, nil
+			}
+			return pc + 1 + ev.insns.at(pc).SJ(), false, false, nil
+		}
+	case bytecode.OP_GTI:
+		ra, im := regs[a], int64(w.SB())
+		if ra.IsInt() {
+			if (ra.Int() > im) != w.K() {
+				return pc + 1, false, false, nil
+			}
+			return pc + 1 + ev.insns.at(pc).SJ(), false, false, nil
+		}
+		if ra.IsFloat() {
+			if (ra.Float() > float64(im)) != w.K() {
+				return pc + 1, false, false, nil
+			}
+			return pc + 1 + ev.insns.at(pc).SJ(), false, false, nil
+		}
+	case bytecode.OP_GEI:
+		ra, im := regs[a], int64(w.SB())
+		if ra.IsInt() {
+			if (ra.Int() >= im) != w.K() {
+				return pc + 1, false, false, nil
+			}
+			return pc + 1 + ev.insns.at(pc).SJ(), false, false, nil
+		}
+		if ra.IsFloat() {
+			if (ra.Float() >= float64(im)) != w.K() {
+				return pc + 1, false, false, nil
+			}
+			return pc + 1 + ev.insns.at(pc).SJ(), false, false, nil
+		}
+	case bytecode.OP_TEST:
+		if regs[a].IsFalsy() == w.K() {
+			return pc + 1, false, false, nil
+		}
+		return pc + 1 + ev.insns.at(pc).SJ(), false, false, nil
+	case bytecode.OP_TESTSET:
+		rb := regs[uint8(w>>bytecode.PosB)]
+		if rb.IsFalsy() == w.K() {
+			return pc + 1, false, false, nil
+		}
+		regs[a] = rb
+		return pc + 1 + ev.insns.at(pc).SJ(), false, false, nil
+	case bytecode.OP_FORLOOP:
+		if regs[a+1].IsInt() {
+			if regs[a].IsInt() && regs[a+2].IsInt() {
+				cnt := uint64(regs[a].Int())
+				if cnt > 0 {
+					regs[a].SetInt(int64(cnt - 1))
+					regs[a+2].SetInt(regs[a+2].Int() + regs[a+1].Int())
+					pc -= w.Bx()
+				}
+			}
+			return pc, false, false, nil
+		}
+		if regs[a+1].IsFloat() && regs[a].IsFloat() && regs[a+2].IsFloat() {
+			step := regs[a+1].Float()
+			idx := regs[a+2].Float() + step
+			lim := regs[a].Float()
+			if (step > 0 && idx <= lim) || (step <= 0 && idx >= lim) {
+				regs[a+2].SetFloat(idx)
+				pc -= w.Bx()
+			}
+		}
+		return pc, false, false, nil
+	case bytecode.OP_TFORLOOP:
+		if !regs[a+3].IsNil() {
+			pc -= w.Bx()
+		}
+		return pc, false, false, nil
+	}
+	return s.stepAsmCold(th, ev, ipc, w, regs, entryDepth)
+}
