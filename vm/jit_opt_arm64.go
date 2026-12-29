@@ -322,6 +322,11 @@ func (e *a64OptEmit) emitForIntLoop() {
 			if e.c.algSink != nil {
 				e.c.algSink.RecordEmit(ir.AlgR1IntArithRed, e.a.Len()-startLen, ir.AlgRejectNone)
 			}
+		case ir.AlgR2AffineRecur:
+			e.emitAlgR2(e.reg.Alg, lScalarLoop, lChunkDone)
+			if e.c.algSink != nil {
+				e.c.algSink.RecordEmit(ir.AlgR2AffineRecur, e.a.Len()-startLen, ir.AlgRejectNone)
+			}
 		}
 	} else if e.reg.Vec != nil {
 		e.emitNEONVecLoop(lScalarLoop, lChunkDone)
@@ -3066,6 +3071,118 @@ func (e *a64OptEmit) emitAlgR1(p *ir.AlgPlan, lScalarLoop, lChunkDone arm64.Labe
 	e.a.Bind(lFallback)
 	if p.Trace {
 		e.emitAlgBumpStat(1)
+	}
+	e.a.B(lScalarLoop)
+}
+
+func (e *a64OptEmit) emitAlgR2(p *ir.AlgPlan, lScalarLoop, lChunkDone arm64.Label) {
+	lFallback := e.a.NewLabel()
+	lMaskOK := e.a.NewLabel()
+	lExpLoop := e.a.NewLabel()
+	lSkipMul := e.a.NewLabel()
+	lExpDone := e.a.NewLabel()
+
+	// Dynamic mask guard: require m == -1 or (m > 0 && (m & (m+1)) == 0).
+	if p.R2HasMask && !p.R2MaskConst {
+		mR := e.loadG(e.alloc.ValLoc[p.R2MaskVal], arm64.X12)
+		if mR != arm64.X12 {
+			e.a.MOV(arm64.X12, mR)
+		}
+		e.a.CMNImm(arm64.X12, 1)
+		e.a.BCond(arm64.EQ, lMaskOK)
+		e.a.CMPImm(arm64.X12, 0)
+		e.a.BCond(arm64.LE, lFallback)
+		e.a.ADDImm(arm64.X13, arm64.X12, 1)
+		e.a.AND(arm64.X13, arm64.X12, arm64.X13)
+		e.a.CBNZ(arm64.X13, lFallback)
+		e.a.Bind(lMaskOK)
+	}
+
+	kR := e.loadG(e.alloc.ValLoc[e.cntVal], arm64.X16)
+	if kR != arm64.X16 {
+		e.a.MOV(arm64.X16, kR)
+	}
+	e.a.MOVImm64(arm64.X17, uint64(p.MinSteps))
+	e.a.CMP(arm64.X16, arm64.X17)
+	e.a.BCond(arm64.LO, lFallback)
+
+	// X12=resA=1, X13=resB=0, X14=curA, X15=curB, X16=n>=1, X17=scratch.
+	if p.R2AConst {
+		e.a.MOVImm64(arm64.X14, uint64(p.R2AImm))
+	} else {
+		aR := e.loadG(e.alloc.ValLoc[p.R2AVal], arm64.X14)
+		if aR != arm64.X14 {
+			e.a.MOV(arm64.X14, aR)
+		}
+	}
+	if p.R2CConst {
+		e.a.MOVImm64(arm64.X15, uint64(p.R2CImm))
+	} else {
+		cR := e.loadG(e.alloc.ValLoc[p.R2CVal], arm64.X15)
+		if cR != arm64.X15 {
+			e.a.MOV(arm64.X15, cR)
+		}
+	}
+	e.a.MOVImm32(arm64.X12, 1)
+	e.a.MOVImm32(arm64.X13, 0)
+
+	e.a.Bind(lExpLoop)
+	e.a.ANDImm(arm64.X17, arm64.X16, 1)
+	e.a.CBZ(arm64.X17, lSkipMul)
+	e.a.MUL(arm64.X13, arm64.X13, arm64.X14)
+	e.a.ADD(arm64.X13, arm64.X13, arm64.X15)
+	e.a.MUL(arm64.X12, arm64.X12, arm64.X14)
+	e.a.Bind(lSkipMul)
+	e.a.LSRImm(arm64.X16, arm64.X16, 1)
+	e.a.CBZ(arm64.X16, lExpDone)
+	e.a.ADDImm(arm64.X17, arm64.X14, 1)
+	e.a.MUL(arm64.X15, arm64.X15, arm64.X17)
+	e.a.MUL(arm64.X14, arm64.X14, arm64.X14)
+	e.a.B(lExpLoop)
+
+	e.a.Bind(lExpDone)
+	xR := e.loadG(e.alloc.VarLoc[p.StateVar], arm64.X14)
+	e.a.MUL(arm64.X14, xR, arm64.X12)
+	e.a.ADD(arm64.X14, arm64.X14, arm64.X13)
+	if p.R2HasMask {
+		if p.R2MaskConst {
+			e.a.MOVImm64(arm64.X15, p.R2MaskImm)
+			e.a.AND(arm64.X14, arm64.X14, arm64.X15)
+		} else {
+			mR := e.loadG(e.alloc.ValLoc[p.R2MaskVal], arm64.X15)
+			e.a.AND(arm64.X14, arm64.X14, mR)
+		}
+	}
+	e.storeG(e.alloc.VarLoc[p.StateVar], arm64.X14)
+
+	// Update idx = i0 + k * d (mod 2^64).
+	kR = e.loadG(e.alloc.ValLoc[e.cntVal], arm64.X12)
+	if p.HasConstStep {
+		if p.ConstStep == 1 {
+			e.a.MOV(arm64.X13, kR)
+		} else if p.ConstStep == -1 {
+			e.a.NEG(arm64.X13, kR)
+		} else {
+			e.a.MOVImm64(arm64.X16, uint64(p.ConstStep))
+			e.a.MUL(arm64.X13, kR, arm64.X16)
+		}
+	} else {
+		dR := e.loadG(e.alloc.ValLoc[p.StepVal], arm64.X16)
+		e.a.MUL(arm64.X13, kR, dR)
+	}
+	iR := e.loadG(e.alloc.VarLoc[p.IdxVar], arm64.X14)
+	e.a.ADD(arm64.X14, iR, arm64.X13)
+	e.storeG(e.alloc.VarLoc[p.IdxVar], arm64.X14)
+
+	e.storeG(e.alloc.ValLoc[e.cntVal], arm64.XZR)
+	if p.Trace {
+		e.emitAlgBumpStat(2)
+	}
+	e.a.B(lChunkDone)
+
+	e.a.Bind(lFallback)
+	if p.Trace {
+		e.emitAlgBumpStat(3)
 	}
 	e.a.B(lScalarLoop)
 }

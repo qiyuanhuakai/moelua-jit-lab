@@ -806,5 +806,125 @@ func tryAnalyzeR1(ctx *algCtx, setInst *Inst, stepVal ValID, flags AlgFlags, sin
 }
 
 func tryAnalyzeR2(ctx *algCtx, setInst *Inst, stepVal ValID, flags AlgFlags, sink *AlgReport, t0 time.Time) bool {
-	return false
+	rhsID := setInst.Args[0]
+	hasMask := false
+	var maskExpr *invExpr
+	if rhs := ctx.bodyDefs[rhsID]; rhs != nil && rhs.Op == OpAndI {
+		l, lrej := ctx.evalLinear(rhs.Args[0], nil, 0)
+		r, rrej := ctx.evalLinear(rhs.Args[1], nil, 0)
+		if lrej == AlgRejectNone && l.isInvariant() && (rrej != AlgRejectNone || !r.isInvariant()) {
+			hasMask = true
+			maskExpr = l.cTerm
+			rhsID = rhs.Args[1]
+		} else if rrej == AlgRejectNone && r.isInvariant() && (lrej != AlgRejectNone || !l.isInvariant()) {
+			hasMask = true
+			maskExpr = r.cTerm
+			rhsID = rhs.Args[0]
+		}
+	}
+	if hasMask && maskExpr.isConst && !isValidContiguousMask(maskExpr.imm) {
+		if sink != nil {
+			sink.RecordDecision(AlgDecision{
+				EntryPC:   ctx.reg.EntryPC,
+				Kind:      AlgR2AffineRecur,
+				Reason:    AlgRejectUnsupportedMask,
+				Summary:   fmt.Sprintf("R2 rejected: non-contiguous mask %#x", uint64(maskExpr.imm)),
+				CompileNs: time.Since(t0).Nanoseconds(),
+			})
+		}
+		return false
+	}
+	var strip *invExpr
+	if hasMask {
+		strip = maskExpr
+	}
+	lf, rej := ctx.evalLinear(rhsID, strip, 0)
+	if rej != AlgRejectNone {
+		if sink != nil {
+			sink.RecordDecision(AlgDecision{
+				EntryPC:   ctx.reg.EntryPC,
+				Kind:      AlgR2AffineRecur,
+				Reason:    rej,
+				CompileNs: time.Since(t0).Nanoseconds(),
+			})
+		}
+		return false
+	}
+	if !lf.iCoeff.isZero() || (!hasMask && lf.sCoeff.isOne()) || lf.sCoeff.isZero() {
+		return false
+	}
+	if sink != nil {
+		sink.R2.Identified++
+	}
+	summary := fmt.Sprintf("R2: x' = (%s*x + %s)", formatInv(lf.sCoeff), formatInv(lf.cTerm))
+	if hasMask {
+		summary += fmt.Sprintf(" & %s", formatInv(maskExpr))
+	}
+	if flags&AlgDryRun != 0 {
+		dec := &AlgDecision{
+			EntryPC:   ctx.reg.EntryPC,
+			Kind:      AlgR2AffineRecur,
+			Accepted:  false,
+			Reason:    AlgRejectDryRun,
+			Summary:   summary,
+			CompileNs: time.Since(t0).Nanoseconds(),
+		}
+		ctx.reg.AlgDiag = dec
+		if sink != nil {
+			sink.RecordDecision(*dec)
+			sink.R2.CompileNs += uint64(dec.CompileNs)
+		}
+		return true
+	}
+	aConst, aImm, aVal := materializeInv(ctx.reg, lf.sCoeff)
+	cConst, cImm, cVal := materializeInv(ctx.reg, lf.cTerm)
+	var mConst bool
+	var mImm uint64
+	mVal := NoVal
+	if hasMask {
+		var mi int64
+		mConst, mi, mVal = materializeInv(ctx.reg, maskExpr)
+		mImm = uint64(mi)
+		if mConst && mImm == ^uint64(0) {
+			hasMask = false
+			mConst = false
+			mImm = 0
+		}
+	}
+	plan := &AlgPlan{
+		Kind:         AlgR2AffineRecur,
+		IdxVar:       ctx.idxVar,
+		StateVar:     ctx.stateVar,
+		HasConstStep: ctx.reg.HasConstStep,
+		ConstStep:    ctx.reg.ConstStep,
+		StepVal:      stepVal,
+		R2AConst:     aConst,
+		R2AImm:       aImm,
+		R2AVal:       aVal,
+		R2CConst:     cConst,
+		R2CImm:       cImm,
+		R2CVal:       cVal,
+		R2HasMask:    hasMask,
+		R2MaskConst:  mConst,
+		R2MaskImm:    mImm,
+		R2MaskVal:    mVal,
+		MinSteps:     8,
+		Trace:        flags&AlgTrace != 0,
+		Summary:      summary,
+	}
+	ctx.reg.Alg = plan
+	dec := &AlgDecision{
+		EntryPC:   ctx.reg.EntryPC,
+		Kind:      AlgR2AffineRecur,
+		Accepted:  true,
+		Reason:    AlgRejectNone,
+		Summary:   summary,
+		CompileNs: time.Since(t0).Nanoseconds(),
+	}
+	ctx.reg.AlgDiag = dec
+	if sink != nil {
+		sink.RecordDecision(*dec)
+		sink.R2.CompileNs += uint64(dec.CompileNs)
+	}
+	return true
 }

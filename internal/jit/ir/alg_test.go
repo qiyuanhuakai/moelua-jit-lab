@@ -91,3 +91,65 @@ func TestAlgR1RecognitionAndRejections(t *testing.T) {
 		})
 	}
 }
+
+func TestAlgR2RecognitionAndRejections(t *testing.T) {
+	pos := []struct {
+		name    string
+		src     string
+		hasMask bool
+	}{
+		{"unmasked", `return function(n) local x=7; for i=1,n do x=x*17+23 end; return x end`, false},
+		{"commuted_neg", `return function(n) local x=7; for i=1,n do x=-13+x*(-5) end; return x end`, false},
+		{"const_mask_255", `return function(n) local x=7; for i=1,n do x=(x*31+19)&0xFF end; return x end`, true},
+		{"full_width_mask", `return function(n) local x=7; for i=1,n do x=(x*31+19)&(-1) end; return x end`, false},
+		{"dyn_mask", `return function(n,m) local x=7; for i=1,n do x=(x*31+19)&m end; return x end`, true},
+		{"masked_intermediate", `return function(n) local x=7; for i=1,n do x=(((x*31)&0xFFFF)+19)&0xFFFF end; return x end`, true},
+		{"masked_add_counter", `return function(n) local x=7; for i=1,n do x=(x+17)&0xFF end; return x end`, true},
+		{"dyn_coeff", `return function(n,a,c) local x=7; for i=1,n do x=a*x+c end; return x end`, false},
+		{"dyn_step", `return function(lo,hi,st) local x=7; for i=lo,hi,st do x=x*11+3 end; return x end`, false},
+	}
+	for _, tc := range pos {
+		t.Run(tc.name, func(t *testing.T) {
+			reg, sink := findFirstAlgRegion(t, tc.src, AlgEnabled|AlgR2Affine)
+			if reg == nil || reg.Alg == nil || reg.Alg.Kind != AlgR2AffineRecur {
+				t.Fatalf("expected R2 plan for %s, got reg=%v decisions=%+v", tc.name, reg, sink.Decisions)
+			}
+			if reg.Alg.R2HasMask != tc.hasMask {
+				t.Fatalf("%s: R2HasMask=%v want %v", tc.name, reg.Alg.R2HasMask, tc.hasMask)
+			}
+			if sink.R2.Identified != 1 {
+				t.Fatalf("expected Identified=1, got %d", sink.R2.Identified)
+			}
+		})
+	}
+
+	t.Run("dry_run", func(t *testing.T) {
+		reg, sink := findFirstAlgRegion(t, `return function(n) local x=7; for i=1,n do x=(x*17+23)&0xFF end; return x end`, AlgDefault|AlgDryRun)
+		if reg == nil || reg.Alg != nil {
+			t.Fatalf("dry run must not attach AlgPlan")
+		}
+		if sink.R2.Identified != 1 || sink.R2.Rejected[AlgRejectDryRun] != 1 {
+			t.Fatalf("unexpected R2 dry run telemetry: %+v", sink.R2)
+		}
+	})
+
+	neg := []struct{ name, src string }{
+		{"mask_0x55", `return function(n) local x=7; for i=1,n do x=(x*31+19)&0x55 end; return x end`},
+		{"mask_0xFF00", `return function(n) local x=7; for i=1,n do x=(x*31+19)&0xFF00 end; return x end`},
+		{"mask_0", `return function(n) local x=7; for i=1,n do x=(x*31+19)&0 end; return x end`},
+		{"mask_neg2", `return function(n) local x=7; for i=1,n do x=(x*31+19)&(-2) end; return x end`},
+		{"idx_dependent", `return function(n) local x=7; for i=1,n do x=x*3+i end; return x end`},
+		{"nonlinear_xx", `return function(n) local x=7; for i=1,n do x=x*x+1 end; return x end`},
+	}
+	for _, tc := range neg {
+		t.Run("reject_"+tc.name, func(t *testing.T) {
+			reg, sink := findFirstAlgRegion(t, tc.src, AlgEnabled|AlgR2Affine)
+			if reg != nil && reg.Alg != nil {
+				t.Fatalf("expected rejection for %s, got %+v", tc.name, reg.Alg)
+			}
+			if sink.R2.Identified != 0 {
+				t.Fatalf("must not identify R2 for %s: %+v", tc.name, sink.R2)
+			}
+		})
+	}
+}
