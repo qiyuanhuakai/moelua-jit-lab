@@ -258,7 +258,9 @@ func (s *State) maybeUpgradeTier2(cl *Closure, bp *boundProto, regs *[256]Value)
 	f2.depArrKinds = depArrs
 	f2.depArrCount = depArrCount
 	f2.observedNatives = fb.ObservedNatives
-	bp.nativeCallHits = 0
+	if !f2.hasDeps() {
+		bp.nativeCallHits = 0
+	}
 	if isRecompile {
 		f2.tier2Recompiles = old.tier2Recompiles + 1
 	}
