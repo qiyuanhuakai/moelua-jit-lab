@@ -323,24 +323,17 @@ func (e *x64OptEmit) emitForIntLoop() {
 			} else if e.c.algSink != nil {
 				e.c.algSink.RecordEmit(ir.AlgR3LinRec2Recur, 0, ir.AlgRejectRegPressure)
 			}
+		case ir.AlgR4ExactFloatRed:
+			e.emitAlgR4(e.reg.Alg, lChunkDone)
+			if e.c.algSink != nil {
+				e.c.algSink.RecordEmit(ir.AlgR4ExactFloatRed, e.a.Len()-startLen, ir.AlgRejectNone)
+			}
+			if u := canUnroll(e.reg); u > 0 {
+				e.emitUnrollLoop(u, lScalarLoop, lChunkDone)
+			}
 		}
 	} else if e.reg.Vec != nil {
 		e.emitSSE2VecLoop(lScalarLoop, lChunkDone)
-	} else if accVar, invVal, ok := ir.MatchPureAddFInv(e.reg); ok {
-		e.emitPureAddFInvFast(accVar, invVal, lChunkDone)
-		if u := canUnroll(e.reg); u > 0 {
-			e.emitUnrollLoop(u, lScalarLoop, lChunkDone)
-		}
-	} else if accVar, c, ok := ir.MatchPureAddFIdx(e.reg); ok {
-		e.emitPureAddFIdxFast(accVar, c, lChunkDone)
-		if u := canUnroll(e.reg); u > 0 {
-			e.emitUnrollLoop(u, lScalarLoop, lChunkDone)
-		}
-	} else if sa, ok := ir.MatchSlotAddFInv(e.reg); ok {
-		e.emitSlotAddFInvFast(sa, lChunkDone)
-		if u := canUnroll(e.reg); u > 0 {
-			e.emitUnrollLoop(u, lScalarLoop, lChunkDone)
-		}
 	} else if pa, ok := ir.MatchPeriodicAddFArr(e.reg); ok && e.alloc.ValLoc[pa.ArrVal].Phys >= 0 && (!pa.IsTableField || e.alloc.UsedSpills <= 31) {
 		e.emitPeriodicAddFArrFast(pa, lChunkDone)
 		if u := canUnroll(e.reg); u > 0 {
@@ -2508,7 +2501,18 @@ func hasArrStore(reg *ir.LoopRegion) bool {
 // exponents lie in [500, 1500], and -2 <= es - ex <= 34 across rem in [4, 65536].
 // Worst-case bit span with carry is 52 <= 53, guaranteeing 0 rounding on every
 // intermediate sum. Uses only scratch GPRs RAX/RCX/RDX (never clobbers x64OptGPRs).
-func (e *x64OptEmit) emitPureAddFInvFast(accVar int, invVal ir.ValID, lChunkDone amd64.Label) {
+func (e *x64OptEmit) emitAlgR4(p *ir.AlgPlan, lChunkDone amd64.Label) {
+	switch p.R4Kind {
+	case ir.AlgR4PureAddFInv:
+		e.emitPureAddFInvFast(p.R4AccVar, p.R4InvVal, p.Trace, lChunkDone)
+	case ir.AlgR4PureAddFIdx:
+		e.emitPureAddFIdxFast(p.R4AccVar, p.R4Offset, p.Trace, lChunkDone)
+	case ir.AlgR4SlotAddFInv:
+		e.emitSlotAddFInvFast(p.R4Slot, p.Trace, lChunkDone)
+	}
+}
+
+func (e *x64OptEmit) emitPureAddFInvFast(accVar int, invVal ir.ValID, trace bool, lChunkDone amd64.Label) {
 	lFallback := e.a.NewLabel()
 	lExact := e.a.NewLabel()
 
@@ -2561,9 +2565,15 @@ func (e *x64OptEmit) emitPureAddFInvFast(accVar int, invVal ir.ValID, lChunkDone
 	e.storeG(e.alloc.VarLoc[e.idxVar], idxR)
 	e.a.XORL(amd64.RDX, amd64.RDX)
 	e.storeG(e.alloc.ValLoc[e.cntVal], amd64.RDX)
+	if trace {
+		e.emitAlgBumpStat(6)
+	}
 	e.a.JMP(lChunkDone)
 
 	e.a.Bind(lFallback)
+	if trace {
+		e.emitAlgBumpStat(7)
+	}
 }
 
 func canUnrollVec2x(plan *ir.VecPlan) bool {
@@ -3099,7 +3109,7 @@ func (e *x64OptEmit) emitInnerRowSOR(sr *ir.InnerRowSORPlan, lDone amd64.Label) 
 	e.a.JMP(lDone)
 }
 
-func (e *x64OptEmit) emitPureAddFIdxFast(accVar int, c int64, lChunkDone amd64.Label) {
+func (e *x64OptEmit) emitPureAddFIdxFast(accVar int, c int64, trace bool, lChunkDone amd64.Label) {
 	lFallback := e.a.NewLabel()
 	remR := e.loadG(e.alloc.ValLoc[e.cntVal], amd64.RDX)
 	e.a.CMPQImm(remR, 4)
@@ -3166,12 +3176,18 @@ func (e *x64OptEmit) emitPureAddFIdxFast(accVar int, c int64, lChunkDone amd64.L
 
 	e.a.XORL(amd64.RAX, amd64.RAX)
 	e.storeG(e.alloc.ValLoc[e.cntVal], amd64.RAX)
+	if trace {
+		e.emitAlgBumpStat(6)
+	}
 	e.a.JMP(lChunkDone)
 
 	e.a.Bind(lFallback)
+	if trace {
+		e.emitAlgBumpStat(7)
+	}
 }
 
-func (e *x64OptEmit) emitSlotAddFInvFast(sa ir.SlotAddFInv, lChunkDone amd64.Label) {
+func (e *x64OptEmit) emitSlotAddFInvFast(sa ir.SlotAddFInv, trace bool, lChunkDone amd64.Label) {
 	lFallback := e.a.NewLabel()
 	remR := e.loadG(e.alloc.ValLoc[e.cntVal], amd64.RDX)
 	e.a.CMPQImm(remR, 4)
@@ -3259,9 +3275,15 @@ func (e *x64OptEmit) emitSlotAddFInvFast(sa ir.SlotAddFInv, lChunkDone amd64.Lab
 
 	e.a.XORL(amd64.RAX, amd64.RAX)
 	e.storeG(e.alloc.ValLoc[e.cntVal], amd64.RAX)
+	if trace {
+		e.emitAlgBumpStat(6)
+	}
 	e.a.JMP(lChunkDone)
 
 	e.a.Bind(lFallback)
+	if trace {
+		e.emitAlgBumpStat(7)
+	}
 }
 
 func (e *x64OptEmit) emitAlgBumpStat(slot int32) {

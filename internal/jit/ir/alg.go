@@ -14,13 +14,14 @@ const (
 	AlgR1ArithRed                      // R1: exact 64-bit integer arithmetic progression reduction O(1)/chunk
 	AlgR2Affine                        // R2: single-state affine recurrence via binary exponentiation O(log(k+1))/chunk
 	AlgR3LinRec2                       // R3: 2-state affine linear recurrence via binary exponentiation O(log(k+1))/chunk
+	AlgR4FloatExact                    // R4: exact IEEE-754 dyadic/integer float reductions (#58/#60)
 	AlgDryRun                          // Analyze & record telemetry only; do not attach AlgPlan or emit fast path
 	AlgTrace                           // Emit runtime execution/fallback counter updates (diagnostic mode)
 
-	AlgDefault = AlgEnabled | AlgR1ArithRed | AlgR2Affine | AlgR3LinRec2
+	AlgDefault = AlgEnabled | AlgR1ArithRed | AlgR2Affine | AlgR3LinRec2 | AlgR4FloatExact
 )
 
-// ParseAlgFlags parses MOELUA_JIT_ALG ("", "all", "default", "off", "0", "dry", "r1", "r2", "r3",
+// ParseAlgFlags parses MOELUA_JIT_ALG ("", "all", "default", "off", "0", "dry", "r1", "r2", "r3", "r4", "floatred",
 // or comma-separated combinations like "r1,dry") plus optional diagnostic trace mode.
 func ParseAlgFlags(spec string, diag bool) AlgFlags {
 	s := strings.TrimSpace(strings.ToLower(spec))
@@ -43,13 +44,15 @@ func ParseAlgFlags(spec string, diag bool) AlgFlags {
 				f |= AlgEnabled | AlgR2Affine
 			case "r3":
 				f |= AlgEnabled | AlgR3LinRec2
+			case "r4", "floatred":
+				f |= AlgEnabled | AlgR4FloatExact
 			case "dry", "dryrun":
 				f |= AlgDryRun
 			case "trace", "diag":
 				f |= AlgTrace
 			}
 		}
-		if f&AlgDryRun != 0 && f&(AlgR1ArithRed|AlgR2Affine|AlgR3LinRec2) == 0 {
+		if f&AlgDryRun != 0 && f&(AlgR1ArithRed|AlgR2Affine|AlgR3LinRec2|AlgR4FloatExact) == 0 {
 			f |= AlgDefault
 		}
 	}
@@ -67,6 +70,7 @@ const (
 	AlgR1IntArithRed
 	AlgR2AffineRecur
 	AlgR3LinRec2Recur
+	AlgR4ExactFloatRed
 )
 
 func (k AlgKind) String() string {
@@ -77,10 +81,22 @@ func (k AlgKind) String() string {
 		return "R2"
 	case AlgR3LinRec2Recur:
 		return "R3"
+	case AlgR4ExactFloatRed:
+		return "R4"
 	default:
 		return "none"
 	}
 }
+
+// AlgR4SubKind identifies the exact IEEE-754 float reduction sub-pattern carried by AlgPlan.
+type AlgR4SubKind uint8
+
+const (
+	AlgR4None AlgR4SubKind = iota
+	AlgR4PureAddFInv
+	AlgR4PureAddFIdx
+	AlgR4SlotAddFInv
+)
 
 // AlgRejectReason records why a loop was declined or fell back by the algorithmic optimizer.
 type AlgRejectReason uint8
@@ -178,6 +194,13 @@ type AlgPlan struct {
 	R3FImm      int64
 	R3FVal      ValID
 
+	// R4: exact IEEE-754 dyadic/integer float reductions (#58/#60).
+	R4Kind   AlgR4SubKind
+	R4AccVar int
+	R4InvVal ValID
+	R4Offset int64
+	R4Slot   SlotAddFInv
+
 	MinSteps int64
 	Trace    bool
 	Summary  string
@@ -219,6 +242,7 @@ type AlgReport struct {
 	R1        AlgRuleStats
 	R2        AlgRuleStats
 	R3        AlgRuleStats
+	R4        AlgRuleStats
 	Decisions []AlgDecision
 }
 
@@ -236,10 +260,13 @@ func (r *AlgReport) RecordDecision(d AlgDecision) {
 			r.R2.addReject(d.Reason)
 		case AlgR3LinRec2Recur:
 			r.R3.addReject(d.Reason)
+		case AlgR4ExactFloatRed:
+			r.R4.addReject(d.Reason)
 		default:
 			r.R1.addReject(d.Reason)
 			r.R2.addReject(d.Reason)
 			r.R3.addReject(d.Reason)
+			r.R4.addReject(d.Reason)
 		}
 	}
 }
@@ -257,6 +284,8 @@ func (r *AlgReport) RecordEmit(kind AlgKind, codeBytes int, rej AlgRejectReason)
 		st = &r.R2
 	case AlgR3LinRec2Recur:
 		st = &r.R3
+	case AlgR4ExactFloatRed:
+		st = &r.R4
 	default:
 		return
 	}
@@ -648,12 +677,12 @@ func (c *algCtx) evalLinear(id ValID, stripMask *invExpr, depth int) (linForm, A
 }
 
 // AnalyzeAlgPlan inspects reg using pure SSA dataflow and attaches a read-only AlgPlan
-// when a provably equivalent R1/R2/R3 replacement applies. Safe under DryRun and AlgFlags==0.
+// when a provably equivalent R1/R2/R3/R4 replacement applies. Safe under DryRun and AlgFlags==0.
 func AnalyzeAlgPlan(reg *LoopRegion, flags AlgFlags, sink *AlgReport) {
 	if reg == nil {
 		return
 	}
-	if flags&AlgEnabled == 0 || flags&(AlgR1ArithRed|AlgR2Affine|AlgR3LinRec2) == 0 {
+	if flags&AlgEnabled == 0 || flags&(AlgR1ArithRed|AlgR2Affine|AlgR3LinRec2|AlgR4FloatExact) == 0 {
 		if sink != nil {
 			sink.RecordDecision(AlgDecision{EntryPC: reg.EntryPC, Reason: AlgRejectDisabled})
 		}
@@ -666,6 +695,11 @@ func AnalyzeAlgPlan(reg *LoopRegion, flags AlgFlags, sink *AlgReport) {
 		}
 		return
 	}
+	if flags&AlgR4FloatExact != 0 && reg.Vec == nil {
+		if tryAnalyzeR4(reg, flags, sink, t0) {
+			return
+		}
+	}
 	if len(reg.Vars) == 3 {
 		if flags&AlgR3LinRec2 == 0 {
 			if sink != nil {
@@ -674,6 +708,9 @@ func AnalyzeAlgPlan(reg *LoopRegion, flags AlgFlags, sink *AlgReport) {
 			return
 		}
 		tryAnalyzeR3(reg, flags, sink, t0)
+		return
+	}
+	if flags&(AlgR1ArithRed|AlgR2Affine) == 0 {
 		return
 	}
 	if len(reg.Vars) != 2 {
@@ -1359,6 +1396,130 @@ func tryAnalyzeR3(reg *LoopRegion, flags AlgFlags, sink *AlgReport, t0 time.Time
 	if sink != nil {
 		sink.RecordDecision(*dec)
 		sink.R3.CompileNs += uint64(dec.CompileNs)
+	}
+	return true
+}
+
+func tryAnalyzeR4(reg *LoopRegion, flags AlgFlags, sink *AlgReport, t0 time.Time) bool {
+	var plan *AlgPlan
+	var summary string
+	if accVar, invVal, ok := MatchPureAddFInv(reg); ok {
+		summary = fmt.Sprintf("R4(PureAddFInv): v%d += v%d (exact dyadic guard)", accVar, invVal)
+		plan = &AlgPlan{
+			Kind:         AlgR4ExactFloatRed,
+			R4Kind:       AlgR4PureAddFInv,
+			R4AccVar:     accVar,
+			R4InvVal:     invVal,
+			HasConstStep: reg.HasConstStep,
+			ConstStep:    reg.ConstStep,
+			MinSteps:     4,
+			Trace:        flags&AlgTrace != 0,
+			Summary:      summary,
+		}
+	} else if accVar, c, ok := MatchPureAddFIdx(reg); ok {
+		summary = fmt.Sprintf("R4(PureAddFIdx): v%d += float(idx%+d) (exact int guard)", accVar, c)
+		plan = &AlgPlan{
+			Kind:         AlgR4ExactFloatRed,
+			R4Kind:       AlgR4PureAddFIdx,
+			R4AccVar:     accVar,
+			R4Offset:     c,
+			HasConstStep: reg.HasConstStep,
+			ConstStep:    reg.ConstStep,
+			MinSteps:     4,
+			Trace:        flags&AlgTrace != 0,
+			Summary:      summary,
+		}
+	} else if sa, ok := MatchSlotAddFInv(reg); ok {
+		summary = fmt.Sprintf("R4(SlotAddFInv): slot[%d] += v%d (shape=%d, exact dyadic guard)", sa.SlotIdx, sa.InvVal, sa.ShapeRef)
+		plan = &AlgPlan{
+			Kind:         AlgR4ExactFloatRed,
+			R4Kind:       AlgR4SlotAddFInv,
+			R4Slot:       sa,
+			HasConstStep: reg.HasConstStep,
+			ConstStep:    reg.ConstStep,
+			MinSteps:     4,
+			Trace:        flags&AlgTrace != 0,
+			Summary:      summary,
+		}
+	}
+	if plan == nil {
+		// Record explicit rejection telemetry when the loop involves float state or float slot writes.
+		hasFloatVar := false
+		for _, lv := range reg.Vars {
+			if !lv.IsForIdx && lv.Type == TFloat {
+				hasFloatVar = true
+				break
+			}
+		}
+		hasSlotFloatStore := false
+		hasDisallowed := false
+		slotStores := 0
+		for i := range reg.Blocks[0].Insts {
+			in := &reg.Blocks[0].Insts[i]
+			if in.Dead {
+				continue
+			}
+			switch in.Op {
+			case OpStoreSlotFloat:
+				hasSlotFloatStore = true
+				slotStores++
+				if slotStores > 1 {
+					hasDisallowed = true
+				}
+			case OpGetVar, OpSetVar, OpAddF, OpIntToFloat, OpAddIImm, OpAddI, OpSubI, OpGuardShape, OpLoadSlotFloat:
+			default:
+				hasDisallowed = true
+			}
+		}
+		if hasFloatVar || hasSlotFloatStore {
+			if sink != nil {
+				rej := AlgRejectStateShape
+				if hasDisallowed || (hasFloatVar && hasSlotFloatStore) {
+					rej = AlgRejectSideEffectOrOp
+				}
+				sink.RecordDecision(AlgDecision{
+					EntryPC:   reg.EntryPC,
+					Kind:      AlgR4ExactFloatRed,
+					Reason:    rej,
+					CompileNs: time.Since(t0).Nanoseconds(),
+				})
+			}
+			return true
+		}
+		return false
+	}
+	if sink != nil {
+		sink.R4.Identified++
+	}
+	if flags&AlgDryRun != 0 {
+		dec := &AlgDecision{
+			EntryPC:   reg.EntryPC,
+			Kind:      AlgR4ExactFloatRed,
+			Accepted:  false,
+			Reason:    AlgRejectDryRun,
+			Summary:   summary,
+			CompileNs: time.Since(t0).Nanoseconds(),
+		}
+		reg.AlgDiag = dec
+		if sink != nil {
+			sink.RecordDecision(*dec)
+			sink.R4.CompileNs += uint64(dec.CompileNs)
+		}
+		return true
+	}
+	reg.Alg = plan
+	dec := &AlgDecision{
+		EntryPC:   reg.EntryPC,
+		Kind:      AlgR4ExactFloatRed,
+		Accepted:  true,
+		Reason:    AlgRejectNone,
+		Summary:   summary,
+		CompileNs: time.Since(t0).Nanoseconds(),
+	}
+	reg.AlgDiag = dec
+	if sink != nil {
+		sink.RecordDecision(*dec)
+		sink.R4.CompileNs += uint64(dec.CompileNs)
 	}
 	return true
 }

@@ -336,24 +336,17 @@ func (e *a64OptEmit) emitForIntLoop() {
 			} else if e.c.algSink != nil {
 				e.c.algSink.RecordEmit(ir.AlgR3LinRec2Recur, 0, ir.AlgRejectRegPressure)
 			}
+		case ir.AlgR4ExactFloatRed:
+			e.emitAlgR4(e.reg.Alg, lChunkDone)
+			if e.c.algSink != nil {
+				e.c.algSink.RecordEmit(ir.AlgR4ExactFloatRed, e.a.Len()-startLen, ir.AlgRejectNone)
+			}
+			if u := canA64Unroll(e.reg); u > 0 {
+				e.emitUnrollLoop(u, lScalarLoop, lChunkDone)
+			}
 		}
 	} else if e.reg.Vec != nil {
 		e.emitNEONVecLoop(lScalarLoop, lChunkDone)
-	} else if accVar, invVal, ok := ir.MatchPureAddFInv(e.reg); ok {
-		e.emitPureAddFInvFast(accVar, invVal, lChunkDone)
-		if u := canA64Unroll(e.reg); u > 0 {
-			e.emitUnrollLoop(u, lScalarLoop, lChunkDone)
-		}
-	} else if accVar, c, ok := ir.MatchPureAddFIdx(e.reg); ok {
-		e.emitPureAddFIdxFast(accVar, c, lChunkDone)
-		if u := canA64Unroll(e.reg); u > 0 {
-			e.emitUnrollLoop(u, lScalarLoop, lChunkDone)
-		}
-	} else if sa, ok := ir.MatchSlotAddFInv(e.reg); ok {
-		e.emitSlotAddFInvFast(sa, lChunkDone)
-		if u := canA64Unroll(e.reg); u > 0 {
-			e.emitUnrollLoop(u, lScalarLoop, lChunkDone)
-		}
 	} else if pa, ok := ir.MatchPeriodicAddFArr(e.reg); ok && e.alloc.ValLoc[pa.ArrVal].Phys >= 0 {
 		e.emitPeriodicAddFArrFast(pa, lChunkDone)
 		if u := canA64Unroll(e.reg); u > 0 {
@@ -2309,7 +2302,18 @@ func hasArrStoreA64(reg *ir.LoopRegion) bool {
 // exponents lie in [500, 1500], and -2 <= es - ex <= 34 across rem in [4, 65536].
 // Worst-case bit span with carry is 52 <= 53, guaranteeing 0 rounding on every
 // intermediate sum.
-func (e *a64OptEmit) emitPureAddFInvFast(accVar int, invVal ir.ValID, lChunkDone arm64.Label) {
+func (e *a64OptEmit) emitAlgR4(p *ir.AlgPlan, lChunkDone arm64.Label) {
+	switch p.R4Kind {
+	case ir.AlgR4PureAddFInv:
+		e.emitPureAddFInvFast(p.R4AccVar, p.R4InvVal, p.Trace, lChunkDone)
+	case ir.AlgR4PureAddFIdx:
+		e.emitPureAddFIdxFast(p.R4AccVar, p.R4Offset, p.Trace, lChunkDone)
+	case ir.AlgR4SlotAddFInv:
+		e.emitSlotAddFInvFast(p.R4Slot, p.Trace, lChunkDone)
+	}
+}
+
+func (e *a64OptEmit) emitPureAddFInvFast(accVar int, invVal ir.ValID, trace bool, lChunkDone arm64.Label) {
 	lFallback := e.a.NewLabel()
 	lExact := e.a.NewLabel()
 
@@ -2360,9 +2364,15 @@ func (e *a64OptEmit) emitPureAddFInvFast(accVar int, invVal ir.ValID, lChunkDone
 	}
 	e.storeG(e.alloc.VarLoc[e.idxVar], idxR)
 	e.storeG(e.alloc.ValLoc[e.cntVal], arm64.XZR)
+	if trace {
+		e.emitAlgBumpStat(6)
+	}
 	e.a.B(lChunkDone)
 
 	e.a.Bind(lFallback)
+	if trace {
+		e.emitAlgBumpStat(7)
+	}
 }
 
 func canUnrollVec2xA64(plan *ir.VecPlan) bool {
@@ -2802,7 +2812,7 @@ func (e *a64OptEmit) emitInnerRowSOR(sr *ir.InnerRowSORPlan, lDone arm64.Label) 
 	e.a.B(lDone)
 }
 
-func (e *a64OptEmit) emitPureAddFIdxFast(accVar int, c int64, lChunkDone arm64.Label) {
+func (e *a64OptEmit) emitPureAddFIdxFast(accVar int, c int64, trace bool, lChunkDone arm64.Label) {
 	lFallback := e.a.NewLabel()
 	remR := e.loadG(e.alloc.ValLoc[e.cntVal], arm64.X12)
 	e.a.CMPImm(remR, 4)
@@ -2867,12 +2877,18 @@ func (e *a64OptEmit) emitPureAddFIdxFast(accVar int, c int64, lChunkDone arm64.L
 	e.storeG(e.alloc.VarLoc[e.idxVar], idxR)
 
 	e.storeG(e.alloc.ValLoc[e.cntVal], arm64.XZR)
+	if trace {
+		e.emitAlgBumpStat(6)
+	}
 	e.a.B(lChunkDone)
 
 	e.a.Bind(lFallback)
+	if trace {
+		e.emitAlgBumpStat(7)
+	}
 }
 
-func (e *a64OptEmit) emitSlotAddFInvFast(sa ir.SlotAddFInv, lChunkDone arm64.Label) {
+func (e *a64OptEmit) emitSlotAddFInvFast(sa ir.SlotAddFInv, trace bool, lChunkDone arm64.Label) {
 	lFallback := e.a.NewLabel()
 	remR := e.loadG(e.alloc.ValLoc[e.cntVal], arm64.X12)
 	e.a.CMPImm(remR, 4)
@@ -2959,9 +2975,15 @@ func (e *a64OptEmit) emitSlotAddFInvFast(sa ir.SlotAddFInv, lChunkDone arm64.Lab
 	e.storeG(e.alloc.VarLoc[e.idxVar], idxR)
 
 	e.storeG(e.alloc.ValLoc[e.cntVal], arm64.XZR)
+	if trace {
+		e.emitAlgBumpStat(6)
+	}
 	e.a.B(lChunkDone)
 
 	e.a.Bind(lFallback)
+	if trace {
+		e.emitAlgBumpStat(7)
+	}
 }
 
 func (e *a64OptEmit) emitAlgBumpStat(slot uint32) {
