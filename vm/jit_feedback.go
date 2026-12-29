@@ -879,23 +879,36 @@ func hasUnwarmedEligibleLoopIC(bp *boundProto) bool {
 	return false
 }
 
+// jitNativeHintThreshold is the number of cold OP_CALL hits on an unbaked
+// runtime-resolved static builtin required before paying for a Tier-2 compile
+// or recompile (~180 us compile vs ~80 ns fast intrinsic reenter).
+const jitNativeHintThreshold = 1024
+
 // tier2HasEffect reports whether compiling bp with feedback fb produces any Tier-2
-// optimization (optimized loop region, inlined baseline leaf self-call, or assert fast path).
-func tier2HasEffect(bp *boundProto, fb *ir.Feedback) bool {
+// optimization (optimized loop region, inlined baseline leaf self-call, assert fast path,
+// or hot runtime-resolved static-native call hint) and whether any SSA loop region was optimized.
+func tier2HasEffect(bp *boundProto, fb *ir.Feedback) (hasEffect, hasOptLoops bool) {
 	if fb == nil || bp == nil || bp.proto == nil {
-		return false
+		return false, false
 	}
-	if fb.ObservedNatives != 0 || len(fb.AssertCalls) > 0 {
-		return true
+	if (fb.ObservedNatives != 0 && bp.nativeCallHits >= jitNativeHintThreshold) || len(fb.AssertCalls) > 0 {
+		hasEffect = true
 	}
-	for _, sc := range fb.BaseCallSelf {
-		if analyzeBaselineLeafMethod(sc) != nil {
-			return true
+	if !hasEffect {
+		for _, sc := range fb.BaseCallSelf {
+			if analyzeBaselineLeafMethod(sc) != nil {
+				hasEffect = true
+				break
+			}
 		}
+	}
+	if hasEffect && len(fb.ArrKinds) == 0 && len(fb.UpvalArrs) == 0 {
+		return true, false
 	}
 	numGPR, numFP := 6, 12
 	if runtime.GOARCH == "arm64" {
 		numGPR, numFP = 12, 16
 	}
-	return len(ir.OptimizeProto(bp.proto, fb, numGPR, numFP, 32)) > 0
+	hasOptLoops = len(ir.OptimizeProto(bp.proto, fb, numGPR, numFP, 32)) > 0
+	return hasEffect || hasOptLoops, hasOptLoops
 }

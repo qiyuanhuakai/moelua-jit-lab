@@ -111,3 +111,110 @@ return target, r`
 		t.Fatalf("expected single clean Tier-2 upgrade (tier2Recompiles=0), got %d", jf.tier2Recompiles)
 	}
 }
+
+func TestJITP0NativeHintGatingAndNoSpuriousDepArr(t *testing.T) {
+	run := func(src string) (*State, *boundProto, *jitFunc) {
+		t.Helper()
+		s := NewState()
+		s.SetJITEnabled(true)
+		t.Cleanup(func() { s.Close() })
+		if err := s.OpenLibs(LibAll); err != nil {
+			t.Fatalf("OpenLibs: %v", err)
+		}
+		p, err := compiler.Compile("@hintgate", src)
+		if err != nil {
+			t.Fatalf("Compile: %v", err)
+		}
+		cl, err := s.Load(p)
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		res, err := s.Call(ClosureValue(cl))
+		if err != nil {
+			t.Fatalf("Call: %v", err)
+		}
+		if len(res) != 1 || !res[0].IsClosure() {
+			t.Fatalf("expected 1 closure return, got %d", len(res))
+		}
+		bp := s.boundProtoOf(s.asClosure(res[0]))
+		return s, bp, s.jit.funcs[bp.protoIdx]
+	}
+
+	// 1. A Tier-2 function calling math.sqrt once must NOT trigger a Tier-2 recompile.
+	_, bpOnce, jfOnce := run(`
+local function target(n)
+	local x = {}
+	for i = 1, n do x[i] = i * 1.0 end
+	local s = 0.0
+	for i = 1, n do s = s + x[i] end
+	local r = math.sqrt(s)
+	return r
+end
+target(5000)
+return target`)
+	if jfOnce == nil || jfOnce.tier != 2 {
+		t.Fatalf("expected Tier-2 target, got %+v", jfOnce)
+	}
+	if jfOnce.tier2Recompiles != 0 {
+		t.Fatalf("single math.sqrt triggered spurious Tier-2 recompile: %d", jfOnce.tier2Recompiles)
+	}
+	if bpOnce.observedNatives&uint8(hintSqrt) == 0 || jfOnce.observedNatives&uint8(hintSqrt) != 0 {
+		t.Fatalf("unexpected native hint state: bp=%#x jf=%#x", bpOnce.observedNatives, jfOnce.observedNatives)
+	}
+
+	// 2. A Tier-1 function calling floor fewer than jitNativeHintThreshold times
+	//    (even with a callee poll firing in between) must stay Tier-1.
+	_, bpCold, jfCold := run(`
+local floor = math.floor
+local function helper(t, n)
+	for i = 1, n do t[i] = i * 0.5 end
+end
+local function target(n)
+	local _ = floor(n / 5)
+	local t = {}
+	helper(t, 5000)
+	local col = {}
+	for r = 1, n do
+		local step = floor(r / 5)
+		col[r] = step
+	end
+	return col[n]
+end
+target(500)
+return target`)
+	if jfCold == nil || jfCold.tier != 1 {
+		t.Fatalf("expected cold floor setup function to stay Tier-1, got tier=%d", func() uint8 {
+			if jfCold == nil {
+				return 0
+			}
+			return jfCold.tier
+		}())
+	}
+	if bpCold.observedNatives&uint8(hintFloor) == 0 {
+		t.Fatalf("expected bp.observedNatives to record hintFloor, got %#x", bpCold.observedNatives)
+	}
+
+	// 3. Hot aliased math.floor (>= jitNativeHintThreshold) upgrades cleanly to Tier-2
+	//    with hintFloor baked in, depArrCount==0 (no optimized loop), and nativeCallHits reset.
+	_, bpHot, jfHot := run(`
+local rd = math.floor
+local function target(n)
+	local s = 0.0
+	for i = 1, n do s = s + rd(i / 3.0) end
+	return s
+end
+target(3000)
+return target`)
+	if jfHot == nil || jfHot.tier != 2 {
+		t.Fatalf("expected hot floor function to upgrade to Tier-2, got %+v", jfHot)
+	}
+	if jfHot.observedNatives&uint8(hintFloor) == 0 {
+		t.Fatalf("expected hintFloor baked into Tier-2 code, got %#x", jfHot.observedNatives)
+	}
+	if jfHot.depArrCount != 0 {
+		t.Fatalf("expected depArrCount==0 for non-loop Tier-2 native-hint upgrade, got %d", jfHot.depArrCount)
+	}
+	if bpHot.nativeCallHits != 0 {
+		t.Fatalf("expected nativeCallHits reset to 0 after Tier-2 publish, got %d", bpHot.nativeCallHits)
+	}
+}

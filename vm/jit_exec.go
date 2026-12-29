@@ -102,7 +102,7 @@ func (s *State) maybeUpgradeTier2(cl *Closure, bp *boundProto, regs *[256]Value)
 		}
 	} else if old.tier != 2 || old.tier2Recompiles >= 2 ||
 		((old.depArrCount == 0 || !old.arrKindDrifted(s, cl, bp, regs)) &&
-			(bp.observedNatives&^old.observedNatives) == 0) {
+			((bp.observedNatives&^old.observedNatives) == 0 || bp.nativeCallHits < jitNativeHintThreshold)) {
 		return old
 	}
 	pcTableBytes := int64(len(bp.proto.Code)) * int64(unsafe.Sizeof(uintptr(0)))
@@ -122,7 +122,8 @@ func (s *State) maybeUpgradeTier2(cl *Closure, bp *boundProto, regs *[256]Value)
 		}
 	}
 	fb := collectJITFeedback(s, cl, bp, regs, !j.disableSIMD)
-	if !tier2HasEffect(bp, fb) {
+	hasEffect, hasOptLoops := tier2HasEffect(bp, fb)
+	if !hasEffect {
 		if isRecompile {
 			old.tier2Recompiles = 2
 		} else if (len(fb.EmptyArrSlots) > 0 || hasUnwarmedEligibleLoopIC(bp)) && old.tier2Recompiles < 16 {
@@ -134,7 +135,7 @@ func (s *State) maybeUpgradeTier2(cl *Closure, bp *boundProto, regs *[256]Value)
 	}
 	var depArrs [4]arrKindDep
 	var depArrCount uint8
-	if len(fb.ArrKinds) > 0 || len(fb.UpvalArrs) > 0 {
+	if hasOptLoops && (len(fb.ArrKinds) > 0 || len(fb.UpvalArrs) > 0) {
 		arrList := make([]arrKindDep, 0, len(fb.ArrKinds)+len(fb.UpvalArrs))
 		for slot, ak := range fb.ArrKinds {
 			arrList = append(arrList, arrKindDep{idx: slot, kind: arrKind(ak)})
@@ -257,6 +258,7 @@ func (s *State) maybeUpgradeTier2(cl *Closure, bp *boundProto, regs *[256]Value)
 	f2.depArrKinds = depArrs
 	f2.depArrCount = depArrCount
 	f2.observedNatives = fb.ObservedNatives
+	bp.nativeCallHits = 0
 	if isRecompile {
 		f2.tier2Recompiles = old.tier2Recompiles + 1
 	}
@@ -600,27 +602,38 @@ reloadFrame:
 		if w.Op() == bytecode.OP_CALL && int(w.A()) < len(regs) && jf != nil &&
 			s.memLimit == 0 && !s.allocCanFail() && !s.needsHookedRun(th) &&
 			s.intrFlag == nil && !s.closeSelfPending {
-			if bit := s.staticNativeHintBit(regs[w.A()]); bit != 0 {
+			fn := regs[w.A()]
+			if bit := s.staticNativeHintBit(fn); bit != 0 {
 				ev.bp.observedNatives |= bit
-				shouldUpgrade := false
-				if jf.tier == 1 {
-					if ev.bp.nativeCallHits < 16 {
+				if (bit &^ jf.observedNatives) != 0 {
+					shouldUpgrade := false
+					if ev.bp.nativeCallHits < jitNativeHintThreshold {
 						ev.bp.nativeCallHits++
-						if ev.bp.nativeCallHits == 16 {
-							jf.hasFeedbackQ = true
+						if ev.bp.nativeCallHits == jitNativeHintThreshold && (jf.tier == 1 || (jf.tier == 2 && jf.tier2Recompiles < 2)) {
+							if jf.tier == 1 {
+								jf.hasFeedbackQ = true
+							}
 							shouldUpgrade = true
 						}
 					}
-				} else if jf.tier == 2 && (ev.bp.observedNatives&^jf.observedNatives) != 0 && jf.tier2Recompiles < 2 {
-					shouldUpgrade = true
-				}
-				if shouldUpgrade {
-					if f2 := s.maybeUpgradeTier2(ev.cl, ev.bp, regs); f2 != jf && f2 != nil && ipc < len(f2.pcEntries) {
-						jf = f2
-						ctx.curPCTable = uintptr(unsafe.Pointer(unsafe.SliceData(jf.pcEntries)))
-						ctx.entryPC = jf.pcEntries[ipc]
-						goto reenter
+					if shouldUpgrade {
+						if f2 := s.maybeUpgradeTier2(ev.cl, ev.bp, regs); f2 != jf && f2 != nil && ipc < len(f2.pcEntries) {
+							jf = f2
+							ctx.curPCTable = uintptr(unsafe.Pointer(unsafe.SliceData(jf.pcEntries)))
+							ctx.entryPC = jf.pcEntries[ipc]
+							goto reenter
+						}
 					}
+				}
+			}
+			// Pure 1-arg/1-result intrinsic calls avoid rebuilding ctx and stepping through stepAsmCold.
+			if w.B() == 2 && w.C() == 2 && !w.K() &&
+				ipc+1 < len(jf.pcEntries) && w.A() < len(regs)-1 &&
+				th.hookMask == 0 && !th.inHook && !th.suppressHook && fn.IsNative() {
+				if nf := s.asNative(fn); nf.Intrinsic != intrNone && execIntrinsic1(s, nf.Intrinsic, regs, uint8(w.A()), 1) {
+					ctx.pc = int64(ipc + 1)
+					ctx.entryPC = jf.pcEntries[ipc+1]
+					goto reenter
 				}
 			}
 		}
