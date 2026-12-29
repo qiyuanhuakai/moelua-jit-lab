@@ -314,6 +314,7 @@ func (s *State) runJIT(th *Thread, entryDepth int) error {
 	ctx.helperMetaNew = thp.metaNew
 	ctx.helperNewTblSmall = thp.newTblSmall
 	ctx.helperNewTblBuf = thp.newTblBuf
+	ctx.helperCallSetMeta = thp.callSetMeta
 	ctx.sqrtIdx = s.natives.sqrtIdx
 	ctx.absIdx = s.natives.absIdx
 	ctx.floorIdx = uint32(s.natives.floorIdx)
@@ -628,6 +629,26 @@ reloadFrame:
 					}
 				}
 			}
+			// Fast-reenter truthy statement assert(cond, ...) without ctx rebuild or stepAsmCold.
+			if w.C() == 1 && w.B() >= 2 && !w.K() &&
+				ipc+1 < len(jf.pcEntries) && w.A()+1 < len(regs) &&
+				th.hookMask == 0 && !th.inHook && !th.suppressHook &&
+				s.natives.assertIdx != 0 && fn == staticNativeValue(s.natives.assertIdx) {
+				if arg := regs[w.A()+1]; arg.tag != tagNil && arg.tag != tagFalse {
+					ctx.pc = int64(ipc + 1)
+					ctx.entryPC = jf.pcEntries[ipc+1]
+					goto reenter
+				}
+			}
+			// Fast-reenter cached OP_CALL setmetatable(t, mt) without ctx rebuild or stepAsmCold.
+			if w.B() == 3 && w.C() <= 2 && !w.K() &&
+				ipc+1 < len(jf.pcEntries) && w.A() < len(regs)-2 &&
+				regs[w.A()+1].IsTable() && regs[w.A()+2].IsTable() &&
+				s.tryFastCallSetMetatable(th, &ev, ipc, w, regs) {
+				ctx.pc = int64(ipc + 1)
+				ctx.entryPC = jf.pcEntries[ipc+1]
+				goto reenter
+			}
 			// Pure 1-arg/1-result intrinsic calls avoid rebuilding ctx and stepping through stepAsmCold.
 			if w.B() == 2 && w.C() == 2 && !w.K() &&
 				ipc+1 < len(jf.pcEntries) && w.A() < len(regs)-1 &&
@@ -889,6 +910,7 @@ func (s *State) callSortCompJIT(th *Thread, c *sortJITCache, fn, a, b Value) (bo
 		c.ctx.helperMetaNew = thp.metaNew
 		c.ctx.helperNewTblSmall = thp.newTblSmall
 		c.ctx.helperNewTblBuf = thp.newTblBuf
+		c.ctx.helperCallSetMeta = thp.callSetMeta
 		c.ctx.sqrtIdx = s.natives.sqrtIdx
 		c.ctx.absIdx = s.natives.absIdx
 		c.ctx.assertIdx = s.natives.assertIdx

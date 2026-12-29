@@ -98,6 +98,9 @@ func getJITTrampoline() (entry, epilogue uintptr, ok bool) {
 		newTblBufOff := a.Len()
 		tc.emitNewTblBufHelper()
 
+		callSetMetaOff := a.Len()
+		tc.emitCallSetMetaHelper()
+
 		code, err := a.Finish()
 		if err != nil {
 			return
@@ -117,6 +120,7 @@ func getJITTrampoline() (entry, epilogue uintptr, ok bool) {
 			metaNew:     base + uintptr(metaNewOff),
 			newTblSmall: base + uintptr(newTblSmallOff),
 			newTblBuf:   base + uintptr(newTblBufOff),
+			callSetMeta: base + uintptr(callSetMetaOff),
 		}
 		x64TrampOK = true
 	})
@@ -4351,11 +4355,206 @@ func (c *x64Baseline) emitCall(ipc int, w bytecode.Instruction) {
 			c.a.Bind(lNotByte)
 		}
 	}
+	if b == 3 && (cArg == 1 || cArg == 2) && !w.K() {
+		c.emitCallSetMeta(ipc, a, cArg, lDone)
+	}
 	if c.callHints&hintPCall != 0 {
 		c.emitFastPCall(ipc, a, b, cArg, c.cold(ipc))
 	} else {
 		c.a.JMP(c.cold(ipc))
 	}
+}
+
+// emitCallSetMeta calls the shared trampoline helper for OP_CALL setmetatable(obj, {__index = Proto})
+// backed by an icTailSetMeta cache entry. Entry: RAX = fn.bits (tagStaticNative already checked).
+func (c *x64Baseline) emitCallSetMeta(ipc, a, cArg int, lDone amd64.Label) {
+	if !c.loadICPtr(ipc, amd64.R8) {
+		return
+	}
+	lNotSetMeta := c.a.NewLabel()
+	lHit := c.a.NewLabel()
+	c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxSetMetaIdx))
+	c.a.TESTL(amd64.RCX, amd64.RCX)
+	c.a.JCC(amd64.E, lNotSetMeta)
+	c.a.CMPL(amd64.RAX, amd64.RCX)
+	c.a.JCC(amd64.NE, lNotSetMeta)
+
+	c.a.CMPBMemImm(amd64.BaseDisp(amd64.R8, jitICKind), uint8(icTailSetMeta))
+	c.a.JCC(amd64.NE, c.cold(ipc))
+	c.loadReg(a+1, amd64.RAX, amd64.RDX)
+	c.a.CMPQImm(amd64.RDX, int32(tagTable))
+	c.a.JCC(amd64.NE, c.cold(ipc))
+	c.loadReg(a+2, amd64.RCX, amd64.RDX)
+	c.a.CMPQImm(amd64.RDX, int32(tagTable))
+	c.a.JCC(amd64.NE, c.cold(ipc))
+	c.a.CMPL(amd64.RAX, amd64.RCX)
+	c.a.JCC(amd64.E, c.cold(ipc))
+
+	c.a.MOVImm32(amd64.R10, (uint32(c.bp.maxStack)<<16)|uint32(a+3))
+	c.a.MOVQLoad(amd64.R11, amd64.BaseDisp(x64Ctx, jitCtxHelperCallSetMeta))
+	c.a.CALLReg(amd64.R11)
+	c.a.TESTL(amd64.RDX, amd64.RDX)
+	c.a.JCC(amd64.E, lHit)
+	c.a.CMPLImm(amd64.RDX, 2)
+	c.a.JCC(amd64.E, c.poll(ipc))
+	c.a.JMP(c.cold(ipc))
+
+	c.a.Bind(lHit)
+	if cArg == 2 {
+		c.storeRegTagImm(a, amd64.RAX, int32(tagTable))
+	}
+	c.a.JMP(lDone)
+	c.a.Bind(lNotSetMeta)
+}
+
+// emitCallSetMetaHelper validates & commits OP_CALL setmetatable(obj, {__index = Proto}).
+// Entry: R8 = *ICEntry (icTailSetMeta), RAX = t.ref, RCX = mt.ref, R10 = (maxStack<<16)|(a+3).
+// Exit:  RDX = 0 (hit, RAX preserved), 1 (cold miss), 2 (poll needed before mutation).
+func (c *x64Baseline) emitCallSetMetaHelper() {
+	lMiss := c.a.NewLabel()
+	lPoll := c.a.NewLabel()
+	lShapeHit := c.a.NewLabel()
+	lPoly := c.a.NewLabel()
+	lPolyLoop := c.a.NewLabel()
+	lPolyNext := c.a.NewLabel()
+	lHSOK := c.a.NewLabel()
+	lHFOK := c.a.NewLabel()
+
+	c.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill), amd64.R10)
+	c.a.MOVLStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+8), amd64.RCX)
+
+	c.a.MOVQLoad(amd64.R10, amd64.BaseDisp(x64Ctx, jitCtxTh))
+	c.a.CMPQMemImm(amd64.BaseDisp(amd64.R10, jitThTopScopeID), 0)
+	c.a.JCC(amd64.NE, lMiss)
+	c.a.MOVSLQ(amd64.RDX, amd64.BaseDisp(amd64.R10, jitThTBCList))
+	c.a.CMPQMem(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxBase))
+	c.a.JCC(amd64.GE, lMiss)
+	c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(amd64.R10, jitThNFrame))
+	c.a.CMPQMem(amd64.RDX, amd64.BaseDisp(amd64.R10, jitThFramesCap))
+	c.a.JCC(amd64.GE, lMiss)
+
+	// Validate t (RAX -> RSI).
+	c.emitResolveSmall(amd64.RAX, amd64.RSI, amd64.RDX)
+	c.a.CMPLMemImm(amd64.BaseDisp(amd64.RSI, jitTblMetaRef), 0)
+	c.a.JCC(amd64.NE, lMiss)
+	c.a.MOVZXBL(amd64.RDX, amd64.BaseDisp(amd64.RSI, jitTblFlags))
+	c.a.TESTQImm(amd64.RDX, (1<<jitTblFlagIsProtoBit)|(1<<jitTblFlagIndexProxyBit))
+	c.a.JCC(amd64.NE, lMiss)
+	c.a.MOVZXBL(amd64.RDX, amd64.BaseDisp(amd64.RSI, jitTblMark))
+	c.a.TESTQImm(amd64.RDX, 1<<jitMarkBlackBit)
+	c.a.JCC(amd64.NE, lMiss)
+	c.a.MOVLLoad(amd64.RDX, amd64.BaseDisp(amd64.RSI, jitTblShapeRef))
+	c.a.MOVLLoad(amd64.R11, amd64.BaseDisp(amd64.R8, jitICShapeRef))
+	c.a.CMPL(amd64.RDX, amd64.R11)
+	c.a.JCC(amd64.NE, lPoly)
+	c.a.MOVLLoad(amd64.R11, amd64.BaseDisp(amd64.R8, jitICTargetShape))
+	c.a.MOVLStore(amd64.BaseDisp(x64Ctx, jitCtxOptVecTmp), amd64.R11)
+	c.a.JMP(lShapeHit)
+
+	c.a.Bind(lPoly)
+	c.a.MOVLLoad(amd64.R11, amd64.BaseDisp(amd64.R8, jitICPolyRef))
+	c.a.TESTL(amd64.R11, amd64.R11)
+	c.a.JCC(amd64.E, lMiss)
+	c.a.MOVZXBL(amd64.RDI, amd64.BaseDisp(amd64.R8, jitICPolyCount))
+	c.a.TESTL(amd64.RDI, amd64.RDI)
+	c.a.JCC(amd64.E, lMiss)
+	c.emitResolveSmall(amd64.R11, amd64.R11, amd64.RCX)
+	c.a.Bind(lPolyLoop)
+	c.a.CMPBMemImm(amd64.BaseDisp(amd64.R11, jitPolyKind), uint8(icTailSetMeta))
+	c.a.JCC(amd64.NE, lPolyNext)
+	c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.R11, jitPolyShapeRef))
+	c.a.CMPL(amd64.RDX, amd64.RCX)
+	c.a.JCC(amd64.NE, lPolyNext)
+	c.a.MOVLLoad(amd64.R11, amd64.BaseDisp(amd64.R11, jitPolyTargetShape))
+	c.a.MOVLStore(amd64.BaseDisp(x64Ctx, jitCtxOptVecTmp), amd64.R11)
+	c.a.JMP(lShapeHit)
+	c.a.Bind(lPolyNext)
+	c.a.ADDQImm(amd64.R11, jitPolySize)
+	c.a.SUBLImm(amd64.RDI, 1)
+	c.a.JCC(amd64.NE, lPolyLoop)
+	c.a.JMP(lMiss)
+	c.a.Bind(lShapeHit)
+
+	// Validate mt (RCX -> RDI).
+	c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+8))
+	c.emitResolveSmall(amd64.RCX, amd64.RDI, amd64.RDX)
+	c.a.CMPLMemImm(amd64.BaseDisp(amd64.RDI, jitTblMetaRef), 0)
+	c.a.JCC(amd64.NE, lMiss)
+	c.a.CMPLMemImm(amd64.BaseDisp(amd64.RDI, jitTblArrLen), 0)
+	c.a.JCC(amd64.NE, lMiss)
+	c.a.MOVZXBL(amd64.RDX, amd64.BaseDisp(amd64.RDI, jitTblFlags))
+	c.a.TESTQImm(amd64.RDX, 1<<jitTblFlagHashBit)
+	c.a.JCC(amd64.NE, lMiss)
+	c.a.CMPBMemImm(amd64.BaseDisp(amd64.RDI, jitTblSlotsLen), 1)
+	c.a.JCC(amd64.NE, lMiss)
+	c.a.CMPLMemImm(amd64.BaseDisp(amd64.RDI, jitTblStorageRef), 0)
+	c.a.JCC(amd64.NE, lMiss)
+	c.a.MOVLLoad(amd64.RDX, amd64.BaseDisp(amd64.RDI, jitTblShapeRef))
+	c.a.MOVLLoad(amd64.R11, amd64.BaseDisp(amd64.R8, jitICSlot))
+	c.a.CMPL(amd64.RDX, amd64.R11)
+	c.a.JCC(amd64.NE, lMiss)
+	c.a.CMPQMemImm(amd64.BaseDisp(amd64.RDI, jitTblInlineSlots+jitValTag), int32(tagTable))
+	c.a.JCC(amd64.NE, lMiss)
+	c.a.MOVLLoad(amd64.RDX, amd64.BaseDisp(amd64.RDI, jitTblInlineSlots+jitValBits))
+	c.a.MOVLLoad(amd64.R11, amd64.BaseDisp(amd64.R8, jitICHolderRef))
+	c.a.CMPL(amd64.RDX, amd64.R11)
+	c.a.JCC(amd64.NE, lMiss)
+
+	// Validate proxy prototype table is not poisoned and already marked proto.
+	c.emitResolveSmall(amd64.RDX, amd64.R11, amd64.R10)
+	c.a.MOVZXBL(amd64.RDX, amd64.BaseDisp(amd64.R11, jitTblFlags))
+	c.a.TESTQImm(amd64.RDX, 1<<jitTblFlagProxyPoisonedBit)
+	c.a.JCC(amd64.NE, lMiss)
+	c.a.TESTQImm(amd64.RDX, 1<<jitTblFlagIsProtoBit)
+	c.a.JCC(amd64.E, lMiss)
+
+	// Poll before committing mutations.
+	c.a.SUBQImm(x64Poll, 1)
+	c.a.JCC(amd64.LE, lPoll)
+
+	// Commit 5 stores matching State.commitMetatable.
+	c.a.MOVZXBL(amd64.RDX, amd64.BaseDisp(amd64.RDI, jitTblFlags))
+	c.a.ORQImm(amd64.RDX, (1<<jitTblFlagIsProtoBit)|(1<<jitTblFlagIndexProxyBit))
+	c.a.MOVBStore(amd64.BaseDisp(amd64.RDI, jitTblFlags), amd64.RDX)
+	c.a.MOVZXBL(amd64.RDX, amd64.BaseDisp(amd64.RDI, jitTblTMFlags))
+	c.a.ORQImm(amd64.RDX, 1<<jitTMEqBit)
+	c.a.MOVBStore(amd64.BaseDisp(amd64.RDI, jitTblTMFlags), amd64.RDX)
+	c.a.MOVLStore(amd64.BaseDisp(amd64.RSI, jitTblMetaRef), amd64.RCX)
+	c.a.MOVBStoreImm8(amd64.BaseDisp(amd64.RSI, jitTblTMFlags), 0)
+	c.a.MOVLLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxOptVecTmp))
+	c.a.MOVLStore(amd64.BaseDisp(amd64.RSI, jitTblShapeRef), amd64.RDX)
+
+	// Update high-water marks (base + a + 3, nframe + 1) and th.top = base + maxStack.
+	c.a.MOVQLoad(amd64.R10, amd64.BaseDisp(x64Ctx, jitCtxTh))
+	c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxBase))
+	c.a.MOVQLoad(amd64.RDI, amd64.BaseDisp(x64Ctx, jitCtxOptSpill))
+	c.a.MOVQ(amd64.R11, amd64.RDI)
+	c.a.ANDQImm(amd64.R11, 0xFFFF)
+	c.a.ADDQ(amd64.R11, amd64.RDX)
+	c.a.CMPQMem(amd64.R11, amd64.BaseDisp(amd64.R10, jitThHighStack))
+	c.a.JCC(amd64.LE, lHSOK)
+	c.a.MOVQStore(amd64.BaseDisp(amd64.R10, jitThHighStack), amd64.R11)
+	c.a.Bind(lHSOK)
+	c.a.SHRQImm(amd64.RDI, 16)
+	c.a.ADDQ(amd64.RDI, amd64.RDX)
+	c.a.MOVQStore(amd64.BaseDisp(amd64.R10, jitThTop), amd64.RDI)
+	c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(amd64.R10, jitThNFrame))
+	c.a.ADDQImm(amd64.RDX, 1)
+	c.a.CMPQMem(amd64.RDX, amd64.BaseDisp(amd64.R10, jitThHighFrames))
+	c.a.JCC(amd64.LE, lHFOK)
+	c.a.MOVQStore(amd64.BaseDisp(amd64.R10, jitThHighFrames), amd64.RDX)
+	c.a.Bind(lHFOK)
+
+	c.a.XORL(amd64.RDX, amd64.RDX)
+	c.a.RET()
+
+	c.a.Bind(lMiss)
+	c.a.MOVImm32(amd64.RDX, 1)
+	c.a.RET()
+
+	c.a.Bind(lPoll)
+	c.a.MOVImm32(amd64.RDX, 2)
+	c.a.RET()
 }
 
 func (c *x64Baseline) evalLeafIdx(a int, ex leafIndexExpr, dst amd64.Reg) {

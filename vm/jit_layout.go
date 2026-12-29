@@ -19,6 +19,7 @@ type jitTrampHelpers struct {
 	metaNew     uintptr
 	newTblSmall uintptr
 	newTblBuf   uintptr
+	callSetMeta uintptr
 }
 
 // jitExitCode values returned by native JIT code through internal/jit/call.Call.
@@ -64,6 +65,7 @@ type jitExecCtx struct {
 	helperMetaNew    uintptr
 	helperNewTblSmall uintptr
 	helperNewTblBuf   uintptr
+	helperCallSetMeta uintptr
 	jitEntries  uintptr    // &s.jit.entries[0] (0 if empty)
 	jitPCTables uintptr    // &s.jit.pcTables[0] (0 if empty)
 	jitProtoCap int64      // len(s.jit.entries)
@@ -128,6 +130,7 @@ const (
 	jitCtxHelperMetaNew     = int32(unsafe.Offsetof(jitExecCtx{}.helperMetaNew))
 	jitCtxHelperNewTblSmall = int32(unsafe.Offsetof(jitExecCtx{}.helperNewTblSmall))
 	jitCtxHelperNewTblBuf   = int32(unsafe.Offsetof(jitExecCtx{}.helperNewTblBuf))
+	jitCtxHelperCallSetMeta = int32(unsafe.Offsetof(jitExecCtx{}.helperCallSetMeta))
 	jitCtxJITEntries  = int32(unsafe.Offsetof(jitExecCtx{}.jitEntries))
 	jitCtxJITPCTables = int32(unsafe.Offsetof(jitExecCtx{}.jitPCTables))
 	jitCtxJITProtoCap = int32(unsafe.Offsetof(jitExecCtx{}.jitProtoCap))

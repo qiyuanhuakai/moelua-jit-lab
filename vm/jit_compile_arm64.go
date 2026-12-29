@@ -117,6 +117,9 @@ func getJITTrampoline() (entry, epilogue uintptr, ok bool) {
 		newTblBufOff := a.Len()
 		tc.emitNewTblBufHelper()
 
+		callSetMetaOff := a.Len()
+		tc.emitCallSetMetaHelper()
+
 		code, err := a.Finish()
 		if err != nil {
 			return
@@ -136,6 +139,7 @@ func getJITTrampoline() (entry, epilogue uintptr, ok bool) {
 			metaNew:     base + uintptr(metaNewOff),
 			newTblSmall: base + uintptr(newTblSmallOff),
 			newTblBuf:   base + uintptr(newTblBufOff),
+			callSetMeta: base + uintptr(callSetMetaOff),
 		}
 		a64TrampOK = true
 	})
@@ -4265,11 +4269,200 @@ func (c *a64Baseline) emitCall(ipc int, w bytecode.Instruction) {
 			c.a.Bind(lNotByte)
 		}
 	}
+	if b == 3 && (cArg == 1 || cArg == 2) && !w.K() {
+		c.emitCallSetMeta(ipc, a, cArg, lDone)
+	}
 	if c.callHints&hintPCall != 0 {
 		c.emitFastPCall(ipc, a, b, cArg, c.cold(ipc))
 	} else {
 		c.a.B(c.cold(ipc))
 	}
+}
+
+// emitCallSetMeta calls the shared trampoline helper for OP_CALL setmetatable(obj, {__index = Proto})
+// backed by an icTailSetMeta cache entry. Entry: X5 = fn.bits (tagStaticNative already checked).
+func (c *a64Baseline) emitCallSetMeta(ipc, a, cArg int, lDone arm64.Label) {
+	if !c.loadICPtr(ipc, arm64.X4) {
+		return
+	}
+	lNotSetMeta := c.a.NewLabel()
+	lHit := c.a.NewLabel()
+	c.a.LDRW(arm64.X8, a64Ctx, jitCtxSetMetaIdx)
+	c.a.CBZ(arm64.X8, lNotSetMeta)
+	c.a.CMPW(arm64.X5, arm64.X8)
+	c.a.BCond(arm64.NE, lNotSetMeta)
+
+	c.a.LDRB(arm64.X8, arm64.X4, jitICKind)
+	c.a.CMPImm(arm64.X8, uint32(icTailSetMeta))
+	c.a.BCond(arm64.NE, c.cold(ipc))
+	c.loadReg(a+1, arm64.X5, arm64.X6) // t
+	c.a.CMPImm(arm64.X6, uint32(tagTable))
+	c.a.BCond(arm64.NE, c.cold(ipc))
+	c.loadReg(a+2, arm64.X7, arm64.X6) // mt
+	c.a.CMPImm(arm64.X6, uint32(tagTable))
+	c.a.BCond(arm64.NE, c.cold(ipc))
+	c.a.CMPW(arm64.X5, arm64.X7)
+	c.a.BCond(arm64.EQ, c.cold(ipc))
+
+	c.a.MOVImm32(arm64.X13, (uint32(c.bp.maxStack)<<16)|uint32(a+3))
+	c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperCallSetMeta)
+	c.a.BLR(arm64.X16)
+	c.a.CBZ(arm64.X11, lHit)
+	c.a.CMPImm(arm64.X11, 2)
+	c.a.BCond(arm64.EQ, c.poll(ipc))
+	c.a.B(c.cold(ipc))
+
+	c.a.Bind(lHit)
+	if cArg == 2 {
+		c.a.MOVZ(arm64.X12, uint16(tagTable), 0)
+		c.storeReg(a, arm64.X5, arm64.X12)
+	}
+	c.a.B(lDone)
+	c.a.Bind(lNotSetMeta)
+}
+
+// emitCallSetMetaHelper validates & commits OP_CALL setmetatable(obj, {__index = Proto}).
+// Entry: X4 = *ICEntry (icTailSetMeta), X5 = t.ref, X7 = mt.ref, X13 = (maxStack<<16)|(a+3).
+// Exit:  X11 = 0 (hit, X5 preserved), 1 (cold miss), 2 (poll needed before mutation).
+func (c *a64Baseline) emitCallSetMetaHelper() {
+	lMiss := c.a.NewLabel()
+	lPoll := c.a.NewLabel()
+	lShapeHit := c.a.NewLabel()
+	lPoly := c.a.NewLabel()
+	lPolyLoop := c.a.NewLabel()
+	lPolyNext := c.a.NewLabel()
+	lHSOK := c.a.NewLabel()
+	lHFOK := c.a.NewLabel()
+
+	c.a.LDR(arm64.X8, a64Ctx, jitCtxTh)
+	c.a.LDR(arm64.X9, arm64.X8, jitThTopScopeID)
+	c.a.CBNZ(arm64.X9, lMiss)
+	c.a.LDRSW(arm64.X9, arm64.X8, jitThTBCList)
+	c.a.LDR(arm64.X10, a64Ctx, jitCtxBase)
+	c.a.CMP(arm64.X9, arm64.X10)
+	c.a.BCond(arm64.GE, lMiss)
+	c.a.LDR(arm64.X9, arm64.X8, jitThNFrame)
+	c.a.LDR(arm64.X11, arm64.X8, jitThFramesCap)
+	c.a.CMP(arm64.X9, arm64.X11)
+	c.a.BCond(arm64.GE, lMiss)
+
+	// Validate t (X5 -> X2).
+	c.emitResolveSmall(arm64.X5, arm64.X2, arm64.X11)
+	c.a.LDRW(arm64.X11, arm64.X2, jitTblMetaRef)
+	c.a.CBNZ(arm64.X11, lMiss)
+	c.a.LDRB(arm64.X11, arm64.X2, jitTblFlags)
+	c.branchBitSet(arm64.X11, jitTblFlagIsProtoBit, lMiss)
+	c.branchBitSet(arm64.X11, jitTblFlagIndexProxyBit, lMiss)
+	c.a.LDRB(arm64.X11, arm64.X2, jitTblMark)
+	c.branchBitSet(arm64.X11, jitMarkBlackBit, lMiss)
+	c.a.LDRW(arm64.X11, arm64.X2, jitTblShapeRef)
+	c.a.LDRW(arm64.X12, arm64.X4, jitICShapeRef)
+	c.a.CMPW(arm64.X11, arm64.X12)
+	c.a.BCond(arm64.NE, lPoly)
+	c.a.LDRW(arm64.X12, arm64.X4, jitICTargetShape)
+	c.a.STRW(arm64.X12, a64Ctx, jitCtxOptVecTmp)
+	c.a.B(lShapeHit)
+
+	c.a.Bind(lPoly)
+	c.a.LDRW(arm64.X12, arm64.X4, jitICPolyRef)
+	c.a.CBZ(arm64.X12, lMiss)
+	c.a.LDRB(arm64.X15, arm64.X4, jitICPolyCount)
+	c.a.CBZ(arm64.X15, lMiss)
+	c.emitResolveSmall(arm64.X12, arm64.X12, arm64.X3)
+	c.a.Bind(lPolyLoop)
+	c.a.LDRB(arm64.X3, arm64.X12, jitPolyKind)
+	c.a.CMPImm(arm64.X3, uint32(icTailSetMeta))
+	c.a.BCond(arm64.NE, lPolyNext)
+	c.a.LDRW(arm64.X3, arm64.X12, jitPolyShapeRef)
+	c.a.CMPW(arm64.X11, arm64.X3)
+	c.a.BCond(arm64.NE, lPolyNext)
+	c.a.LDRW(arm64.X12, arm64.X12, jitPolyTargetShape)
+	c.a.STRW(arm64.X12, a64Ctx, jitCtxOptVecTmp)
+	c.a.B(lShapeHit)
+	c.a.Bind(lPolyNext)
+	c.a.ADDImm(arm64.X12, arm64.X12, uint32(jitPolySize))
+	c.a.SUBSImm(arm64.X15, arm64.X15, 1)
+	c.a.BCond(arm64.NE, lPolyLoop)
+	c.a.B(lMiss)
+	c.a.Bind(lShapeHit)
+
+	// Validate mt (X7 -> X3).
+	c.emitResolveSmall(arm64.X7, arm64.X3, arm64.X11)
+	c.a.LDRW(arm64.X11, arm64.X3, jitTblMetaRef)
+	c.a.CBNZ(arm64.X11, lMiss)
+	c.a.LDRW(arm64.X11, arm64.X3, jitTblArrLen)
+	c.a.CBNZ(arm64.X11, lMiss)
+	c.a.LDRB(arm64.X11, arm64.X3, jitTblFlags)
+	c.branchBitSet(arm64.X11, jitTblFlagHashBit, lMiss)
+	c.a.LDRB(arm64.X11, arm64.X3, jitTblSlotsLen)
+	c.a.CMPImm(arm64.X11, 1)
+	c.a.BCond(arm64.NE, lMiss)
+	c.a.LDRW(arm64.X11, arm64.X3, jitTblStorageRef)
+	c.a.CBNZ(arm64.X11, lMiss)
+	c.a.LDRW(arm64.X11, arm64.X3, jitTblShapeRef)
+	c.a.LDRW(arm64.X12, arm64.X4, jitICSlot)
+	c.a.CMPW(arm64.X11, arm64.X12)
+	c.a.BCond(arm64.NE, lMiss)
+	c.a.LDP(arm64.X11, arm64.X12, arm64.X3, jitTblInlineSlots)
+	c.a.CMPImm(arm64.X12, uint32(tagTable))
+	c.a.BCond(arm64.NE, lMiss)
+	c.a.LDRW(arm64.X12, arm64.X4, jitICHolderRef)
+	c.a.CMPW(arm64.X11, arm64.X12)
+	c.a.BCond(arm64.NE, lMiss)
+
+	// Validate proxy prototype table.
+	c.emitResolveSmall(arm64.X11, arm64.X15, arm64.X12)
+	c.a.LDRB(arm64.X11, arm64.X15, jitTblFlags)
+	c.branchBitSet(arm64.X11, jitTblFlagProxyPoisonedBit, lMiss)
+	c.a.TSTImm(arm64.X11, uint64(1)<<jitTblFlagIsProtoBit)
+	c.a.BCond(arm64.EQ, lMiss)
+
+	// Poll before mutating.
+	c.a.SUBSImm(a64Poll, a64Poll, 1)
+	c.a.BCond(arm64.LE, lPoll)
+
+	// Commit 5 stores matching State.commitMetatable.
+	c.a.LDRB(arm64.X11, arm64.X3, jitTblFlags)
+	c.a.MOVZ(arm64.X12, (1<<jitTblFlagIsProtoBit)|(1<<jitTblFlagIndexProxyBit), 0)
+	c.a.ORR(arm64.X11, arm64.X11, arm64.X12)
+	c.a.STRB(arm64.X11, arm64.X3, jitTblFlags)
+	c.a.LDRB(arm64.X11, arm64.X3, jitTblTMFlags)
+	c.a.MOVZ(arm64.X12, 1<<jitTMEqBit, 0)
+	c.a.ORR(arm64.X11, arm64.X11, arm64.X12)
+	c.a.STRB(arm64.X11, arm64.X3, jitTblTMFlags)
+	c.a.STRW(arm64.X7, arm64.X2, jitTblMetaRef)
+	c.a.STRB(arm64.XZR, arm64.X2, jitTblTMFlags)
+	c.a.LDRW(arm64.X11, a64Ctx, jitCtxOptVecTmp)
+	c.a.STRW(arm64.X11, arm64.X2, jitTblShapeRef)
+
+	// Update high-water marks (base + a + 3, nframe + 1) and th.top = base + maxStack.
+	c.a.ANDImm(arm64.X11, arm64.X13, 0xFFFF)
+	c.a.ADD(arm64.X11, arm64.X10, arm64.X11)
+	c.a.LDR(arm64.X12, arm64.X8, jitThHighStack)
+	c.a.CMP(arm64.X11, arm64.X12)
+	c.a.BCond(arm64.LE, lHSOK)
+	c.a.STR(arm64.X11, arm64.X8, jitThHighStack)
+	c.a.Bind(lHSOK)
+	c.a.LSRImm(arm64.X11, arm64.X13, 16)
+	c.a.ADD(arm64.X11, arm64.X10, arm64.X11)
+	c.a.STR(arm64.X11, arm64.X8, jitThTop)
+	c.a.ADDImm(arm64.X11, arm64.X9, 1)
+	c.a.LDR(arm64.X12, arm64.X8, jitThHighFrames)
+	c.a.CMP(arm64.X11, arm64.X12)
+	c.a.BCond(arm64.LE, lHFOK)
+	c.a.STR(arm64.X11, arm64.X8, jitThHighFrames)
+	c.a.Bind(lHFOK)
+
+	c.a.MOVZ(arm64.X11, 0, 0)
+	c.a.RET()
+
+	c.a.Bind(lMiss)
+	c.a.MOVZ(arm64.X11, 1, 0)
+	c.a.RET()
+
+	c.a.Bind(lPoll)
+	c.a.MOVZ(arm64.X11, 2, 0)
+	c.a.RET()
 }
 
 func (c *a64Baseline) evalLeafIdx(a int, ex leafIndexExpr, dst arm64.Reg) {

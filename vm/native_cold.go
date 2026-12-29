@@ -283,6 +283,10 @@ func (s *State) tforIPairsCold(t *Table, ev *frameEnv, pc int, regs *[256]Value,
 // arguments. All guards precede the first mutation.
 // There are no allocations, user callbacks or native-frame observers on a hit.
 // Misses resume the original instruction, including stack and error handling.
+func (s *State) tryFastCallSetMetatable(th *Thread, ev *frameEnv, ipc int, w bytecode.Instruction, regs *[256]Value) bool {
+	return s.tryCachedSetMetatable(th, ev, ipc, w, regs)
+}
+
 func (s *State) tryCachedSetMetatable(th *Thread, ev *frameEnv, ipc int, w bytecode.Instruction, regs *[256]Value) bool {
 	a := w.A()
 	fn := regs[a]
@@ -321,7 +325,8 @@ func (s *State) tryCachedSetMetatable(th *Thread, ev *frameEnv, ipc int, w bytec
 
 	origShape := t.shapeRef
 	s.commitMetatable(t, mt, proxy, mt.self, shape)
-	if w.Op() == bytecode.OP_TAILCALL && w.B() == 3 && !w.K() && proxy != nil &&
+	if (w.Op() == bytecode.OP_TAILCALL || (w.Op() == bytecode.OP_CALL && (w.C() == 1 || w.C() == 2))) &&
+		w.B() == 3 && !w.K() && proxy != nil &&
 		mt.storageRef == arena.NullRef && mt.slotsLen == 1 && ipc < len(ev.bp.icSlots) {
 		if ic := icAt(ev.bp.ic, ev.bp.icSlots[ipc]); ic != nil {
 			if ic.kind == icTailSetMeta && ic.holderRef == proxy.self && ic.slot == int32(mt.shapeRef) {
