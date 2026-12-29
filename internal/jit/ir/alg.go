@@ -281,6 +281,13 @@ func invBin(op Op, a, b *invExpr) *invExpr {
 				return invConst(int64(uint64(a.imm) >> uint(-b.imm)))
 			}
 			return invConst(0)
+		case OpShrI:
+			if b.imm >= 0 && b.imm < 64 {
+				return invConst(int64(uint64(a.imm) >> uint(b.imm)))
+			} else if b.imm < 0 && b.imm > -64 {
+				return invConst(a.imm << uint(-b.imm))
+			}
+			return invConst(0)
 		}
 	}
 	switch op {
@@ -557,7 +564,7 @@ func (c *algCtx) evalLinear(id ValID, stripMask *invExpr, depth int) (linForm, A
 			return linScale(r.cTerm, l), AlgRejectNone
 		}
 		return linZero(), AlgRejectNonlinear
-	case OpShlI:
+	case OpShlI, OpShrI:
 		l, rej := c.evalLinear(in.Args[0], stripMask, depth+1)
 		if rej != AlgRejectNone {
 			return linZero(), rej
@@ -567,10 +574,16 @@ func (c *algCtx) evalLinear(id ValID, stripMask *invExpr, depth int) (linForm, A
 			return linZero(), rej
 		}
 		if l.isInvariant() && r.isInvariant() {
-			return linForm{sCoeff: invConst(0), iCoeff: invConst(0), cTerm: invBin(OpShlI, l.cTerm, r.cTerm)}, AlgRejectNone
+			return linForm{sCoeff: invConst(0), iCoeff: invConst(0), cTerm: invBin(in.Op, l.cTerm, r.cTerm)}, AlgRejectNone
 		}
-		if r.isInvariant() && r.cTerm.isConst && r.cTerm.imm >= 0 && r.cTerm.imm <= 63 {
-			return linScale(invConst(int64(uint64(1)<<uint(r.cTerm.imm))), l), AlgRejectNone
+		if r.isInvariant() && r.cTerm.isConst {
+			sh := r.cTerm.imm
+			if in.Op == OpShrI {
+				sh = -sh
+			}
+			if sh >= 0 && sh <= 63 {
+				return linScale(invConst(int64(uint64(1)<<uint(sh))), l), AlgRejectNone
+			}
 		}
 		return linZero(), AlgRejectNonlinear
 	case OpAndI, OpOrI, OpXorI:
@@ -673,7 +686,7 @@ func AnalyzeAlgPlan(reg *LoopRegion, flags AlgFlags, sink *AlgReport) {
 			continue
 		}
 		switch in.Op {
-		case OpConstInt, OpGetVar, OpAddIImm, OpAddI, OpSubI, OpMulI, OpNegI, OpAndI, OpOrI, OpXorI, OpShlI:
+		case OpConstInt, OpGetVar, OpAddIImm, OpAddI, OpSubI, OpMulI, OpNegI, OpAndI, OpOrI, OpXorI, OpShlI, OpShrI:
 			bodyDefs[in.ID] = in
 		case OpSetVar:
 			if int(in.AuxIdx) != stateVar || setInst != nil {
@@ -720,7 +733,76 @@ func AnalyzeAlgPlan(reg *LoopRegion, flags AlgFlags, sink *AlgReport) {
 }
 
 func tryAnalyzeR1(ctx *algCtx, setInst *Inst, stepVal ValID, flags AlgFlags, sink *AlgReport, t0 time.Time) bool {
-	return false
+	lf, rej := ctx.evalLinear(setInst.Args[0], nil, 0)
+	if rej != AlgRejectNone {
+		if sink != nil {
+			sink.RecordDecision(AlgDecision{
+				EntryPC:   ctx.reg.EntryPC,
+				Kind:      AlgR1IntArithRed,
+				Reason:    rej,
+				CompileNs: time.Since(t0).Nanoseconds(),
+			})
+		}
+		return false
+	}
+	if !lf.sCoeff.isOne() {
+		return false
+	}
+	if sink != nil {
+		sink.R1.Identified++
+	}
+	summary := fmt.Sprintf("R1: s' = s + k*(%s*i0 + %s) + %s*d*T(k)",
+		formatInv(lf.iCoeff), formatInv(lf.cTerm), formatInv(lf.iCoeff))
+	if flags&AlgDryRun != 0 {
+		dec := &AlgDecision{
+			EntryPC:   ctx.reg.EntryPC,
+			Kind:      AlgR1IntArithRed,
+			Accepted:  false,
+			Reason:    AlgRejectDryRun,
+			Summary:   summary,
+			CompileNs: time.Since(t0).Nanoseconds(),
+		}
+		ctx.reg.AlgDiag = dec
+		if sink != nil {
+			sink.RecordDecision(*dec)
+			sink.R1.CompileNs += uint64(dec.CompileNs)
+		}
+		return true
+	}
+	aConst, aImm, aVal := materializeInv(ctx.reg, lf.iCoeff)
+	bConst, bImm, bVal := materializeInv(ctx.reg, lf.cTerm)
+	plan := &AlgPlan{
+		Kind:         AlgR1IntArithRed,
+		IdxVar:       ctx.idxVar,
+		StateVar:     ctx.stateVar,
+		HasConstStep: ctx.reg.HasConstStep,
+		ConstStep:    ctx.reg.ConstStep,
+		StepVal:      stepVal,
+		R1AConst:     aConst,
+		R1AImm:       aImm,
+		R1AVal:       aVal,
+		R1BConst:     bConst,
+		R1BImm:       bImm,
+		R1BVal:       bVal,
+		MinSteps:     4,
+		Trace:        flags&AlgTrace != 0,
+		Summary:      summary,
+	}
+	ctx.reg.Alg = plan
+	dec := &AlgDecision{
+		EntryPC:   ctx.reg.EntryPC,
+		Kind:      AlgR1IntArithRed,
+		Accepted:  true,
+		Reason:    AlgRejectNone,
+		Summary:   summary,
+		CompileNs: time.Since(t0).Nanoseconds(),
+	}
+	ctx.reg.AlgDiag = dec
+	if sink != nil {
+		sink.RecordDecision(*dec)
+		sink.R1.CompileNs += uint64(dec.CompileNs)
+	}
+	return true
 }
 
 func tryAnalyzeR2(ctx *algCtx, setInst *Inst, stepVal ValID, flags AlgFlags, sink *AlgReport, t0 time.Time) bool {
