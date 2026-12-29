@@ -84,8 +84,9 @@ type loopBuilder struct {
 	forCntVal  ValID
 
 	// Pre-loop / nested-for state
-	widenedFloat map[uint8]bool
-	rowLenVar    map[uint8]int
+	widenedFloat  map[uint8]bool
+	intConstFloat map[ValID]bool
+	rowLenVar     map[uint8]int
 	innerIdxSlot uint8
 	innerHiSlot  uint8
 
@@ -240,6 +241,7 @@ func (b *loopBuilder) build() *LoopRegion {
 		}
 	}
 
+	b.validateNumFloatInits()
 	return b.reg
 }
 
@@ -1818,6 +1820,229 @@ func (b *loopBuilder) isFloatWideningOnly(slot uint8, blockStarts []int) bool {
 	return sawRead && sawUncondFloatWrite
 }
 
+func (b *loopBuilder) markIntConstFloat(id ValID) {
+	if b.intConstFloat == nil {
+		b.intConstFloat = make(map[ValID]bool, 4)
+	}
+	b.intConstFloat[id] = true
+}
+
+// buildDefFloatAnalysis builds a lookup of SSA definitions across Preheader and the provided
+// body blocks, plus a sound inductive set of TFloat LoopVars guaranteed to hold tagFloat on
+// every iteration (strictly guarded at entry and only ever written with definitely-float values).
+func (b *loopBuilder) buildDefFloatAnalysis(blocks ...*Block) (map[ValID]*Inst, func(ValID) bool) {
+	total := len(b.reg.Preheader)
+	for _, blk := range blocks {
+		if blk != nil {
+			total += len(blk.Insts)
+		}
+	}
+	defs := make(map[ValID]*Inst, total)
+	for i := range b.reg.Preheader {
+		in := &b.reg.Preheader[i]
+		defs[in.ID] = in
+	}
+	for _, blk := range blocks {
+		if blk == nil {
+			continue
+		}
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			defs[in.ID] = in
+		}
+	}
+
+	varSafe := make([]bool, len(b.reg.Vars))
+	isDefFloatWith := func(id ValID, useVarSafe bool) bool {
+		memo := make(map[ValID]bool, 16)
+		seen := make(map[ValID]bool, 16)
+		var dfs func(ValID) bool
+		dfs = func(cur ValID) bool {
+			if cur == NoVal {
+				return false
+			}
+			if v, ok := memo[cur]; ok {
+				return v
+			}
+			if seen[cur] {
+				return false
+			}
+			seen[cur] = true
+			in := defs[cur]
+			res := false
+			if in != nil && in.Type == TFloat {
+				switch in.Op {
+				case OpConstFloat:
+					res = !b.intConstFloat[cur]
+				case OpUnboxFloat, OpGuardUpvalFlt, OpLoadArrFloat, OpLoadArrGenericFloat, OpLoadSlotFloat, OpDivF, OpSqrtF:
+					res = true
+				case OpNegF, OpAbsF:
+					res = dfs(in.Args[0])
+				case OpAddF, OpSubF, OpMulF:
+					res = dfs(in.Args[0]) || dfs(in.Args[1])
+				case OpSelectF:
+					res = dfs(in.Args[1]) && dfs(in.Args[2])
+				case OpGetVar:
+					if useVarSafe {
+						vi := int(in.AuxIdx)
+						if vi >= 0 && vi < len(varSafe) && varSafe[vi] {
+							res = true
+						}
+					}
+				}
+			}
+			delete(seen, cur)
+			memo[cur] = res
+			return res
+		}
+		return dfs(id)
+	}
+
+	for vi, lv := range b.reg.Vars {
+		if lv.Type == TFloat && !lv.AcceptIntInit && !lv.ZeroInit && isDefFloatWith(lv.InitVal, false) {
+			varSafe[vi] = true
+		}
+	}
+	for {
+		changed := false
+		for _, blk := range blocks {
+			if blk == nil {
+				continue
+			}
+			for i := range blk.Insts {
+				in := &blk.Insts[i]
+				if in.Op != OpSetVar {
+					continue
+				}
+				vi := int(in.AuxIdx)
+				if vi >= 0 && vi < len(varSafe) && varSafe[vi] && !isDefFloatWith(in.Args[0], true) {
+					varSafe[vi] = false
+					changed = true
+				}
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+
+	return defs, func(id ValID) bool {
+		return isDefFloatWith(id, true)
+	}
+}
+
+func (b *loopBuilder) checkFirstUseWidensFloat(blk *Block, vi int, isDefFloat func(ValID) bool) bool {
+	getID := NoVal
+	for i := range blk.Insts {
+		in := &blk.Insts[i]
+		if in.Op == OpSetVar && int(in.AuxIdx) == vi {
+			return false
+		}
+		if in.Op == OpGetVar && int(in.AuxIdx) == vi {
+			getID = in.ID
+			break
+		}
+	}
+	if getID == NoVal {
+		return false
+	}
+	sawWidening := false
+	for i := range blk.Insts {
+		in := &blk.Insts[i]
+		if in.ID == getID {
+			continue
+		}
+		used := false
+		for k := uint8(0); k < in.NumArgs; k++ {
+			if in.Args[k] == getID {
+				used = true
+				break
+			}
+		}
+		if !used {
+			continue
+		}
+		switch in.Op {
+		case OpAddF, OpSubF, OpMulF:
+			other := in.Args[1]
+			if other == getID {
+				other = in.Args[0]
+			}
+			if other == getID || !isDefFloat(other) {
+				return false
+			}
+			sawWidening = true
+		case OpDivF:
+			sawWidening = true
+		default:
+			return false
+		}
+	}
+	return sawWidening
+}
+
+// validateNumFloatInits verifies on the lowered SSA IR that every OpUnboxNumFloat LoopVar
+// is genuinely widened to float by its first use (never just because of a dead-branch TFloat
+// hint backward-propagated onto an OpIntToFloat integer expression). Any var failing this
+// proof is downgraded to strict OpUnboxFloat so incoming integer values stay exact integers.
+func (b *loopBuilder) validateNumFloatInits() {
+	if b.reg == nil || !b.reg.HasNumFloatInit {
+		return
+	}
+	if len(b.reg.Blocks) != 1 || b.reg.Blocks[0] == nil {
+		for vi, lv := range b.reg.Vars {
+			if lv.AcceptIntInit {
+				for i := range b.reg.Preheader {
+					if b.reg.Preheader[i].ID == lv.InitVal {
+						b.reg.Preheader[i].Op = OpUnboxFloat
+						break
+					}
+				}
+				b.reg.Vars[vi].AcceptIntInit = false
+			}
+		}
+		b.reg.HasNumFloatInit = false
+		return
+	}
+	blk := b.reg.Blocks[0]
+	defs, isDefFloat := b.buildDefFloatAnalysis(blk)
+	hasNum := false
+	for vi, lv := range b.reg.Vars {
+		if !lv.AcceptIntInit {
+			continue
+		}
+		if !b.checkFirstUseWidensFloat(blk, vi, isDefFloat) {
+			if in := defs[lv.InitVal]; in != nil && in.Op == OpUnboxNumFloat {
+				in.Op = OpUnboxFloat
+			}
+			b.reg.Vars[vi].AcceptIntInit = false
+			continue
+		}
+		hasNum = true
+	}
+	b.reg.HasNumFloatInit = hasNum
+}
+
+// validateWidenedNestedFloats verifies that every outer-prefix OP_LOADI widened to
+// OpConstFloat in buildNestedFor is genuinely widened by a definitely-float operand
+// on its first use inside the inner loop body.
+func (b *loopBuilder) validateWidenedNestedFloats(innerBlk *Block) bool {
+	if len(b.widenedFloat) == 0 {
+		return true
+	}
+	_, isDefFloat := b.buildDefFloatAnalysis(b.reg.Blocks[0], innerBlk)
+	for slot := range b.widenedFloat {
+		vi, ok := b.varIdx[slot]
+		if !ok {
+			return false
+		}
+		if !b.checkFirstUseWidensFloat(innerBlk, vi, isDefFloat) {
+			return false
+		}
+	}
+	return true
+}
+
 // lowerBlock lowers bytecode instructions in [startPC, endPC) into typed SSA instructions on blk.
 func (b *loopBuilder) lowerBlock(blk *Block, startPC, endPC int, pcToBlock map[int]int) bool {
 	b.curSlot = make(map[uint8]ValID, 16)
@@ -1846,6 +2071,7 @@ func (b *loopBuilder) lowerBlock(blk *Block, startPC, endPC int, pcToBlock map[i
 		case bytecode.OP_LOADI:
 			if b.widenedFloat != nil && b.widenedFloat[a] {
 				v := b.emitBody(blk, Inst{Op: OpConstFloat, Type: TFloat, ImmU: math.Float64bits(float64(w.SBx())), DeoptPC: pc})
+				b.markIntConstFloat(v)
 				b.writeSlot(blk, a, v, pc)
 			} else {
 				v := b.emitBody(blk, Inst{Op: OpConstInt, Type: TInt, ImmI: int64(w.SBx()), DeoptPC: pc})
@@ -1934,6 +2160,7 @@ func (b *loopBuilder) lowerBlock(blk *Block, startPC, endPC int, pcToBlock map[i
 				b.writeSlot(blk, a, res, pc)
 			} else if vt == TFloat {
 				kc := b.emitPre(Inst{Op: OpConstFloat, Type: TFloat, ImmU: math.Float64bits(float64(sc))})
+				b.markIntConstFloat(kc)
 				res := b.emitBody(blk, Inst{Op: OpAddF, Type: TFloat, Args: [3]ValID{v, kc, NoVal}, NumArgs: 2, DeoptPC: pc})
 				b.writeSlot(blk, a, res, pc)
 			} else {
@@ -2341,6 +2568,9 @@ func (b *loopBuilder) lowerArithK(blk *Block, op bytecode.OpCode, a, bSlot uint8
 			kf = float64(k.Int)
 		}
 		rhs := b.emitPre(Inst{Op: OpConstFloat, Type: TFloat, ImmU: math.Float64bits(kf)})
+		if k.Kind == bytecode.ConstInt {
+			b.markIntConstFloat(rhs)
+		}
 		var irOp Op
 		switch op {
 		case bytecode.OP_ADDK:
@@ -3540,6 +3770,7 @@ func (b *loopBuilder) inlineLeafProtoTarget(blk *Block, tgt *InlineTarget, calle
 				curSlots[a] = b.emitBody(blk, Inst{Op: OpAddIImm, Type: TInt, Args: [3]ValID{v, NoVal, NoVal}, NumArgs: 1, ImmI: sc, DeoptPC: callPC})
 			} else if vt == TFloat {
 				kc := b.emitPre(Inst{Op: OpConstFloat, Type: TFloat, ImmU: math.Float64bits(float64(sc))})
+				b.markIntConstFloat(kc)
 				curSlots[a] = b.emitBody(blk, Inst{Op: OpAddF, Type: TFloat, Args: [3]ValID{v, kc, NoVal}, NumArgs: 2, DeoptPC: callPC})
 			} else {
 				return false
@@ -3596,6 +3827,9 @@ func (b *loopBuilder) inlineLeafProtoTarget(blk *Block, tgt *InlineTarget, calle
 					kf = float64(k.Int)
 				}
 				rf := b.emitPre(Inst{Op: OpConstFloat, Type: TFloat, ImmU: math.Float64bits(kf)})
+				if k.Kind == bytecode.ConstInt {
+					b.markIntConstFloat(rf)
+				}
 				curSlots[a] = b.emitBody(blk, Inst{Op: mapArithFOp(op), Type: TFloat, Args: [3]ValID{lf, rf, NoVal}, NumArgs: 2, DeoptPC: callPC})
 			} else {
 				ri := b.emitPre(Inst{Op: OpConstInt, Type: TInt, ImmI: k.Int})
@@ -4159,6 +4393,7 @@ func (b *loopBuilder) inlineLeafProtoWithICs(blk *Block, lp *bytecode.Proto, fie
 				curSlots[a] = b.emitBody(blk, Inst{Op: OpAddIImm, Type: TInt, Args: [3]ValID{v, NoVal, NoVal}, NumArgs: 1, ImmI: sc, DeoptPC: callPC})
 			} else if vt == TFloat {
 				kc := b.emitPre(Inst{Op: OpConstFloat, Type: TFloat, ImmU: math.Float64bits(float64(sc))})
+				b.markIntConstFloat(kc)
 				curSlots[a] = b.emitBody(blk, Inst{Op: OpAddF, Type: TFloat, Args: [3]ValID{v, kc, NoVal}, NumArgs: 2, DeoptPC: callPC})
 			} else {
 				return false
@@ -4202,6 +4437,9 @@ func (b *loopBuilder) inlineLeafProtoWithICs(blk *Block, lp *bytecode.Proto, fie
 					kf = float64(k.Int)
 				}
 				rf := b.emitPre(Inst{Op: OpConstFloat, Type: TFloat, ImmU: math.Float64bits(kf)})
+				if k.Kind == bytecode.ConstInt {
+					b.markIntConstFloat(rf)
+				}
 				curSlots[a] = b.emitBody(blk, Inst{Op: mapArithFOp(op), Type: TFloat, Args: [3]ValID{lf, rf, NoVal}, NumArgs: 2, DeoptPC: callPC})
 			} else {
 				ri := b.emitPre(Inst{Op: OpConstInt, Type: TInt, ImmI: k.Int})
@@ -4838,6 +5076,9 @@ func (b *loopBuilder) buildNestedFor() *LoopRegion {
 		return nil
 	}
 	b3.Term = Term{Kind: TermBackedge, DeoptPC: b.cand.EndPC}
+	if !b.validateWidenedNestedFloats(b2) {
+		return nil
+	}
 	return b.reg
 }
 
