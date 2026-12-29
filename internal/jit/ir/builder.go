@@ -612,6 +612,13 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 						changed = true
 					}
 				}
+				// Backward propagation: in Lua 5.5, ADDK/SUBK/MULK/IDIVK/MODK with a ConstInt
+				// operand yields TInt only when the register operand is TInt.
+				if k.Kind == bytecode.ConstInt && b.slotType[a] == TInt {
+					if b.mergeSlotType(uint8(w.B()), TInt) {
+						changed = true
+					}
+				}
 			case bytecode.OP_ADD, bytecode.OP_SUB, bytecode.OP_MUL, bytecode.OP_IDIV, bytecode.OP_MOD:
 				bSlot, cSlot := uint8(w.B()), uint8(w.C())
 				bt := b.slotType[bSlot]
