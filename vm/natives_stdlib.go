@@ -196,9 +196,78 @@ const gmatchStateBytes = int64(unsafe.Sizeof(gmatchState{})) + int64(unsafe.Size
 
 var gmatchIterDesc = NativeFunc{
 	Name:        "gmatch_iter",
+	Intrinsic:   intrGMatchIter,
 	Collectable: true,
 	internal:    true,
 	Fn:          nativeGMatchIter,
+}
+
+func (s *State) tforGMatchFast(th *Thread, ev *frameEnv, pc int, regs *[256]Value, a uint8, c int, fn Value) (int, bool, error) {
+	if fn.tag != tagNative || s.nCcalls >= maxCCalls-1 ||
+		s.allocCanFail() || s.gcNeedsStep() || s.memExceeded || s.gcCheckArmed ||
+		s.closeSelfPending || s.closeDeferred || s.intrFlag != nil ||
+		th.hookMask != 0 || c <= 0 || int(a)+3+c > len(regs) {
+		return 0, false, nil
+	}
+	if s.asDynNative(fn).Intrinsic != intrGMatchIter {
+		return 0, false, nil
+	}
+	an := s.asArenaNative(fn)
+	uv, ok := an.getUpval(s.arena, 2)
+	if !ok {
+		return 0, false, nil
+	}
+	gs, _ := s.internalUserdataData[*gmatchState](s.AsUserdata(uv))
+	if gs == nil {
+		return 0, false, nil
+	}
+	oldPos, oldLast := gs.it.Pos()
+	var buf [8]luastdlib.CaptureVal
+	caps, matched, merr := gs.it.NextInto(buf[:])
+	if merr != nil {
+		gs.it.SetPos(oldPos, oldLast)
+		return 0, false, nil
+	}
+	dstBase := int(a) + 3
+	if !matched {
+		fillNil(regs[dstBase : dstBase+c])
+		return pc + 1, true, nil
+	}
+	th.top = ev.base + int(ev.bp.maxStack)
+	for i := 0; i < c; i++ {
+		if i < len(caps) {
+			cv := caps[i]
+			if cv.IsPos {
+				regs[dstBase+i].SetInt(cv.Pos)
+				continue
+			}
+			str := cv.Str
+			if len(str) > maxShortStringLen && len(str) < gs.srcLen {
+				str = strings.Clone(str)
+			}
+			ls, ierr := s.InternKey(str)
+			if ierr != nil {
+				ev.frames[ev.ci].pc = pc
+				return pc, true, ierr
+			}
+			sv := StringValue(ls)
+			if s.gcNeedsCheck() {
+				ev.frames[ev.ci].pc = pc
+				var gerr error
+				sv, gerr = s.gcStepOnNativeSlot(sv, NilValue(), false)
+				if gerr != nil {
+					return pc, true, gerr
+				}
+			}
+			regs[dstBase+i] = sv
+		} else {
+			regs[dstBase+i].SetNil()
+		}
+	}
+	if !regs[dstBase].IsNil() {
+		return pc + 1 - ev.insns.at(pc).Bx(), true, nil
+	}
+	return pc + 1, true, nil
 }
 
 func nativeGMatchIter(s *State, _ []Value) ([]Value, error) {
@@ -234,36 +303,41 @@ func nativeStringGMatch(s *State, args []Value) ([]Value, error) {
 	}
 	initPos := int(iv)
 	var strVal Value
-	mark := s.PinTempMark()
-	defer s.UnpinTemp(mark)
-	if args[0].IsString() {
-		strVal = args[0]
-	} else {
-		ls, ierr := s.Intern(str)
-		if ierr != nil {
-			return nil, ierr
-		}
-		strVal = StringValue(ls)
-		str = ls.Str()
-		if s.allocCanFail() {
-			if err := s.PinTemp(strVal); err != nil {
-				return nil, err
-			}
-		}
-	}
 	var patVal Value
-	if args[1].IsString() {
+	if args[0].IsString() && args[1].IsString() {
+		strVal = args[0]
 		patVal = args[1]
 	} else {
-		ls, ierr := s.Intern(pat)
-		if ierr != nil {
-			return nil, ierr
+		mark := s.PinTempMark()
+		defer s.UnpinTemp(mark)
+		if args[0].IsString() {
+			strVal = args[0]
+		} else {
+			ls, ierr := s.Intern(str)
+			if ierr != nil {
+				return nil, ierr
+			}
+			strVal = StringValue(ls)
+			str = ls.Str()
+			if s.allocCanFail() {
+				if err := s.PinTemp(strVal); err != nil {
+					return nil, err
+				}
+			}
 		}
-		patVal = StringValue(ls)
-		pat = ls.Str()
-		if s.allocCanFail() {
-			if err := s.PinTemp(patVal); err != nil {
-				return nil, err
+		if args[1].IsString() {
+			patVal = args[1]
+		} else {
+			ls, ierr := s.Intern(pat)
+			if ierr != nil {
+				return nil, ierr
+			}
+			patVal = StringValue(ls)
+			pat = ls.Str()
+			if s.allocCanFail() {
+				if err := s.PinTemp(patVal); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}

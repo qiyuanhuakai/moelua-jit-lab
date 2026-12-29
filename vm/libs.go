@@ -1148,7 +1148,7 @@ var (
 	}
 	stdBaseSetMetatable   = &NativeFunc{Name: "setmetatable"}
 	stdBaseAfterMetaFuncs = [...]NativeFunc{
-		{Name: "tonumber", Fn: nativeToNumber},
+		{Name: "tonumber", Fn: nativeToNumber, Intrinsic: intrToNumber},
 		{Name: "tostring", Fn: nativeToString},
 		{Name: "type", Fn: nativeType, Intrinsic: intrType},
 		{Name: "xpcall", Intrinsic: intrXPCall},

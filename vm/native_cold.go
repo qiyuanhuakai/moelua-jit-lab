@@ -180,7 +180,11 @@ func (s *State) stepAsmCold(th *Thread, ev *frameEnv, ipc int, w bytecode.Instru
 	case bytecode.OP_TFORCALL:
 		fn := regs[a]
 		c := int(uint8(w >> bytecode.PosC))
-		if s.nCcalls < maxCCalls-1 && fn.tag == tagStaticNative {
+		if fn.tag == tagNative {
+			if nextPC, handled, merr := s.tforGMatchFast(th, ev, pc, regs, a, c, fn); handled {
+				return nextPC, false, false, merr
+			}
+		} else if s.nCcalls < maxCCalls-1 && fn.tag == tagStaticNative {
 			if idx := fn.staticNativeIdx(); idx != 0 && s.natives.entries[idx].Intrinsic == intrIPairsIter && regs[a+1].IsTable() {
 				t := s.asTable(regs[a+1])
 				if !t.hasMeta() && regs[a+3].IsInt() {

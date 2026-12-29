@@ -342,8 +342,12 @@ func (ms *matchState) match(s, p int) (int, error) {
 		return -1, errPatternTooComplex
 	}
 	ms.matchDepth--
-	defer func() { ms.matchDepth++ }()
+	res, err := ms.matchBody(s, p)
+	ms.matchDepth++
+	return res, err
+}
 
+func (ms *matchState) matchBody(s, p int) (int, error) {
 	for {
 		if p == len(ms.pat) {
 			return s, nil
@@ -477,6 +481,10 @@ func (ms *matchState) getOneCapture(i, s, e int) (CaptureVal, error) {
 }
 
 func (ms *matchState) collectCaptures(s, e int, includeWhole bool) ([]CaptureVal, error) {
+	return ms.collectCapturesInto(s, e, includeWhole, nil)
+}
+
+func (ms *matchState) collectCapturesInto(s, e int, includeWhole bool, dst []CaptureVal) ([]CaptureVal, error) {
 	nlevels := ms.level
 	if nlevels == 0 && includeWhole {
 		nlevels = 1
@@ -484,7 +492,12 @@ func (ms *matchState) collectCaptures(s, e int, includeWhole bool) ([]CaptureVal
 	if nlevels == 0 {
 		return nil, nil
 	}
-	res := make([]CaptureVal, nlevels)
+	var res []CaptureVal
+	if nlevels <= len(dst) {
+		res = dst[:nlevels]
+	} else {
+		res = make([]CaptureVal, nlevels)
+	}
 	for i := 0; i < nlevels; i++ {
 		cv, err := ms.getOneCapture(i, s, e)
 		if err != nil {
@@ -620,8 +633,24 @@ func (it *GMatchIter) Clone() *GMatchIter {
 	return &cp
 }
 
+// Pos returns the iterator cursor state so callers can roll back on fallback errors.
+func (it *GMatchIter) Pos() (srcPos, lastMatch int) {
+	return it.srcPos, it.lastMatch
+}
+
+// SetPos restores the iterator cursor state previously returned by Pos.
+func (it *GMatchIter) SetPos(srcPos, lastMatch int) {
+	it.srcPos = srcPos
+	it.lastMatch = lastMatch
+}
+
 // Next advances the iterator to the next match.
 func (it *GMatchIter) Next() (captures []CaptureVal, ok bool, err error) {
+	return it.NextInto(nil)
+}
+
+// NextInto advances the iterator to the next match, reusing dst when it fits all captures.
+func (it *GMatchIter) NextInto(dst []CaptureVal) (captures []CaptureVal, ok bool, err error) {
 	for src := it.srcPos; src <= len(it.ms.src); src++ {
 		it.ms.reprep()
 		e, merr := it.ms.match(src, 0)
@@ -631,7 +660,7 @@ func (it *GMatchIter) Next() (captures []CaptureVal, ok bool, err error) {
 		if e >= 0 && e != it.lastMatch {
 			it.srcPos = e
 			it.lastMatch = e
-			caps, cerr := it.ms.collectCaptures(src, e, true)
+			caps, cerr := it.ms.collectCapturesInto(src, e, true, dst)
 			if cerr != nil {
 				return nil, false, cerr
 			}

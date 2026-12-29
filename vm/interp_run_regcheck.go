@@ -933,17 +933,27 @@ reloadFrame:
 		case bytecode.OP_TFORCALL:
 			fn := regs[a]
 			c := int(uint8(w >> bytecode.PosC))
-			if OptimizeEnabled && fn.IsNative() && s.asNative(fn).Intrinsic == intrIPairsIter && regs[a+1].IsTable() {
-				t := s.asTable(regs[a+1])
-				if !t.hasMeta() && regs[a+3].IsInt() && s.nCcalls < maxCCalls-1 {
-					ni := regs[a+3].Int() + 1
-					v := t.RawGetInt(s, ni)
-					if writeIPairsResult(regs, int(a)+3, c, ni, v) {
-						pc += 1 - ev.insns.at(pc).Bx()
-					} else {
-						pc++
+			if OptimizeEnabled && fn.IsNative() {
+				nf := s.asNative(fn)
+				if nf.Intrinsic == intrIPairsIter && regs[a+1].IsTable() {
+					t := s.asTable(regs[a+1])
+					if !t.hasMeta() && regs[a+3].IsInt() && s.nCcalls < maxCCalls-1 {
+						ni := regs[a+3].Int() + 1
+						v := t.RawGetInt(s, ni)
+						if writeIPairsResult(regs, int(a)+3, c, ni, v) {
+							pc += 1 - ev.insns.at(pc).Bx()
+						} else {
+							pc++
+						}
+						continue
 					}
-					continue
+				} else if nf.Intrinsic == intrGMatchIter {
+					if nextPC, handled, merr := s.tforGMatchFast(th, &ev, pc, regs, a, c, fn); handled {
+						pc = nextPC
+						pushed = false
+						err = merr
+						goto slowFinish
+					}
 				}
 			}
 			ev.frames[ev.ci].pc = pc
@@ -1085,6 +1095,23 @@ func execIntrinsic1(s *State, intr uint8, regs *[256]Value, a uint8, nargs int) 
 	case intrStringLen:
 		if arg0.IsString() {
 			regs[a].SetInt(int64(s.asString(arg0).Len))
+			return true
+		}
+	case intrToNumber:
+		if nargs == 1 || (nargs == 2 && int(a)+2 < len(regs) && regs[a+2].IsNil()) {
+			if arg0.IsNumber() {
+				regs[a] = arg0
+				return true
+			}
+			if arg0.IsString() {
+				if nv, ok := parseLuaNumVal(s.strVal(arg0)); ok {
+					regs[a] = nv
+				} else {
+					regs[a].SetNil()
+				}
+				return true
+			}
+			regs[a].SetNil()
 			return true
 		}
 	}

@@ -51,6 +51,8 @@ const (
 	intrXPCall
 	intrDoFile
 	intrPairs
+	intrToNumber
+	intrGMatchIter
 )
 
 // NativeFunc represents a direct-Value Go builtin or host function descriptor.

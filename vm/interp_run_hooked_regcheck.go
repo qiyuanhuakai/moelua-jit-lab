@@ -885,17 +885,27 @@ reloadFrame:
 		case bytecode.OP_TFORCALL:
 			fn := regs[a]
 			c := int(uint8(w >> bytecode.PosC))
-			if OptimizeEnabled && fn.IsNative() && s.asNative(fn).Intrinsic == intrIPairsIter && regs[a+1].IsTable() && th.hookMask == 0 {
-				t := s.asTable(regs[a+1])
-				if !t.hasMeta() && regs[a+3].IsInt() && s.nCcalls < maxCCalls-1 {
-					ni := regs[a+3].Int() + 1
-					v := t.RawGetInt(s, ni)
-					if writeIPairsResult(regs, int(a)+3, c, ni, v) {
-						pc += 1 - ev.insns.at(pc).Bx()
-					} else {
-						pc++
+			if OptimizeEnabled && fn.IsNative() {
+				nf := s.asNative(fn)
+				if nf.Intrinsic == intrIPairsIter && regs[a+1].IsTable() {
+					t := s.asTable(regs[a+1])
+					if !t.hasMeta() && regs[a+3].IsInt() && s.nCcalls < maxCCalls-1 {
+						ni := regs[a+3].Int() + 1
+						v := t.RawGetInt(s, ni)
+						if writeIPairsResult(regs, int(a)+3, c, ni, v) {
+							pc += 1 - ev.insns.at(pc).Bx()
+						} else {
+							pc++
+						}
+						continue
 					}
-					continue
+				} else if nf.Intrinsic == intrGMatchIter {
+					if nextPC, handled, merr := s.tforGMatchFast(th, &ev, pc, regs, a, c, fn); handled {
+						pc = nextPC
+						pushed = false
+						err = merr
+						goto slowFinish
+					}
 				}
 			}
 			ev.frames[ev.ci].pc = pc
