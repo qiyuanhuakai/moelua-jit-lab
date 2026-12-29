@@ -25,8 +25,9 @@ const (
 )
 
 type protoWeakKey struct {
-	wp   weak.Pointer[bytecode.Proto]
-	simd bool
+	wp       weak.Pointer[bytecode.Proto]
+	simd     bool
+	algFlags ir.AlgFlags
 }
 
 type cachedTier1Entry struct {
@@ -39,6 +40,7 @@ type cachedTier1Entry struct {
 // retaining the original *bytecode.Proto or its child sub-proto tree.
 type protoStructSig struct {
 	simd       bool
+	algFlags   ir.AlgFlags
 	numParams  uint8
 	maxStack   uint8
 	isVararg   bool
@@ -74,12 +76,17 @@ var globalJITCache = &jitCodeCache{
 // getOrCompileSharedTier1 returns a State-owned jitFunc backed by a shared, reference-counted
 // Tier-1 jitCode for bp.proto. Independent States loading the same *bytecode.Proto (or parsing
 // identical Lua source via DoString) share a single sealed RX executable mapping.
-func getOrCompileSharedTier1(bp *boundProto, enableSIMD bool) (*jitFunc, error) {
+func getOrCompileSharedTier1(bp *boundProto, enableSIMD bool, algFlags ir.AlgFlags, algSink *ir.AlgReport) (*jitFunc, error) {
 	p := bp.proto
-	if p == nil || len(p.Code) == 0 {
-		return compileBaselineNative(bp, &ir.Feedback{EnableSIMD: enableSIMD})
+	fb := &ir.Feedback{EnableSIMD: enableSIMD, AlgFlags: algFlags, AlgSink: algSink}
+	if p == nil || len(p.Code) == 0 || algSink != nil || algFlags&(ir.AlgDryRun|ir.AlgTrace) != 0 {
+		compiled, err := compileBaselineNative(bp, fb)
+		if err == nil && compiled != nil && p != nil {
+			compiled.hasFeedbackQ = protoNeedsFeedback(p)
+		}
+		return compiled, err
 	}
-	wk := protoWeakKey{wp: weak.Make(p), simd: enableSIMD}
+	wk := protoWeakKey{wp: weak.Make(p), simd: enableSIMD, algFlags: algFlags}
 
 	// Fast path 1: exact *bytecode.Proto pointer hit (O(1), zero hashing).
 	globalJITCache.mu.Lock()
@@ -99,8 +106,8 @@ func getOrCompileSharedTier1(bp *boundProto, enableSIMD bool) (*jitFunc, error) 
 	canStruct := len(p.Code) <= maxStructuralProtoCodeLen
 	var fp [16]byte
 	if canStruct {
-		fp = fingerprintProto(p, enableSIMD)
-		if node := globalJITCache.findStructuralLocked(fp, p, enableSIMD); node != nil {
+		fp = fingerprintProto(p, enableSIMD, algFlags)
+		if node := globalJITCache.findStructuralLocked(fp, p, enableSIMD, algFlags); node != nil {
 			globalJITCache.touchLocked(node)
 			ent := node.entry
 			globalJITCache.insertWeakLocked(p, wk, ent)
@@ -118,7 +125,7 @@ func getOrCompileSharedTier1(bp *boundProto, enableSIMD bool) (*jitFunc, error) 
 	globalJITCache.mu.Unlock()
 
 	// Compile outside the mutex so concurrent VMs never serialize on codegen/execmem.
-	compiled, err := compileBaselineNative(bp, &ir.Feedback{EnableSIMD: enableSIMD})
+	compiled, err := compileBaselineNative(bp, fb)
 	if err != nil || compiled == nil || compiled.code == nil {
 		return compiled, err
 	}
@@ -144,7 +151,7 @@ func getOrCompileSharedTier1(bp *boundProto, enableSIMD bool) (*jitFunc, error) 
 	}
 	var evicted *jitCode
 	if canStruct {
-		if node := globalJITCache.findStructuralLocked(fp, p, enableSIMD); node != nil {
+		if node := globalJITCache.findStructuralLocked(fp, p, enableSIMD, algFlags); node != nil {
 			globalJITCache.touchLocked(node)
 			ent := node.entry
 			globalJITCache.insertWeakLocked(p, wk, ent)
@@ -159,7 +166,7 @@ func getOrCompileSharedTier1(bp *boundProto, enableSIMD bool) (*jitFunc, error) 
 				hasFeedbackQ: ent.hasFeedbackQ,
 			}, nil
 		}
-		evicted = globalJITCache.insertStructuralLocked(fp, snapshotProtoSig(p, enableSIMD), newEnt)
+		evicted = globalJITCache.insertStructuralLocked(fp, snapshotProtoSig(p, enableSIMD, algFlags), newEnt)
 	}
 	globalJITCache.insertWeakLocked(p, wk, newEnt)
 	globalJITCache.mu.Unlock()
@@ -255,10 +262,10 @@ func scanStaticCallHints(p *bytecode.Proto, fb *ir.Feedback) staticCallHints {
 	return h
 }
 
-func (c *jitCodeCache) findStructuralLocked(fp [16]byte, p *bytecode.Proto, simd bool) *structuralCacheNode {
+func (c *jitCodeCache) findStructuralLocked(fp [16]byte, p *bytecode.Proto, simd bool, algFlags ir.AlgFlags) *structuralCacheNode {
 	bucket := c.byHash[fp]
 	for _, node := range bucket {
-		if sigMatchesProto(&node.sig, p, simd) {
+		if sigMatchesProto(&node.sig, p, simd, algFlags) {
 			return node
 		}
 	}
@@ -357,7 +364,7 @@ func clearSharedJITCodeCache() {
 	}
 }
 
-func fingerprintProto(p *bytecode.Proto, simd bool) [16]byte {
+func fingerprintProto(p *bytecode.Proto, simd bool, algFlags ir.AlgFlags) [16]byte {
 	h := sha256.New()
 	var buf [8]byte
 	putU8 := func(v uint8) {
@@ -378,6 +385,7 @@ func fingerprintProto(p *bytecode.Proto, simd bool) [16]byte {
 	} else {
 		putU8(0)
 	}
+	putU32(uint32(algFlags))
 	putU8(p.NumParams)
 	putU8(p.MaxStackSize)
 	if p.IsVararg() {
@@ -426,7 +434,7 @@ func fingerprintProto(p *bytecode.Proto, simd bool) [16]byte {
 	return out
 }
 
-func snapshotProtoSig(p *bytecode.Proto, simd bool) protoStructSig {
+func snapshotProtoSig(p *bytecode.Proto, simd bool, algFlags ir.AlgFlags) protoStructSig {
 	upNames := make([]string, len(p.Upvalues))
 	for i, uv := range p.Upvalues {
 		upNames[i] = uv.Name
@@ -440,6 +448,7 @@ func snapshotProtoSig(p *bytecode.Proto, simd bool) protoStructSig {
 	}
 	return protoStructSig{
 		simd:       simd,
+		algFlags:   algFlags,
 		numParams:  p.NumParams,
 		maxStack:   p.MaxStackSize,
 		isVararg:   p.IsVararg(),
@@ -451,8 +460,9 @@ func snapshotProtoSig(p *bytecode.Proto, simd bool) protoStructSig {
 	}
 }
 
-func sigMatchesProto(sig *protoStructSig, p *bytecode.Proto, simd bool) bool {
+func sigMatchesProto(sig *protoStructSig, p *bytecode.Proto, simd bool, algFlags ir.AlgFlags) bool {
 	if sig.simd != simd ||
+		sig.algFlags != algFlags ||
 		sig.numParams != p.NumParams ||
 		sig.maxStack != p.MaxStackSize ||
 		sig.isVararg != p.IsVararg() ||

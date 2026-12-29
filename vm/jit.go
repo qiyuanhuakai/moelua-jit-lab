@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"os"
 	"runtime"
 	"slices"
 	"sync"
@@ -10,6 +11,7 @@ import (
 	"github.com/yuchanns/moelua/bytecode"
 	"github.com/yuchanns/moelua/internal/arena"
 	"github.com/yuchanns/moelua/internal/jit/execmem"
+	"github.com/yuchanns/moelua/internal/jit/ir"
 )
 
 const (
@@ -208,16 +210,92 @@ func (f *jitFunc) free() {
 // It stays nil unless a caller opts in via SetJITEnabled(true) / moelua.WithJIT(),
 // keeping idle and noJIT States at zero extra memory and zero dispatch overhead.
 type jitState struct {
-	enabled       bool
-	disableSIMD   bool       // optional toggle for scalar-vs-SIMD A/B benchmarking
-	tier2DepCount int        // number of live Tier-2 jitFuncs with Shape/Callee GC dependencies
-	metaBytes     int64      // exact State-owned JIT metadata + exclusive Tier-2 code bytes
-	entries       []uintptr  // indexed by protoIdx: 0=cold, 1=skip, >=4096=pcEntries[0]
-	pcTables      []uintptr  // indexed by protoIdx: &funcs[i].pcEntries[0] (0 if uncompiled)
-	hotness        []uint16            // indexed by protoIdx: call count for loop-free functions & Tier-2 feedback trigger
+	enabled         bool
+	disableSIMD     bool                // optional toggle for scalar-vs-SIMD A/B benchmarking
+	algFlagsSet     bool                // true after env or SetJITAlgFlags initialized algFlags
+	algFlags        ir.AlgFlags         // SSA algorithmic optimizer master + per-rule flags
+	algReport       ir.AlgReport        // compile-time & merged runtime telemetry
+	algRuntime      [8]uint64           // [0]=R1_exec, [1]=R1_fb, [2]=R2_exec, [3]=R2_fb
+	tier2DepCount   int                 // number of live Tier-2 jitFuncs with Shape/Callee GC dependencies
+	metaBytes       int64               // exact State-owned JIT metadata + exclusive Tier-2 code bytes
+	entries         []uintptr           // indexed by protoIdx: 0=cold, 1=skip, >=4096=pcEntries[0]
+	pcTables        []uintptr           // indexed by protoIdx: &funcs[i].pcEntries[0] (0 if uncompiled)
+	hotness         []uint16            // indexed by protoIdx: call count for loop-free functions & Tier-2 feedback trigger
 	funcs           []*jitFunc          // indexed by protoIdx
 	singleByteRefs  *[256]arena.ObjRef  // lazy cache of 1-byte interned string ObjRefs for inline JIT string.sub(s,i,i)
 	errorWhereCache map[uint64]string   // (protoIdx<<32)|pc -> cached errorWhere(1) prefix for fast pcall(error, ...)
+}
+
+func (j *jitState) effectiveAlgFlags() ir.AlgFlags {
+	if j == nil {
+		return ir.AlgDefault
+	}
+	if !j.algFlagsSet {
+		spec := os.Getenv("MOELUA_JIT_ALG")
+		diag := os.Getenv("MOELUA_JIT_ALG_DIAG")
+		j.algFlags = ir.ParseAlgFlags(spec, diag != "" && diag != "0" && diag != "false")
+		j.algReport.Flags = j.algFlags
+		j.algFlagsSet = true
+	}
+	return j.algFlags
+}
+
+func (j *jitState) algSink() *ir.AlgReport {
+	if j == nil {
+		return nil
+	}
+	if j.effectiveAlgFlags()&(ir.AlgDryRun|ir.AlgTrace) != 0 {
+		return &j.algReport
+	}
+	return nil
+}
+
+// SetJITAlgFlags overrides the algorithmic optimizer rule flags for this State and resets
+// any already-compiled proto entries so subsequent calls compile with the new configuration.
+func (s *State) SetJITAlgFlags(flags ir.AlgFlags) {
+	if s.jit == nil {
+		if !jitRuntimeAvailable() {
+			return
+		}
+		if s.memLimit > 0 && !s.mem.CanFit(jitStateHeaderBytes) {
+			return
+		}
+		s.jit = &jitState{metaBytes: jitStateHeaderBytes}
+		s.mem.AdjustMetadata(jitStateHeaderBytes)
+	}
+	j := s.jit
+	j.algFlags = flags
+	j.algFlagsSet = true
+	j.algReport = ir.AlgReport{Flags: flags}
+	j.algRuntime = [8]uint64{}
+	for i := range j.funcs {
+		if j.funcs[i] != nil {
+			j.invalidateProto(s, uint32(i))
+		}
+	}
+}
+
+// JITAlgFlags returns the active SSA algorithmic optimizer flags for this State.
+func (s *State) JITAlgFlags() ir.AlgFlags {
+	if s.jit == nil {
+		diag := os.Getenv("MOELUA_JIT_ALG_DIAG")
+		return ir.ParseAlgFlags(os.Getenv("MOELUA_JIT_ALG"), diag != "" && diag != "0" && diag != "false")
+	}
+	return s.jit.effectiveAlgFlags()
+}
+
+// JITAlgReport returns a snapshot of compile-time and runtime algorithmic optimizer telemetry.
+func (s *State) JITAlgReport() ir.AlgReport {
+	if s.jit == nil {
+		return ir.AlgReport{}
+	}
+	rep := s.jit.algReport
+	rep.Flags = s.jit.effectiveAlgFlags()
+	rep.R1.Executed += s.jit.algRuntime[0]
+	rep.R1.Fallbacks += s.jit.algRuntime[1]
+	rep.R2.Executed += s.jit.algRuntime[2]
+	rep.R2.Fallbacks += s.jit.algRuntime[3]
+	return rep
 }
 
 func (s *State) jitMetaBytes() int64 {

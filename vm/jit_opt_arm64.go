@@ -594,6 +594,75 @@ func (e *a64OptEmit) emitPreheader(fail arm64.Label) {
 				e.a.SCVTF(d, l)
 				e.storeF(loc, d)
 			}
+		case ir.OpAddI:
+			if hasLoc {
+				l := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
+				r := e.loadG(e.alloc.ValLoc[in.Args[1]], arm64.X13)
+				d := e.dstG(loc, arm64.X14)
+				e.a.ADD(d, l, r)
+				e.storeG(loc, d)
+			}
+		case ir.OpAddIImm:
+			if hasLoc {
+				l := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
+				e.a.MOVImm64(arm64.X13, uint64(in.ImmI))
+				d := e.dstG(loc, arm64.X14)
+				e.a.ADD(d, l, arm64.X13)
+				e.storeG(loc, d)
+			}
+		case ir.OpSubI:
+			if hasLoc {
+				l := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
+				r := e.loadG(e.alloc.ValLoc[in.Args[1]], arm64.X13)
+				d := e.dstG(loc, arm64.X14)
+				e.a.SUB(d, l, r)
+				e.storeG(loc, d)
+			}
+		case ir.OpMulI:
+			if hasLoc {
+				l := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
+				r := e.loadG(e.alloc.ValLoc[in.Args[1]], arm64.X13)
+				d := e.dstG(loc, arm64.X14)
+				e.a.MUL(d, l, r)
+				e.storeG(loc, d)
+			}
+		case ir.OpNegI:
+			if hasLoc {
+				l := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
+				d := e.dstG(loc, arm64.X14)
+				e.a.NEG(d, l)
+				e.storeG(loc, d)
+			}
+		case ir.OpAndI:
+			if hasLoc {
+				l := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
+				r := e.loadG(e.alloc.ValLoc[in.Args[1]], arm64.X13)
+				d := e.dstG(loc, arm64.X14)
+				e.a.AND(d, l, r)
+				e.storeG(loc, d)
+			}
+		case ir.OpOrI:
+			if hasLoc {
+				l := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
+				r := e.loadG(e.alloc.ValLoc[in.Args[1]], arm64.X13)
+				d := e.dstG(loc, arm64.X14)
+				e.a.ORR(d, l, r)
+				e.storeG(loc, d)
+			}
+		case ir.OpXorI:
+			if hasLoc {
+				l := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
+				r := e.loadG(e.alloc.ValLoc[in.Args[1]], arm64.X13)
+				d := e.dstG(loc, arm64.X14)
+				e.a.EOR(d, l, r)
+				e.storeG(loc, d)
+			}
+		case ir.OpShlI:
+			if hasLoc {
+				l := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
+				r := e.loadG(e.alloc.ValLoc[in.Args[1]], arm64.X13)
+				e.emitLuaShift(true, l, r, loc)
+			}
 		case ir.OpUnboxInt:
 			e.c.loadReg(int(in.Slot), arm64.X12, arm64.X13)
 			e.a.CBNZ(arm64.X13, fail)

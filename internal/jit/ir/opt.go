@@ -13,6 +13,12 @@ import "math/bits"
 //
 // Returns false if a mid-loop deoptable op cannot be proven to precede all mutations.
 func OptimizeRegion(reg *LoopRegion) bool {
+	return OptimizeRegionWithConfig(reg, AlgDefault, nil)
+}
+
+// OptimizeRegionWithConfig runs loop-level SSA optimizations followed by the decoupled
+// algorithmic optimization pass using the caller-provided rule flags and telemetry sink.
+func OptimizeRegionWithConfig(reg *LoopRegion, algFlags AlgFlags, algSink *AlgReport) bool {
 	if reg == nil {
 		return false
 	}
@@ -31,6 +37,7 @@ func OptimizeRegion(reg *LoopRegion) bool {
 	detectInnerRowVec(reg)
 	detectInnerGatherDot(reg)
 	detectInnerRowSOR(reg)
+	AnalyzeAlgPlan(reg, algFlags, algSink)
 	return true
 }
 

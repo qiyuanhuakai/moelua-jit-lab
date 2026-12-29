@@ -470,6 +470,8 @@ type LoopRegion struct {
 	Blocks               []*Block
 	NextVal              ValID
 	Vec                  *VecPlan
+	Alg                  *AlgPlan
+	AlgDiag              *AlgDecision
 	Alloc                *AllocResult
 
 	// Internal lookup maps used during building/optimization.
@@ -557,6 +559,8 @@ type SelfCall struct {
 type Feedback struct {
 	AssertCalls     map[int]bool          // hot single-result assert sites, still guarded at run time
 	EnableSIMD      bool
+	AlgFlags        AlgFlags              // algorithmic optimizer master + per-rule flags
+	AlgSink         *AlgReport            // optional compile-time telemetry sink
 	ObservedNatives uint8                 // bitmask of runtime-resolved static builtins observed at OP_CALL sites
 	ArrKinds        map[uint8]uint8       // Lua reg slot -> observed arrKind (optional)
 	EmptyArrSlots  map[uint8]bool        // Lua loop-written reg slots observed with arrEmpty or arrLen == 0
@@ -576,8 +580,12 @@ func OptimizeProto(p *bytecode.Proto, fb *Feedback, numGPR, numFP, maxSpills int
 		return nil
 	}
 	enableSIMD := true
+	algFlags := AlgDefault
+	var algSink *AlgReport
 	if fb != nil {
 		enableSIMD = fb.EnableSIMD
+		algFlags = fb.AlgFlags
+		algSink = fb.AlgSink
 	}
 	out := make(map[int]*LoopRegion, len(cands))
 	for _, cand := range cands {
@@ -585,10 +593,10 @@ func OptimizeProto(p *bytecode.Proto, fb *Feedback, numGPR, numFP, maxSpills int
 		if reg == nil {
 			continue
 		}
-		if !OptimizeRegion(reg) {
+		if !OptimizeRegionWithConfig(reg, algFlags, algSink) {
 			continue
 		}
-		if enableSIMD {
+		if enableSIMD && reg.Alg == nil {
 			VectorizeRegion(reg)
 		}
 		alloc := AllocateRegisters(reg, numGPR, numFP, maxSpills)
@@ -628,10 +636,10 @@ func OptimizeProto(p *bytecode.Proto, fb *Feedback, numGPR, numFP, maxSpills int
 			continue
 		}
 		reg := BuildLoopRegion(p, innerCand, fb)
-		if reg == nil || !OptimizeRegion(reg) {
+		if reg == nil || !OptimizeRegionWithConfig(reg, algFlags, algSink) {
 			continue
 		}
-		if enableSIMD {
+		if enableSIMD && reg.Alg == nil {
 			VectorizeRegion(reg)
 		}
 		alloc := AllocateRegisters(reg, numGPR, numFP, maxSpills)

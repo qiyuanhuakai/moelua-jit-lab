@@ -186,6 +186,7 @@ type a64Baseline struct {
 	optLoops    []*a64OptLoopRef
 	optByEntry  map[int]*a64OptLoopRef
 	optByEnd    map[int]*a64OptLoopRef
+	algSink     *ir.AlgReport
 }
 
 func compileBaselineNative(bp *boundProto, fb *ir.Feedback) (*jitFunc, error) {
@@ -211,6 +212,7 @@ func compileBaselineNativeWithBudget(bp *boundProto, fb *ir.Feedback, canPublish
 	if fb != nil {
 		c.assertCalls = fb.AssertCalls
 		c.baseCallSelf = fb.BaseCallSelf
+		c.algSink = fb.AlgSink
 	}
 	for i := range n + 1 {
 		c.pcLabels[i] = c.a.NewLabel()

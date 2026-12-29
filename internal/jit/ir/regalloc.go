@@ -206,6 +206,13 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 			needsDynLen[in.Args[0]] = true
 		}
 	}
+	if reg.Alg != nil {
+		for _, vid := range []ValID{reg.Alg.StepVal, reg.Alg.R1AVal, reg.Alg.R1BVal, reg.Alg.R2AVal, reg.Alg.R2CVal, reg.Alg.R2MaskVal} {
+			if vid != NoVal && int(vid) < nVals {
+				usedInBody[vid] = true
+			}
+		}
+	}
 	if reg.Vec != nil {
 		for _, sp := range reg.Vec.Splats {
 			if sp.ScalarVal != NoVal {

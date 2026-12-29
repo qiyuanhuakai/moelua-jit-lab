@@ -62,6 +62,8 @@ candidates:
 func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value, enableSIMD bool) *ir.Feedback {
 	fb := &ir.Feedback{
 		EnableSIMD:      enableSIMD,
+		AlgFlags:        s.jit.effectiveAlgFlags(),
+		AlgSink:         s.jit.algSink(),
 		ObservedNatives: bp.observedNatives,
 	}
 	p := bp.proto

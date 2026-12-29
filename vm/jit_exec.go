@@ -11,6 +11,7 @@ import (
 	"github.com/yuchanns/moelua/internal/arena"
 	"github.com/yuchanns/moelua/internal/jit/call"
 	"github.com/yuchanns/moelua/internal/jit/execmem"
+	"github.com/yuchanns/moelua/internal/jit/ir"
 )
 
 // protoHasLoop reports whether p contains any numeric/generic loop or backward branch.
@@ -55,7 +56,7 @@ func (j *jitState) getOrCompileJIT(s *State, bp *boundProto) *jitFunc {
 	if s != nil && s.memLimit > 0 && !s.mem.CanFit(jitFuncStructBytes) {
 		return nil
 	}
-	f, err := getOrCompileSharedTier1(bp, !j.disableSIMD)
+	f, err := getOrCompileSharedTier1(bp, !j.disableSIMD, j.effectiveAlgFlags(), j.algSink())
 	if err != nil || f == nil || len(f.pcEntries) == 0 {
 		j.entries[idx] = jitEntrySkip
 		return nil
@@ -318,6 +319,9 @@ func (s *State) runJIT(th *Thread, entryDepth int) error {
 	ctx.strByteIdx = s.natives.strByteIdx
 	ctx.strSubIdx = s.natives.strSubIdx
 	ctx.stateNCCalls = uintptr(unsafe.Pointer(&s.nCcalls))
+	if s.jit.effectiveAlgFlags()&ir.AlgTrace != 0 {
+		ctx.algStatsPtr = uintptr(unsafe.Pointer(&s.jit.algRuntime[0]))
+	}
 
 	var regs *[256]Value
 	var pc int

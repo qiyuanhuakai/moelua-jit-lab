@@ -570,6 +570,91 @@ func (e *x64OptEmit) emitPreheader(fail amd64.Label) {
 				e.a.CVTSI2SDQ(amd64.XMM12, l)
 				e.storeF(loc, amd64.XMM12)
 			}
+		case ir.OpAddI:
+			if hasLoc {
+				l := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
+				r := e.loadG(e.alloc.ValLoc[in.Args[1]], amd64.RCX)
+				if l != amd64.RAX {
+					e.a.MOVQ(amd64.RAX, l)
+				}
+				e.a.ADDQ(amd64.RAX, r)
+				e.storeG(loc, amd64.RAX)
+			}
+		case ir.OpAddIImm:
+			if hasLoc {
+				l := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
+				if l != amd64.RAX {
+					e.a.MOVQ(amd64.RAX, l)
+				}
+				e.a.MOVImm64(amd64.RCX, uint64(in.ImmI))
+				e.a.ADDQ(amd64.RAX, amd64.RCX)
+				e.storeG(loc, amd64.RAX)
+			}
+		case ir.OpSubI:
+			if hasLoc {
+				l := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
+				r := e.loadG(e.alloc.ValLoc[in.Args[1]], amd64.RCX)
+				if l != amd64.RAX {
+					e.a.MOVQ(amd64.RAX, l)
+				}
+				e.a.SUBQ(amd64.RAX, r)
+				e.storeG(loc, amd64.RAX)
+			}
+		case ir.OpMulI:
+			if hasLoc {
+				l := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
+				r := e.loadG(e.alloc.ValLoc[in.Args[1]], amd64.RCX)
+				if l != amd64.RAX {
+					e.a.MOVQ(amd64.RAX, l)
+				}
+				e.a.IMULQ(amd64.RAX, r)
+				e.storeG(loc, amd64.RAX)
+			}
+		case ir.OpNegI:
+			if hasLoc {
+				l := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
+				if l != amd64.RAX {
+					e.a.MOVQ(amd64.RAX, l)
+				}
+				e.a.NEGQ(amd64.RAX)
+				e.storeG(loc, amd64.RAX)
+			}
+		case ir.OpAndI:
+			if hasLoc {
+				l := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
+				r := e.loadG(e.alloc.ValLoc[in.Args[1]], amd64.RCX)
+				if l != amd64.RAX {
+					e.a.MOVQ(amd64.RAX, l)
+				}
+				e.a.ANDQ(amd64.RAX, r)
+				e.storeG(loc, amd64.RAX)
+			}
+		case ir.OpOrI:
+			if hasLoc {
+				l := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
+				r := e.loadG(e.alloc.ValLoc[in.Args[1]], amd64.RCX)
+				if l != amd64.RAX {
+					e.a.MOVQ(amd64.RAX, l)
+				}
+				e.a.ORQ(amd64.RAX, r)
+				e.storeG(loc, amd64.RAX)
+			}
+		case ir.OpXorI:
+			if hasLoc {
+				l := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
+				r := e.loadG(e.alloc.ValLoc[in.Args[1]], amd64.RCX)
+				if l != amd64.RAX {
+					e.a.MOVQ(amd64.RAX, l)
+				}
+				e.a.XORQ(amd64.RAX, r)
+				e.storeG(loc, amd64.RAX)
+			}
+		case ir.OpShlI:
+			if hasLoc {
+				l := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
+				r := e.loadG(e.alloc.ValLoc[in.Args[1]], amd64.RCX)
+				e.emitLuaShift(true, l, r, loc)
+			}
 		case ir.OpUnboxInt:
 			e.c.loadReg(int(in.Slot), amd64.RAX, amd64.RCX)
 			e.a.TESTQ(amd64.RCX, amd64.RCX)
