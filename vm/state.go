@@ -200,10 +200,12 @@ type boundProto struct {
 	arenaRef   arena.ObjRef   // owning ArenaProto ObjRef
 	protoIdx   uint32
 	goBytes    int64 // Go-side retained bytecode.Proto bytes accounted in State.extraMemBytes
-	numParams  uint8
-	maxStack   uint8
-	isVararg   bool
-	sharedStrs *protoSharedList // non-nil only for State-owned multi-proto trees sharing Go strings
+	numParams       uint8
+	maxStack        uint8
+	isVararg        bool
+	observedNatives uint8 // bitmask of runtime-resolved static builtins called from this proto
+	nativeCallHits  uint8 // bounded cold OP_CALL hit counter for Tier-1 -> Tier-2 native-hint upgrade
+	sharedStrs      *protoSharedList // non-nil only for State-owned multi-proto trees sharing Go strings
 }
 
 // Closure is the 32-byte pointer-free header of a Lua closure. Small

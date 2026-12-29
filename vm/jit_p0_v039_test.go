@@ -120,3 +120,51 @@ return tostring(ok_all)`,
 		})
 	}
 }
+
+func TestJITP0ResolvedNativeHints(t *testing.T) {
+	cases := []struct{ name, body string }{
+		{
+			"alias_mid",
+			`local mid = math.floor; local s = 0.0; for i = 1, 20003 do s = s + mid(i / 3.0) end; return string.format("%.1f", s)`,
+		},
+		{
+			"alias_floor",
+			`local floor = math.floor; local s = 0.0; for i = 1, 20003 do s = s + floor(i / 3.0) end; return string.format("%.1f", s)`,
+		},
+		{
+			"alias_roundDown",
+			`local roundDown = math.floor; local s = 0.0; for i = 1, 20003 do s = s + roundDown(i / 3.0) end; return string.format("%.1f", s)`,
+		},
+		{
+			"stripped_debug_roundDown",
+			`local function mk()
+	local roundDown = math.floor
+	local s = 0.0
+	for i = 1, 20003 do s = s + roundDown(i / 3.0) end
+	return string.format("%.1f", s)
+end
+local f = assert(load(string.dump(mk, true)))
+return f()`,
+		},
+		{
+			"same_name_non_builtin",
+			`local floor = function(x) return x + 1.5 end
+local s = 0.0
+for i = 1, 5000 do s = s + floor(i * 0.5) end
+return string.format("%.1f", s)`,
+		},
+		{
+			"runtime_replace_after_warmup",
+			`local f = math.floor
+local s = 0.0
+for i = 1, 2000 do
+	s = s + f(i / 3.0)
+	if i == 1000 then f = function(x) return -x end end
+end
+return string.format("%.6f", s)`,
+		},
+	}
+	for _, tc := range cases {
+		checkP0Parity(t, tc.name, tc.body)
+	}
+}

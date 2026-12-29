@@ -203,51 +203,53 @@ const (
 	hintAssert
 )
 
-// scanStaticCallHints inspects string constants, upvalue names, and Tier-2 feedback
-// to skip emitting unused static-native inline fast paths inside OP_CALL.
-// Omitting an inline fast path always falls through safely to the Go cold path.
-func scanStaticCallHints(p *bytecode.Proto, fb *ir.Feedback) staticCallHints {
-	if p == nil {
+// staticNativeHintBit returns the call-hint bit for an exact runtime-resolved
+// static builtin identity on s, or 0 for any other value.
+func (s *State) staticNativeHintBit(v Value) uint8 {
+	if v.tag != tagStaticNative || s == nil {
 		return 0
 	}
-	var h staticCallHints
-	check := func(s string) {
-		switch s {
-		case "pcall":
-			h |= hintPCall
-		case "sub":
-			h |= hintSub
-		case "byte":
-			h |= hintByte
-		case "floor", "mid":
-			h |= hintFloor
-		case "sqrt":
+	idx := uint32(v.bits)
+	if idx == 0 {
+		return 0
+	}
+	switch idx {
+	case s.natives.pcallIdx:
+		return uint8(hintPCall)
+	case s.natives.strSubIdx:
+		return uint8(hintSub)
+	case s.natives.strByteIdx:
+		return uint8(hintByte)
+	case uint32(s.natives.floorIdx):
+		return uint8(hintFloor)
+	case s.natives.sqrtIdx:
+		return uint8(hintSqrt)
+	case s.natives.absIdx:
+		return uint8(hintAbs)
+	case s.natives.assertIdx:
+		return uint8(hintAssert)
+	}
+	return 0
+}
+
+// scanStaticCallHints derives static-native OP_CALL inline hints strictly from
+// runtime-resolved Tier-2 feedback (never from variable names, upvalue names, or
+// string constants). When fb is nil (Tier-1), no speculative fast paths are emitted;
+// omitted fast paths always fall through safely to the Go cold path.
+func scanStaticCallHints(p *bytecode.Proto, fb *ir.Feedback) staticCallHints {
+	if p == nil || fb == nil {
+		return 0
+	}
+	h := staticCallHints(fb.ObservedNatives)
+	if len(fb.AssertCalls) > 0 {
+		h |= hintAssert
+	}
+	for _, ic := range fb.IntrinsicCalls {
+		switch ic.Kind {
+		case ir.IntrinsicSqrt:
 			h |= hintSqrt
-		case "abs":
+		case ir.IntrinsicAbs:
 			h |= hintAbs
-		case "assert":
-			h |= hintAssert
-		}
-	}
-	for i := range p.Consts {
-		if p.Consts[i].Kind == bytecode.ConstString {
-			check(p.Consts[i].Str)
-		}
-	}
-	for i := range p.Upvalues {
-		check(p.Upvalues[i].Name)
-	}
-	if fb != nil {
-		if len(fb.AssertCalls) > 0 {
-			h |= hintAssert
-		}
-		for _, ic := range fb.IntrinsicCalls {
-			switch ic.Kind {
-			case ir.IntrinsicSqrt:
-				h |= hintSqrt
-			case ir.IntrinsicAbs:
-				h |= hintAbs
-			}
 		}
 	}
 	return h

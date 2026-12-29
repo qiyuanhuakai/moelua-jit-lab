@@ -117,9 +117,10 @@ type jitFunc struct {
 	depArrKinds     [4]arrKindDep  // observed array kinds for bounded Tier-2 drift recompilation
 	tier            uint8          // 1 = baseline + static SSA loops (shareable); 2 = State-specific feedback
 	hasFeedbackQ    bool           // true when proto contains loops with GETFIELD/SETFIELD/CALL that benefit from Tier-2 feedback
-	tier2Recompiles uint8          // bounded count of Tier-2 array-kind drift recompiles
+	tier2Recompiles uint8          // bounded count of Tier-2 array-kind drift / native-hint recompiles
 	depArrCount     uint8          // valid entries in depArrKinds
 	tier2Polls      uint8          // consecutive clean self-contained polls before widening to jitTier2PollInterval
+	observedNatives uint8          // bitmask of static-native call hints baked into this compiled code
 }
 
 const (

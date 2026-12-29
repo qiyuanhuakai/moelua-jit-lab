@@ -555,9 +555,10 @@ type SelfCall struct {
 
 // Feedback provides optional runtime type, shape IC, and callee feedback for Tier-2 recompilation.
 type Feedback struct {
-	AssertCalls    map[int]bool          // hot single-result assert sites, still guarded at run time
-	EnableSIMD     bool
-	ArrKinds       map[uint8]uint8       // Lua reg slot -> observed arrKind (optional)
+	AssertCalls     map[int]bool          // hot single-result assert sites, still guarded at run time
+	EnableSIMD      bool
+	ObservedNatives uint8                 // bitmask of runtime-resolved static builtins observed at OP_CALL sites
+	ArrKinds        map[uint8]uint8       // Lua reg slot -> observed arrKind (optional)
 	EmptyArrSlots  map[uint8]bool        // Lua loop-written reg slots observed with arrEmpty or arrLen == 0
 	UpvalArrs      map[int]uint8         // upval index -> observed arrKind (optional)
 	FieldICs       map[int]FieldFeedback // bytecode PC -> monomorphic shape/slot IC

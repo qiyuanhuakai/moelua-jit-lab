@@ -99,7 +99,9 @@ func (s *State) maybeUpgradeTier2(cl *Closure, bp *boundProto, regs *[256]Value)
 				}
 			}
 		}
-	} else if old.tier != 2 || old.tier2Recompiles >= 2 || old.depArrCount == 0 || !old.arrKindDrifted(s, cl, bp, regs) {
+	} else if old.tier != 2 || old.tier2Recompiles >= 2 ||
+		((old.depArrCount == 0 || !old.arrKindDrifted(s, cl, bp, regs)) &&
+			(bp.observedNatives&^old.observedNatives) == 0) {
 		return old
 	}
 	pcTableBytes := int64(len(bp.proto.Code)) * int64(unsafe.Sizeof(uintptr(0)))
@@ -253,6 +255,7 @@ func (s *State) maybeUpgradeTier2(cl *Closure, bp *boundProto, regs *[256]Value)
 	f2.depCallees = depCallees
 	f2.depArrKinds = depArrs
 	f2.depArrCount = depArrCount
+	f2.observedNatives = fb.ObservedNatives
 	if isRecompile {
 		f2.tier2Recompiles = old.tier2Recompiles + 1
 	}
@@ -590,6 +593,33 @@ reloadFrame:
 		}
 		ipc := int(ctx.pc)
 		w := ev.insns.at(ipc)
+		if w.Op() == bytecode.OP_CALL && int(w.A()) < len(regs) && jf != nil &&
+			s.memLimit == 0 && !s.allocCanFail() && !s.needsHookedRun(th) &&
+			s.intrFlag == nil && !s.closeSelfPending {
+			if bit := s.staticNativeHintBit(regs[w.A()]); bit != 0 {
+				ev.bp.observedNatives |= bit
+				shouldUpgrade := false
+				if jf.tier == 1 {
+					if ev.bp.nativeCallHits < 16 {
+						ev.bp.nativeCallHits++
+						if ev.bp.nativeCallHits == 16 {
+							jf.hasFeedbackQ = true
+							shouldUpgrade = true
+						}
+					}
+				} else if jf.tier == 2 && (ev.bp.observedNatives&^jf.observedNatives) != 0 && jf.tier2Recompiles < 2 {
+					shouldUpgrade = true
+				}
+				if shouldUpgrade {
+					if f2 := s.maybeUpgradeTier2(ev.cl, ev.bp, regs); f2 != jf && f2 != nil && ipc < len(f2.pcEntries) {
+						jf = f2
+						ctx.curPCTable = uintptr(unsafe.Pointer(unsafe.SliceData(jf.pcEntries)))
+						ctx.entryPC = jf.pcEntries[ipc]
+						goto reenter
+					}
+				}
+			}
+		}
 		// Resume at the instruction following EXTRAARG only for an active
 		// slab hit. All paths that can change roots or run GC use stepAsmCold.
 		if w.Op() == bytecode.OP_NEWTABLE && !w.K() && w.VC() == 0 && w.VB() <= 2 &&

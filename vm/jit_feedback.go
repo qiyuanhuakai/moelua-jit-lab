@@ -61,7 +61,8 @@ candidates:
 // Lua callees from the current frame and boundProto for Tier-2 optimizing loop compilation.
 func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value, enableSIMD bool) *ir.Feedback {
 	fb := &ir.Feedback{
-		EnableSIMD: enableSIMD,
+		EnableSIMD:      enableSIMD,
+		ObservedNatives: bp.observedNatives,
 	}
 	p := bp.proto
 	if p == nil {
@@ -506,6 +507,10 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 			if !foundUV && !aborted && regs != nil && int(cur) < int(bp.maxStack) {
 				callee = regs[cur]
 			}
+			if bit := s.staticNativeHintBit(callee); bit != 0 {
+				fb.ObservedNatives |= bit
+				bp.observedNatives |= bit
+			}
 			// Recognize observed math.sqrt / math.abs intrinsics (upvalue OR aliased local!).
 			if w.C() == 2 && w.B() == 2 && callee.tag == tagStaticNative {
 				nIdx := uint32(callee.bits)
@@ -845,7 +850,7 @@ func tier2HasEffect(bp *boundProto, fb *ir.Feedback) bool {
 	if fb == nil || bp == nil || bp.proto == nil {
 		return false
 	}
-	if len(fb.AssertCalls) > 0 {
+	if fb.ObservedNatives != 0 || len(fb.AssertCalls) > 0 {
 		return true
 	}
 	for _, sc := range fb.BaseCallSelf {
