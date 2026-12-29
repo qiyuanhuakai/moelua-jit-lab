@@ -207,7 +207,12 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 		}
 	}
 	if reg.Alg != nil {
-		for _, vid := range []ValID{reg.Alg.StepVal, reg.Alg.R1AVal, reg.Alg.R1BVal, reg.Alg.R2AVal, reg.Alg.R2CVal, reg.Alg.R2MaskVal} {
+		for _, vid := range []ValID{
+			reg.Alg.StepVal,
+			reg.Alg.R1AVal, reg.Alg.R1BVal,
+			reg.Alg.R2AVal, reg.Alg.R2CVal, reg.Alg.R2MaskVal,
+			reg.Alg.R3AVal, reg.Alg.R3BVal, reg.Alg.R3CVal, reg.Alg.R3DVal, reg.Alg.R3EVal, reg.Alg.R3FVal,
+		} {
 			if vid != NoVal && int(vid) < nVals {
 				usedInBody[vid] = true
 			}

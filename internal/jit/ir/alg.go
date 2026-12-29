@@ -13,13 +13,14 @@ const (
 	AlgEnabled    AlgFlags = 1 << iota // Master switch for algorithmic loop rewrites
 	AlgR1ArithRed                      // R1: exact 64-bit integer arithmetic progression reduction O(1)/chunk
 	AlgR2Affine                        // R2: single-state affine recurrence via binary exponentiation O(log(k+1))/chunk
+	AlgR3LinRec2                       // R3: 2-state affine linear recurrence via binary exponentiation O(log(k+1))/chunk
 	AlgDryRun                          // Analyze & record telemetry only; do not attach AlgPlan or emit fast path
 	AlgTrace                           // Emit runtime execution/fallback counter updates (diagnostic mode)
 
-	AlgDefault = AlgEnabled | AlgR1ArithRed | AlgR2Affine
+	AlgDefault = AlgEnabled | AlgR1ArithRed | AlgR2Affine | AlgR3LinRec2
 )
 
-// ParseAlgFlags parses MOELUA_JIT_ALG ("", "all", "default", "off", "0", "dry", "r1", "r2",
+// ParseAlgFlags parses MOELUA_JIT_ALG ("", "all", "default", "off", "0", "dry", "r1", "r2", "r3",
 // or comma-separated combinations like "r1,dry") plus optional diagnostic trace mode.
 func ParseAlgFlags(spec string, diag bool) AlgFlags {
 	s := strings.TrimSpace(strings.ToLower(spec))
@@ -40,13 +41,15 @@ func ParseAlgFlags(spec string, diag bool) AlgFlags {
 				f |= AlgEnabled | AlgR1ArithRed
 			case "r2":
 				f |= AlgEnabled | AlgR2Affine
+			case "r3":
+				f |= AlgEnabled | AlgR3LinRec2
 			case "dry", "dryrun":
 				f |= AlgDryRun
 			case "trace", "diag":
 				f |= AlgTrace
 			}
 		}
-		if f&AlgDryRun != 0 && f&(AlgR1ArithRed|AlgR2Affine) == 0 {
+		if f&AlgDryRun != 0 && f&(AlgR1ArithRed|AlgR2Affine|AlgR3LinRec2) == 0 {
 			f |= AlgDefault
 		}
 	}
@@ -63,6 +66,7 @@ const (
 	AlgNone AlgKind = iota
 	AlgR1IntArithRed
 	AlgR2AffineRecur
+	AlgR3LinRec2Recur
 )
 
 func (k AlgKind) String() string {
@@ -71,6 +75,8 @@ func (k AlgKind) String() string {
 		return "R1"
 	case AlgR2AffineRecur:
 		return "R2"
+	case AlgR3LinRec2Recur:
+		return "R3"
 	default:
 		return "none"
 	}
@@ -149,6 +155,29 @@ type AlgPlan struct {
 	R2MaskImm   uint64
 	R2MaskVal   ValID
 
+	// R3: (x', y') = (a*x + b*y + e, c*x + d*y + f) mod 2^64 via binary exponentiation.
+	// StateVar holds xVar; R3StateVar2 holds yVar.
+	R3StateVar2 int
+	R3HasAffine bool
+	R3AConst    bool
+	R3AImm      int64
+	R3AVal      ValID
+	R3BConst    bool
+	R3BImm      int64
+	R3BVal      ValID
+	R3CConst    bool
+	R3CImm      int64
+	R3CVal      ValID
+	R3DConst    bool
+	R3DImm      int64
+	R3DVal      ValID
+	R3EConst    bool
+	R3EImm      int64
+	R3EVal      ValID
+	R3FConst    bool
+	R3FImm      int64
+	R3FVal      ValID
+
 	MinSteps int64
 	Trace    bool
 	Summary  string
@@ -189,6 +218,7 @@ type AlgReport struct {
 	Flags     AlgFlags
 	R1        AlgRuleStats
 	R2        AlgRuleStats
+	R3        AlgRuleStats
 	Decisions []AlgDecision
 }
 
@@ -204,9 +234,12 @@ func (r *AlgReport) RecordDecision(d AlgDecision) {
 			r.R1.addReject(d.Reason)
 		case AlgR2AffineRecur:
 			r.R2.addReject(d.Reason)
+		case AlgR3LinRec2Recur:
+			r.R3.addReject(d.Reason)
 		default:
 			r.R1.addReject(d.Reason)
 			r.R2.addReject(d.Reason)
+			r.R3.addReject(d.Reason)
 		}
 	}
 }
@@ -222,6 +255,8 @@ func (r *AlgReport) RecordEmit(kind AlgKind, codeBytes int, rej AlgRejectReason)
 		st = &r.R1
 	case AlgR2AffineRecur:
 		st = &r.R2
+	case AlgR3LinRec2Recur:
+		st = &r.R3
 	default:
 		return
 	}
@@ -613,12 +648,12 @@ func (c *algCtx) evalLinear(id ValID, stripMask *invExpr, depth int) (linForm, A
 }
 
 // AnalyzeAlgPlan inspects reg using pure SSA dataflow and attaches a read-only AlgPlan
-// when a provably equivalent R1/R2 replacement applies. Safe under DryRun and AlgFlags==0.
+// when a provably equivalent R1/R2/R3 replacement applies. Safe under DryRun and AlgFlags==0.
 func AnalyzeAlgPlan(reg *LoopRegion, flags AlgFlags, sink *AlgReport) {
 	if reg == nil {
 		return
 	}
-	if flags&AlgEnabled == 0 || flags&(AlgR1ArithRed|AlgR2Affine) == 0 {
+	if flags&AlgEnabled == 0 || flags&(AlgR1ArithRed|AlgR2Affine|AlgR3LinRec2) == 0 {
 		if sink != nil {
 			sink.RecordDecision(AlgDecision{EntryPC: reg.EntryPC, Reason: AlgRejectDisabled})
 		}
@@ -631,9 +666,25 @@ func AnalyzeAlgPlan(reg *LoopRegion, flags AlgFlags, sink *AlgReport) {
 		}
 		return
 	}
+	if len(reg.Vars) == 3 {
+		if flags&AlgR3LinRec2 == 0 {
+			if sink != nil {
+				sink.RecordDecision(AlgDecision{EntryPC: reg.EntryPC, Kind: AlgR3LinRec2Recur, Reason: AlgRejectDisabled})
+			}
+			return
+		}
+		tryAnalyzeR3(reg, flags, sink, t0)
+		return
+	}
 	if len(reg.Vars) != 2 {
 		if sink != nil {
 			sink.RecordDecision(AlgDecision{EntryPC: reg.EntryPC, Reason: AlgRejectStateShape})
+		}
+		return
+	}
+	if flags&(AlgR1ArithRed|AlgR2Affine) == 0 {
+		if sink != nil {
+			sink.RecordDecision(AlgDecision{EntryPC: reg.EntryPC, Reason: AlgRejectDisabled})
 		}
 		return
 	}
@@ -925,6 +976,389 @@ func tryAnalyzeR2(ctx *algCtx, setInst *Inst, stepVal ValID, flags AlgFlags, sin
 	if sink != nil {
 		sink.RecordDecision(*dec)
 		sink.R2.CompileNs += uint64(dec.CompileNs)
+	}
+	return true
+}
+
+// lin2Form represents xCoeff*x + yCoeff*y + iCoeff*idx + cTerm (mod 2^64), where all four
+// coefficients are pure loop-invariant integer expressions.
+type lin2Form struct {
+	xCoeff *invExpr
+	yCoeff *invExpr
+	iCoeff *invExpr
+	cTerm  *invExpr
+}
+
+func lin2Zero() lin2Form {
+	return lin2Form{xCoeff: invConst(0), yCoeff: invConst(0), iCoeff: invConst(0), cTerm: invConst(0)}
+}
+
+func lin2Const(c int64) lin2Form {
+	return lin2Form{xCoeff: invConst(0), yCoeff: invConst(0), iCoeff: invConst(0), cTerm: invConst(c)}
+}
+
+func (l lin2Form) isInvariant() bool {
+	return l.xCoeff.isZero() && l.yCoeff.isZero() && l.iCoeff.isZero()
+}
+
+func lin2Add(a, b lin2Form) lin2Form {
+	return lin2Form{
+		xCoeff: invBin(OpAddI, a.xCoeff, b.xCoeff),
+		yCoeff: invBin(OpAddI, a.yCoeff, b.yCoeff),
+		iCoeff: invBin(OpAddI, a.iCoeff, b.iCoeff),
+		cTerm:  invBin(OpAddI, a.cTerm, b.cTerm),
+	}
+}
+
+func lin2Sub(a, b lin2Form) lin2Form {
+	return lin2Form{
+		xCoeff: invBin(OpSubI, a.xCoeff, b.xCoeff),
+		yCoeff: invBin(OpSubI, a.yCoeff, b.yCoeff),
+		iCoeff: invBin(OpSubI, a.iCoeff, b.iCoeff),
+		cTerm:  invBin(OpSubI, a.cTerm, b.cTerm),
+	}
+}
+
+func lin2Neg(a lin2Form) lin2Form {
+	return lin2Form{
+		xCoeff: invNeg(a.xCoeff),
+		yCoeff: invNeg(a.yCoeff),
+		iCoeff: invNeg(a.iCoeff),
+		cTerm:  invNeg(a.cTerm),
+	}
+}
+
+func lin2Scale(k *invExpr, a lin2Form) lin2Form {
+	return lin2Form{
+		xCoeff: invBin(OpMulI, k, a.xCoeff),
+		yCoeff: invBin(OpMulI, k, a.yCoeff),
+		iCoeff: invBin(OpMulI, k, a.iCoeff),
+		cTerm:  invBin(OpMulI, k, a.cTerm),
+	}
+}
+
+func invExprDepth(e *invExpr) int {
+	if e == nil || e.isConst || e.isVal {
+		return 0
+	}
+	dl := invExprDepth(e.lhs)
+	dr := invExprDepth(e.rhs)
+	if dr > dl {
+		dl = dr
+	}
+	return dl + 1
+}
+
+func tryAnalyzeR3(reg *LoopRegion, flags AlgFlags, sink *AlgReport, t0 time.Time) bool {
+	reject := func(r AlgRejectReason) bool {
+		if sink != nil {
+			sink.RecordDecision(AlgDecision{
+				EntryPC:   reg.EntryPC,
+				Kind:      AlgR3LinRec2Recur,
+				Reason:    r,
+				CompileNs: time.Since(t0).Nanoseconds(),
+			})
+		}
+		return false
+	}
+
+	idxVar := -1
+	var stateVars [2]int
+	nState := 0
+	for i, lv := range reg.Vars {
+		if lv.IsForIdx {
+			if idxVar >= 0 {
+				return reject(AlgRejectStateShape)
+			}
+			idxVar = i
+			continue
+		}
+		if lv.Type != TInt || !lv.Written || lv.ZeroInit || nState >= 2 {
+			return reject(AlgRejectStateShape)
+		}
+		stateVars[nState] = i
+		nState++
+	}
+	if idxVar < 0 || nState != 2 {
+		return reject(AlgRejectStateShape)
+	}
+	xVar, yVar := stateVars[0], stateVars[1]
+
+	preDefs := make(map[ValID]*Inst, len(reg.Preheader))
+	stepVal := NoVal
+	for i := range reg.Preheader {
+		pi := &reg.Preheader[i]
+		if pi.Dead {
+			continue
+		}
+		preDefs[pi.ID] = pi
+		if pi.Op == OpLoopStep {
+			stepVal = pi.ID
+		}
+	}
+	if !reg.HasConstStep && stepVal == NoVal {
+		return reject(AlgRejectStateShape)
+	}
+
+	blk := reg.Blocks[0]
+	vals := make(map[ValID]lin2Form, len(blk.Insts))
+	lookup := func(id ValID) (lin2Form, AlgRejectReason) {
+		if lf, ok := vals[id]; ok {
+			return lf, AlgRejectNone
+		}
+		if pi, ok := preDefs[id]; ok {
+			if pi.Op == OpConstInt {
+				return lin2Const(pi.ImmI), AlgRejectNone
+			}
+			if pi.Type == TInt {
+				return lin2Form{xCoeff: invConst(0), yCoeff: invConst(0), iCoeff: invConst(0), cTerm: invVal(pi.ID)}, AlgRejectNone
+			}
+			return lin2Zero(), AlgRejectSideEffectOrOp
+		}
+		return lin2Zero(), AlgRejectSideEffectOrOp
+	}
+	checkDepth := func(lf lin2Form) bool {
+		return invExprDepth(lf.xCoeff) <= 64 &&
+			invExprDepth(lf.yCoeff) <= 64 &&
+			invExprDepth(lf.iCoeff) <= 64 &&
+			invExprDepth(lf.cTerm) <= 64
+	}
+
+	// Sequential symbolic execution handles simultaneous updates, temp locals,
+	// commuted expressions, and in-place sequential updates (e.g. x=x+y; y=y+x).
+	curX := lin2Form{xCoeff: invConst(1), yCoeff: invConst(0), iCoeff: invConst(0), cTerm: invConst(0)}
+	curY := lin2Form{xCoeff: invConst(0), yCoeff: invConst(1), iCoeff: invConst(0), cTerm: invConst(0)}
+	var wroteX, wroteY bool
+
+	for i := range blk.Insts {
+		in := &blk.Insts[i]
+		if in.Dead {
+			continue
+		}
+		switch in.Op {
+		case OpConstInt:
+			vals[in.ID] = lin2Const(in.ImmI)
+		case OpGetVar:
+			vi := int(in.AuxIdx)
+			if vi == idxVar {
+				vals[in.ID] = lin2Form{xCoeff: invConst(0), yCoeff: invConst(0), iCoeff: invConst(1), cTerm: invConst(0)}
+			} else if vi == xVar {
+				vals[in.ID] = curX
+			} else if vi == yVar {
+				vals[in.ID] = curY
+			} else {
+				return reject(AlgRejectStateShape)
+			}
+		case OpAddIImm:
+			l, rej := lookup(in.Args[0])
+			if rej != AlgRejectNone {
+				return reject(rej)
+			}
+			res := lin2Add(l, lin2Const(in.ImmI))
+			if !checkDepth(res) {
+				return reject(AlgRejectNonlinear)
+			}
+			vals[in.ID] = res
+		case OpNegI:
+			l, rej := lookup(in.Args[0])
+			if rej != AlgRejectNone {
+				return reject(rej)
+			}
+			res := lin2Neg(l)
+			if !checkDepth(res) {
+				return reject(AlgRejectNonlinear)
+			}
+			vals[in.ID] = res
+		case OpAddI, OpSubI:
+			l, rej := lookup(in.Args[0])
+			if rej != AlgRejectNone {
+				return reject(rej)
+			}
+			r, rej := lookup(in.Args[1])
+			if rej != AlgRejectNone {
+				return reject(rej)
+			}
+			var res lin2Form
+			if in.Op == OpAddI {
+				res = lin2Add(l, r)
+			} else {
+				res = lin2Sub(l, r)
+			}
+			if !checkDepth(res) {
+				return reject(AlgRejectNonlinear)
+			}
+			vals[in.ID] = res
+		case OpMulI:
+			l, rej := lookup(in.Args[0])
+			if rej != AlgRejectNone {
+				return reject(rej)
+			}
+			r, rej := lookup(in.Args[1])
+			if rej != AlgRejectNone {
+				return reject(rej)
+			}
+			var res lin2Form
+			if l.isInvariant() {
+				res = lin2Scale(l.cTerm, r)
+			} else if r.isInvariant() {
+				res = lin2Scale(r.cTerm, l)
+			} else {
+				return reject(AlgRejectNonlinear)
+			}
+			if !checkDepth(res) {
+				return reject(AlgRejectNonlinear)
+			}
+			vals[in.ID] = res
+		case OpShlI, OpShrI:
+			l, rej := lookup(in.Args[0])
+			if rej != AlgRejectNone {
+				return reject(rej)
+			}
+			r, rej := lookup(in.Args[1])
+			if rej != AlgRejectNone {
+				return reject(rej)
+			}
+			if l.isInvariant() && r.isInvariant() {
+				res := lin2Form{xCoeff: invConst(0), yCoeff: invConst(0), iCoeff: invConst(0), cTerm: invBin(in.Op, l.cTerm, r.cTerm)}
+				if !checkDepth(res) {
+					return reject(AlgRejectNonlinear)
+				}
+				vals[in.ID] = res
+			} else if r.isInvariant() && r.cTerm.isConst {
+				sh := r.cTerm.imm
+				if in.Op == OpShrI {
+					sh = -sh
+				}
+				if sh < 0 || sh > 63 {
+					return reject(AlgRejectNonlinear)
+				}
+				res := lin2Scale(invConst(int64(uint64(1)<<uint(sh))), l)
+				if !checkDepth(res) {
+					return reject(AlgRejectNonlinear)
+				}
+				vals[in.ID] = res
+			} else {
+				return reject(AlgRejectNonlinear)
+			}
+		case OpAndI, OpOrI, OpXorI:
+			l, rej := lookup(in.Args[0])
+			if rej != AlgRejectNone {
+				return reject(rej)
+			}
+			r, rej := lookup(in.Args[1])
+			if rej != AlgRejectNone {
+				return reject(rej)
+			}
+			if !l.isInvariant() || !r.isInvariant() {
+				return reject(AlgRejectNonlinear)
+			}
+			res := lin2Form{xCoeff: invConst(0), yCoeff: invConst(0), iCoeff: invConst(0), cTerm: invBin(in.Op, l.cTerm, r.cTerm)}
+			if !checkDepth(res) {
+				return reject(AlgRejectNonlinear)
+			}
+			vals[in.ID] = res
+		case OpSetVar:
+			v, rej := lookup(in.Args[0])
+			if rej != AlgRejectNone {
+				return reject(rej)
+			}
+			dst := int(in.AuxIdx)
+			if dst == xVar {
+				curX = v
+				wroteX = true
+			} else if dst == yVar {
+				curY = v
+				wroteY = true
+			} else {
+				return reject(AlgRejectStateShape)
+			}
+		default:
+			return reject(AlgRejectSideEffectOrOp)
+		}
+	}
+
+	if !wroteX || !wroteY {
+		return reject(AlgRejectStateShape)
+	}
+	if !curX.iCoeff.isZero() || !curY.iCoeff.isZero() {
+		return reject(AlgRejectUnrecognized)
+	}
+
+	if sink != nil {
+		sink.R3.Identified++
+	}
+	summary := fmt.Sprintf("R3: (x',y') = (%s*x + %s*y + %s, %s*x + %s*y + %s)",
+		formatInv(curX.xCoeff), formatInv(curX.yCoeff), formatInv(curX.cTerm),
+		formatInv(curY.xCoeff), formatInv(curY.yCoeff), formatInv(curY.cTerm))
+	if flags&AlgDryRun != 0 {
+		dec := &AlgDecision{
+			EntryPC:   reg.EntryPC,
+			Kind:      AlgR3LinRec2Recur,
+			Accepted:  false,
+			Reason:    AlgRejectDryRun,
+			Summary:   summary,
+			CompileNs: time.Since(t0).Nanoseconds(),
+		}
+		reg.AlgDiag = dec
+		if sink != nil {
+			sink.RecordDecision(*dec)
+			sink.R3.CompileNs += uint64(dec.CompileNs)
+		}
+		return true
+	}
+
+	aConst, aImm, aVal := materializeInv(reg, curX.xCoeff)
+	bConst, bImm, bVal := materializeInv(reg, curX.yCoeff)
+	eConst, eImm, eVal := materializeInv(reg, curX.cTerm)
+	cConst, cImm, cVal := materializeInv(reg, curY.xCoeff)
+	dConst, dImm, dVal := materializeInv(reg, curY.yCoeff)
+	fConst, fImm, fVal := materializeInv(reg, curY.cTerm)
+	hasAffine := !eConst || eImm != 0 || !fConst || fImm != 0
+
+	plan := &AlgPlan{
+		Kind:         AlgR3LinRec2Recur,
+		IdxVar:       idxVar,
+		StateVar:     xVar,
+		R3StateVar2:  yVar,
+		HasConstStep: reg.HasConstStep,
+		ConstStep:    reg.ConstStep,
+		StepVal:      stepVal,
+		R3HasAffine:  hasAffine,
+		R3AConst:     aConst,
+		R3AImm:       aImm,
+		R3AVal:       aVal,
+		R3BConst:     bConst,
+		R3BImm:       bImm,
+		R3BVal:       bVal,
+		R3CConst:     cConst,
+		R3CImm:       cImm,
+		R3CVal:       cVal,
+		R3DConst:     dConst,
+		R3DImm:       dImm,
+		R3DVal:       dVal,
+		R3EConst:     eConst,
+		R3EImm:       eImm,
+		R3EVal:       eVal,
+		R3FConst:     fConst,
+		R3FImm:       fImm,
+		R3FVal:       fVal,
+		MinSteps:     8,
+		Trace:        flags&AlgTrace != 0,
+		Summary:      summary,
+	}
+	reg.Alg = plan
+	dec := &AlgDecision{
+		EntryPC:   reg.EntryPC,
+		Kind:      AlgR3LinRec2Recur,
+		Accepted:  true,
+		Reason:    AlgRejectNone,
+		Summary:   summary,
+		CompileNs: time.Since(t0).Nanoseconds(),
+	}
+	reg.AlgDiag = dec
+	if sink != nil {
+		sink.RecordDecision(*dec)
+		sink.R3.CompileNs += uint64(dec.CompileNs)
 	}
 	return true
 }

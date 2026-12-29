@@ -314,6 +314,15 @@ func (e *x64OptEmit) emitForIntLoop() {
 			} else if e.c.algSink != nil {
 				e.c.algSink.RecordEmit(ir.AlgR2AffineRecur, 0, ir.AlgRejectRegPressure)
 			}
+		case ir.AlgR3LinRec2Recur:
+			if e.alloc.UsedSpills <= 17 {
+				e.emitAlgR3(e.reg.Alg, lScalarLoop, lChunkDone)
+				if e.c.algSink != nil {
+					e.c.algSink.RecordEmit(ir.AlgR3LinRec2Recur, e.a.Len()-startLen, ir.AlgRejectNone)
+				}
+			} else if e.c.algSink != nil {
+				e.c.algSink.RecordEmit(ir.AlgR3LinRec2Recur, 0, ir.AlgRejectRegPressure)
+			}
 		}
 	} else if e.reg.Vec != nil {
 		e.emitSSE2VecLoop(lScalarLoop, lChunkDone)
@@ -3525,6 +3534,185 @@ func (e *x64OptEmit) emitAlgR2(p *ir.AlgPlan, lScalarLoop, lChunkDone amd64.Labe
 	e.a.Bind(lFallback)
 	if p.Trace {
 		e.emitAlgBumpStat(3)
+	}
+	e.a.JMP(lScalarLoop)
+}
+
+func (e *x64OptEmit) emitAlgR3(p *ir.AlgPlan, lScalarLoop, lChunkDone amd64.Label) {
+	lFallback := e.a.NewLabel()
+	lExpLoop := e.a.NewLabel()
+	lSkipMul := e.a.NewLabel()
+	lExpDone := e.a.NewLabel()
+
+	kR := e.loadG(e.alloc.ValLoc[e.cntVal], amd64.RAX)
+	if kR != amd64.RAX {
+		e.a.MOVQ(amd64.RAX, kR)
+	}
+	e.a.CMPQImm(amd64.RAX, int32(p.MinSteps))
+	e.a.JCC(amd64.B, lFallback)
+
+	// Dedicated scratch slots optSpill[17..31] (guaranteed free by UsedSpills <= 17):
+	//   17: a (reused as temp ne during square), 18: b, 19: c, 20: d, 21: e, 22: f,
+	//   23: x (and final newX), 24: y (and final newY), 25: k,
+	//   26..31: saved RSI, RDI, R8, R9, R10, R11.
+	stash := func(isConst bool, imm int64, val ir.ValID, slot int8) {
+		if isConst {
+			e.a.MOVImm64(amd64.RAX, uint64(imm))
+		} else {
+			r := e.loadG(e.alloc.ValLoc[val], amd64.RAX)
+			if r != amd64.RAX {
+				e.a.MOVQ(amd64.RAX, r)
+			}
+		}
+		e.a.MOVQStore(e.spillMem(slot), amd64.RAX)
+	}
+	stash(p.R3AConst, p.R3AImm, p.R3AVal, 17)
+	stash(p.R3BConst, p.R3BImm, p.R3BVal, 18)
+	stash(p.R3CConst, p.R3CImm, p.R3CVal, 19)
+	stash(p.R3DConst, p.R3DImm, p.R3DVal, 20)
+	if p.R3HasAffine {
+		stash(p.R3EConst, p.R3EImm, p.R3EVal, 21)
+		stash(p.R3FConst, p.R3FImm, p.R3FVal, 22)
+	}
+	xR := e.loadG(e.alloc.VarLoc[p.StateVar], amd64.RAX)
+	if xR != amd64.RAX {
+		e.a.MOVQ(amd64.RAX, xR)
+	}
+	e.a.MOVQStore(e.spillMem(23), amd64.RAX)
+	yR := e.loadG(e.alloc.VarLoc[p.R3StateVar2], amd64.RAX)
+	if yR != amd64.RAX {
+		e.a.MOVQ(amd64.RAX, yR)
+	}
+	e.a.MOVQStore(e.spillMem(24), amd64.RAX)
+	kR = e.loadG(e.alloc.ValLoc[e.cntVal], amd64.RAX)
+	if kR != amd64.RAX {
+		e.a.MOVQ(amd64.RAX, kR)
+	}
+	e.a.MOVQStore(e.spillMem(25), amd64.RAX)
+
+	e.a.MOVQStore(e.spillMem(26), amd64.RSI)
+	e.a.MOVQStore(e.spillMem(27), amd64.RDI)
+	e.a.MOVQStore(e.spillMem(28), amd64.R8)
+	e.a.MOVQStore(e.spillMem(29), amd64.R9)
+	e.a.MOVQStore(e.spillMem(30), amd64.R10)
+	e.a.MOVQStore(e.spillMem(31), amd64.R11)
+
+	// R8=a, R9=b, R10=c, R11=d, RSI=x, RDI=y, RCX=k>=MinSteps.
+	e.a.MOVQLoad(amd64.R8, e.spillMem(17))
+	e.a.MOVQLoad(amd64.R9, e.spillMem(18))
+	e.a.MOVQLoad(amd64.R10, e.spillMem(19))
+	e.a.MOVQLoad(amd64.R11, e.spillMem(20))
+	e.a.MOVQLoad(amd64.RSI, e.spillMem(23))
+	e.a.MOVQLoad(amd64.RDI, e.spillMem(24))
+	e.a.MOVQLoad(amd64.RCX, e.spillMem(25))
+
+	e.a.Bind(lExpLoop)
+	e.a.TESTQImm(amd64.RCX, 1)
+	e.a.JCC(amd64.E, lSkipMul)
+	// nx = a*x + b*y (+ e)
+	e.a.MOVQ(amd64.RAX, amd64.R8)
+	e.a.IMULQ(amd64.RAX, amd64.RSI)
+	e.a.MOVQ(amd64.RDX, amd64.R9)
+	e.a.IMULQ(amd64.RDX, amd64.RDI)
+	e.a.ADDQ(amd64.RAX, amd64.RDX)
+	if p.R3HasAffine {
+		e.a.ADDQMem(amd64.RAX, e.spillMem(21))
+	}
+	// ny = c*x + d*y (+ f)
+	e.a.MOVQ(amd64.RDX, amd64.R10)
+	e.a.IMULQ(amd64.RDX, amd64.RSI)
+	e.a.MOVQ(amd64.RSI, amd64.R11)
+	e.a.IMULQ(amd64.RSI, amd64.RDI)
+	e.a.ADDQ(amd64.RDX, amd64.RSI)
+	if p.R3HasAffine {
+		e.a.ADDQMem(amd64.RDX, e.spillMem(22))
+	}
+	e.a.MOVQ(amd64.RSI, amd64.RAX)
+	e.a.MOVQ(amd64.RDI, amd64.RDX)
+
+	e.a.Bind(lSkipMul)
+	e.a.SHRQImm(amd64.RCX, 1)
+	e.a.JCC(amd64.E, lExpDone)
+
+	if p.R3HasAffine {
+		// ne = a*e + b*f + e (stashed in optSpill[17])
+		e.a.MOVQLoad(amd64.RAX, e.spillMem(21))
+		e.a.IMULQ(amd64.RAX, amd64.R8)
+		e.a.MOVQLoad(amd64.RDX, e.spillMem(22))
+		e.a.IMULQ(amd64.RDX, amd64.R9)
+		e.a.ADDQ(amd64.RAX, amd64.RDX)
+		e.a.ADDQMem(amd64.RAX, e.spillMem(21))
+		e.a.MOVQStore(e.spillMem(17), amd64.RAX)
+		// nf = c*e + d*f + f
+		e.a.MOVQLoad(amd64.RAX, e.spillMem(21))
+		e.a.IMULQ(amd64.RAX, amd64.R10)
+		e.a.MOVQLoad(amd64.RDX, e.spillMem(22))
+		e.a.IMULQ(amd64.RDX, amd64.R11)
+		e.a.ADDQ(amd64.RAX, amd64.RDX)
+		e.a.ADDQMem(amd64.RAX, e.spillMem(22))
+		e.a.MOVQStore(e.spillMem(22), amd64.RAX)
+		e.a.MOVQLoad(amd64.RAX, e.spillMem(17))
+		e.a.MOVQStore(e.spillMem(21), amd64.RAX)
+	}
+
+	// Square 2x2 matrix mod 2^64:
+	//   bc = b*c, ad = a+d, na = a*a+bc, nb = b*ad, nc = c*ad, nd = d*d+bc.
+	e.a.MOVQ(amd64.RAX, amd64.R9)
+	e.a.IMULQ(amd64.RAX, amd64.R10)
+	e.a.LEAQ(amd64.RDX, amd64.Indexed(amd64.R8, amd64.R11, 1, 0))
+	e.a.IMULQ(amd64.R8, amd64.R8)
+	e.a.ADDQ(amd64.R8, amd64.RAX)
+	e.a.IMULQ(amd64.R9, amd64.RDX)
+	e.a.IMULQ(amd64.R10, amd64.RDX)
+	e.a.IMULQ(amd64.R11, amd64.R11)
+	e.a.ADDQ(amd64.R11, amd64.RAX)
+	e.a.JMP(lExpLoop)
+
+	e.a.Bind(lExpDone)
+	e.a.MOVQStore(e.spillMem(23), amd64.RSI)
+	e.a.MOVQStore(e.spillMem(24), amd64.RDI)
+	e.a.MOVQLoad(amd64.RSI, e.spillMem(26))
+	e.a.MOVQLoad(amd64.RDI, e.spillMem(27))
+	e.a.MOVQLoad(amd64.R8, e.spillMem(28))
+	e.a.MOVQLoad(amd64.R9, e.spillMem(29))
+	e.a.MOVQLoad(amd64.R10, e.spillMem(30))
+	e.a.MOVQLoad(amd64.R11, e.spillMem(31))
+
+	e.a.MOVQLoad(amd64.RAX, e.spillMem(23))
+	e.storeG(e.alloc.VarLoc[p.StateVar], amd64.RAX)
+	e.a.MOVQLoad(amd64.RAX, e.spillMem(24))
+	e.storeG(e.alloc.VarLoc[p.R3StateVar2], amd64.RAX)
+
+	// Update idx = i0 + k * d (mod 2^64).
+	kR = e.loadG(e.alloc.ValLoc[e.cntVal], amd64.RAX)
+	if kR != amd64.RAX {
+		e.a.MOVQ(amd64.RAX, kR)
+	}
+	if p.HasConstStep {
+		if p.ConstStep == -1 {
+			e.a.NEGQ(amd64.RAX)
+		} else if p.ConstStep != 1 {
+			e.a.MOVImm64(amd64.RCX, uint64(p.ConstStep))
+			e.a.IMULQ(amd64.RAX, amd64.RCX)
+		}
+	} else {
+		dR := e.loadG(e.alloc.ValLoc[p.StepVal], amd64.RCX)
+		e.a.IMULQ(amd64.RAX, dR)
+	}
+	iR := e.loadG(e.alloc.VarLoc[p.IdxVar], amd64.RCX)
+	e.a.ADDQ(amd64.RAX, iR)
+	e.storeG(e.alloc.VarLoc[p.IdxVar], amd64.RAX)
+
+	e.a.XORL(amd64.RAX, amd64.RAX)
+	e.storeG(e.alloc.ValLoc[e.cntVal], amd64.RAX)
+	if p.Trace {
+		e.emitAlgBumpStat(4)
+	}
+	e.a.JMP(lChunkDone)
+
+	e.a.Bind(lFallback)
+	if p.Trace {
+		e.emitAlgBumpStat(5)
 	}
 	e.a.JMP(lScalarLoop)
 }

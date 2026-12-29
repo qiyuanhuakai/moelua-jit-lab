@@ -327,6 +327,15 @@ func (e *a64OptEmit) emitForIntLoop() {
 			if e.c.algSink != nil {
 				e.c.algSink.RecordEmit(ir.AlgR2AffineRecur, e.a.Len()-startLen, ir.AlgRejectNone)
 			}
+		case ir.AlgR3LinRec2Recur:
+			if e.alloc.UsedSpills <= 19 {
+				e.emitAlgR3(e.reg.Alg, lScalarLoop, lChunkDone)
+				if e.c.algSink != nil {
+					e.c.algSink.RecordEmit(ir.AlgR3LinRec2Recur, e.a.Len()-startLen, ir.AlgRejectNone)
+				}
+			} else if e.c.algSink != nil {
+				e.c.algSink.RecordEmit(ir.AlgR3LinRec2Recur, 0, ir.AlgRejectRegPressure)
+			}
 		}
 	} else if e.reg.Vec != nil {
 		e.emitNEONVecLoop(lScalarLoop, lChunkDone)
@@ -3183,6 +3192,174 @@ func (e *a64OptEmit) emitAlgR2(p *ir.AlgPlan, lScalarLoop, lChunkDone arm64.Labe
 	e.a.Bind(lFallback)
 	if p.Trace {
 		e.emitAlgBumpStat(3)
+	}
+	e.a.B(lScalarLoop)
+}
+
+func (e *a64OptEmit) emitAlgR3(p *ir.AlgPlan, lScalarLoop, lChunkDone arm64.Label) {
+	lFallback := e.a.NewLabel()
+	lExpLoop := e.a.NewLabel()
+	lSkipMul := e.a.NewLabel()
+	lExpDone := e.a.NewLabel()
+
+	kR := e.loadG(e.alloc.ValLoc[e.cntVal], arm64.X12)
+	if kR != arm64.X12 {
+		e.a.MOV(arm64.X12, kR)
+	}
+	e.a.MOVImm64(arm64.X13, uint64(p.MinSteps))
+	e.a.CMP(arm64.X12, arm64.X13)
+	e.a.BCond(arm64.LO, lFallback)
+
+	// Dedicated scratch slots optSpill[19..31] (guaranteed free by UsedSpills <= 19):
+	//   19: a (reused as temp ne during square), 20: b, 21: c, 22: d, 23: e, 24: f,
+	//   25: x (and final newX), 26: y (and final newY), 27: k,
+	//   28..31: saved X0, X1, X2, X3.
+	stash := func(isConst bool, imm int64, val ir.ValID, slot int8) {
+		if isConst {
+			e.a.MOVImm64(arm64.X12, uint64(imm))
+		} else {
+			r := e.loadG(e.alloc.ValLoc[val], arm64.X12)
+			if r != arm64.X12 {
+				e.a.MOV(arm64.X12, r)
+			}
+		}
+		e.a.STR(arm64.X12, a64Ctx, e.spillOff(slot))
+	}
+	stash(p.R3AConst, p.R3AImm, p.R3AVal, 19)
+	stash(p.R3BConst, p.R3BImm, p.R3BVal, 20)
+	stash(p.R3CConst, p.R3CImm, p.R3CVal, 21)
+	stash(p.R3DConst, p.R3DImm, p.R3DVal, 22)
+	if p.R3HasAffine {
+		stash(p.R3EConst, p.R3EImm, p.R3EVal, 23)
+		stash(p.R3FConst, p.R3FImm, p.R3FVal, 24)
+	}
+	xR := e.loadG(e.alloc.VarLoc[p.StateVar], arm64.X12)
+	if xR != arm64.X12 {
+		e.a.MOV(arm64.X12, xR)
+	}
+	e.a.STR(arm64.X12, a64Ctx, e.spillOff(25))
+	yR := e.loadG(e.alloc.VarLoc[p.R3StateVar2], arm64.X12)
+	if yR != arm64.X12 {
+		e.a.MOV(arm64.X12, yR)
+	}
+	e.a.STR(arm64.X12, a64Ctx, e.spillOff(26))
+	kR = e.loadG(e.alloc.ValLoc[e.cntVal], arm64.X12)
+	if kR != arm64.X12 {
+		e.a.MOV(arm64.X12, kR)
+	}
+	e.a.STR(arm64.X12, a64Ctx, e.spillOff(27))
+
+	e.a.STR(arm64.X0, a64Ctx, e.spillOff(28))
+	e.a.STR(arm64.X1, a64Ctx, e.spillOff(29))
+	e.a.STR(arm64.X2, a64Ctx, e.spillOff(30))
+	e.a.STR(arm64.X3, a64Ctx, e.spillOff(31))
+
+	// X12=a, X13=b, X14=c, X15=d, X0=x, X1=y, X2=k>=MinSteps; scratch X3, X16, X17.
+	e.a.LDR(arm64.X12, a64Ctx, e.spillOff(19))
+	e.a.LDR(arm64.X13, a64Ctx, e.spillOff(20))
+	e.a.LDR(arm64.X14, a64Ctx, e.spillOff(21))
+	e.a.LDR(arm64.X15, a64Ctx, e.spillOff(22))
+	e.a.LDR(arm64.X0, a64Ctx, e.spillOff(25))
+	e.a.LDR(arm64.X1, a64Ctx, e.spillOff(26))
+	e.a.LDR(arm64.X2, a64Ctx, e.spillOff(27))
+
+	e.a.Bind(lExpLoop)
+	e.a.TBZ(arm64.X2, 0, lSkipMul)
+	// nx = a*x + b*y (+ e)
+	e.a.MUL(arm64.X3, arm64.X12, arm64.X0)
+	e.a.MUL(arm64.X16, arm64.X13, arm64.X1)
+	e.a.ADD(arm64.X3, arm64.X3, arm64.X16)
+	if p.R3HasAffine {
+		e.a.LDR(arm64.X17, a64Ctx, e.spillOff(23))
+		e.a.ADD(arm64.X3, arm64.X3, arm64.X17)
+	}
+	// ny = c*x + d*y (+ f)
+	e.a.MUL(arm64.X16, arm64.X14, arm64.X0)
+	e.a.MUL(arm64.X17, arm64.X15, arm64.X1)
+	e.a.ADD(arm64.X1, arm64.X16, arm64.X17)
+	if p.R3HasAffine {
+		e.a.LDR(arm64.X17, a64Ctx, e.spillOff(24))
+		e.a.ADD(arm64.X1, arm64.X1, arm64.X17)
+	}
+	e.a.MOV(arm64.X0, arm64.X3)
+
+	e.a.Bind(lSkipMul)
+	e.a.LSRImm(arm64.X2, arm64.X2, 1)
+	e.a.CBZ(arm64.X2, lExpDone)
+
+	if p.R3HasAffine {
+		// ne = a*e + b*f + e (stashed in optSpill[19])
+		e.a.LDR(arm64.X3, a64Ctx, e.spillOff(23))
+		e.a.LDR(arm64.X16, a64Ctx, e.spillOff(24))
+		e.a.MUL(arm64.X17, arm64.X12, arm64.X3)
+		e.a.ADD(arm64.X17, arm64.X17, arm64.X3)
+		e.a.MUL(arm64.X3, arm64.X13, arm64.X16)
+		e.a.ADD(arm64.X17, arm64.X17, arm64.X3)
+		e.a.STR(arm64.X17, a64Ctx, e.spillOff(19))
+		// nf = c*e + d*f + f
+		e.a.LDR(arm64.X3, a64Ctx, e.spillOff(23))
+		e.a.MUL(arm64.X17, arm64.X14, arm64.X3)
+		e.a.MUL(arm64.X3, arm64.X15, arm64.X16)
+		e.a.ADD(arm64.X17, arm64.X17, arm64.X3)
+		e.a.ADD(arm64.X17, arm64.X17, arm64.X16)
+		e.a.STR(arm64.X17, a64Ctx, e.spillOff(24))
+		e.a.LDR(arm64.X17, a64Ctx, e.spillOff(19))
+		e.a.STR(arm64.X17, a64Ctx, e.spillOff(23))
+	}
+
+	// Square 2x2 matrix mod 2^64:
+	//   bc = b*c, ad = a+d, na = a*a+bc, nb = b*ad, nc = c*ad, nd = d*d+bc.
+	e.a.MUL(arm64.X3, arm64.X13, arm64.X14)
+	e.a.ADD(arm64.X16, arm64.X12, arm64.X15)
+	e.a.MUL(arm64.X12, arm64.X12, arm64.X12)
+	e.a.ADD(arm64.X12, arm64.X12, arm64.X3)
+	e.a.MUL(arm64.X13, arm64.X13, arm64.X16)
+	e.a.MUL(arm64.X14, arm64.X14, arm64.X16)
+	e.a.MUL(arm64.X15, arm64.X15, arm64.X15)
+	e.a.ADD(arm64.X15, arm64.X15, arm64.X3)
+	e.a.B(lExpLoop)
+
+	e.a.Bind(lExpDone)
+	e.a.STR(arm64.X0, a64Ctx, e.spillOff(25))
+	e.a.STR(arm64.X1, a64Ctx, e.spillOff(26))
+	e.a.LDR(arm64.X0, a64Ctx, e.spillOff(28))
+	e.a.LDR(arm64.X1, a64Ctx, e.spillOff(29))
+	e.a.LDR(arm64.X2, a64Ctx, e.spillOff(30))
+	e.a.LDR(arm64.X3, a64Ctx, e.spillOff(31))
+
+	e.a.LDR(arm64.X12, a64Ctx, e.spillOff(25))
+	e.storeG(e.alloc.VarLoc[p.StateVar], arm64.X12)
+	e.a.LDR(arm64.X12, a64Ctx, e.spillOff(26))
+	e.storeG(e.alloc.VarLoc[p.R3StateVar2], arm64.X12)
+
+	// Update idx = i0 + k * d (mod 2^64).
+	kR = e.loadG(e.alloc.ValLoc[e.cntVal], arm64.X12)
+	if p.HasConstStep {
+		if p.ConstStep == 1 {
+			e.a.MOV(arm64.X13, kR)
+		} else if p.ConstStep == -1 {
+			e.a.NEG(arm64.X13, kR)
+		} else {
+			e.a.MOVImm64(arm64.X16, uint64(p.ConstStep))
+			e.a.MUL(arm64.X13, kR, arm64.X16)
+		}
+	} else {
+		dR := e.loadG(e.alloc.ValLoc[p.StepVal], arm64.X16)
+		e.a.MUL(arm64.X13, kR, dR)
+	}
+	iR := e.loadG(e.alloc.VarLoc[p.IdxVar], arm64.X14)
+	e.a.ADD(arm64.X14, iR, arm64.X13)
+	e.storeG(e.alloc.VarLoc[p.IdxVar], arm64.X14)
+
+	e.storeG(e.alloc.ValLoc[e.cntVal], arm64.XZR)
+	if p.Trace {
+		e.emitAlgBumpStat(4)
+	}
+	e.a.B(lChunkDone)
+
+	e.a.Bind(lFallback)
+	if p.Trace {
+		e.emitAlgBumpStat(5)
 	}
 	e.a.B(lScalarLoop)
 }
