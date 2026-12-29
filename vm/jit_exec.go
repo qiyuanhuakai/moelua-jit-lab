@@ -743,7 +743,7 @@ func (s *State) tryFastPCallError(th *Thread, ev *frameEnv, ipc int, w bytecode.
 		regs[a] = FalseValue()
 	}
 	if nret >= 2 {
-		regs[a+1] = errVal
+		regs[a+1] = s.normalizeErrVal(errVal)
 	}
 	return true
 }
