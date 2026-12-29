@@ -844,6 +844,39 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 	return fb
 }
 
+// hasUnwarmedEligibleLoopIC reports whether any candidate loop in bp that is
+// free of unconditional Tier-2 blockers (NEWTABLE/CLOSURE/CONCAT) still has an
+// unwarmed field or SELF inline cache entry.
+func hasUnwarmedEligibleLoopIC(bp *boundProto) bool {
+	if bp == nil || bp.proto == nil || len(bp.icSlots) == 0 || len(bp.ic) == 0 {
+		return false
+	}
+	code := bp.proto.Code
+	for _, c := range ir.DiscoverLoops(bp.proto) {
+		blocked := false
+		unwarmed := false
+		for pc := c.BodyPC; pc < c.EndPC && pc < len(code); pc++ {
+			switch code[pc].Op() {
+			case bytecode.OP_NEWTABLE, bytecode.OP_CLOSURE, bytecode.OP_CONCAT:
+				blocked = true
+			case bytecode.OP_GETFIELD, bytecode.OP_SETFIELD, bytecode.OP_SELF:
+				if pc < len(bp.icSlots) {
+					if slot := bp.icSlots[pc]; slot >= 0 && int(slot) < len(bp.ic) && bp.ic[slot].kind == icEmpty {
+						unwarmed = true
+					}
+				}
+			}
+			if blocked {
+				break
+			}
+		}
+		if !blocked && unwarmed {
+			return true
+		}
+	}
+	return false
+}
+
 // tier2HasEffect reports whether compiling bp with feedback fb produces any Tier-2
 // optimization (optimized loop region, inlined baseline leaf self-call, or assert fast path).
 func tier2HasEffect(bp *boundProto, fb *ir.Feedback) bool {

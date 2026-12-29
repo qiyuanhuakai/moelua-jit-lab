@@ -60,3 +60,54 @@ func TestJITP0ResolvedNativeHintsInternal(t *testing.T) {
 		t.Fatalf("same-name non-builtin falsely set hintFloor: %#x", bpFake.observedNatives)
 	}
 }
+
+func TestJITP0MixedLoopsUpgradesToTier2Internal(t *testing.T) {
+	s := NewState()
+	s.SetJITEnabled(true)
+	t.Cleanup(func() { s.Close() })
+	if err := s.OpenLibs(LibAll); err != nil {
+		t.Fatalf("OpenLibs: %v", err)
+	}
+	src := `local function target(n)
+	local s = 0.0
+	for i = 1, n // 16 do
+		local t = {x = 1.5}
+		s = s + t.x
+	end
+	local o = {x = 2.5}
+	for i = 1, n do
+		s = s + o.x
+	end
+	return s
+end
+local r = target(262144)
+return target, r`
+	p, err := compiler.Compile("@mixed", src)
+	if err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+	cl, err := s.Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	res, err := s.Call(ClosureValue(cl))
+	if err != nil {
+		t.Fatalf("Call: %v", err)
+	}
+	if len(res) != 2 || !res[0].IsClosure() {
+		t.Fatalf("unexpected returns: %d", len(res))
+	}
+	bp := s.boundProtoOf(s.asClosure(res[0]))
+	jf := s.jit.funcs[bp.protoIdx]
+	if jf == nil || jf.tier < 2 {
+		t.Fatalf("expected mixed_loops target to upgrade to Tier-2, got jf=%v tier=%d", jf != nil, func() uint8 {
+			if jf == nil {
+				return 0
+			}
+			return jf.tier
+		}())
+	}
+	if jf.tier2Recompiles != 0 {
+		t.Fatalf("expected single clean Tier-2 upgrade (tier2Recompiles=0), got %d", jf.tier2Recompiles)
+	}
+}

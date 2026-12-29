@@ -168,3 +168,21 @@ return string.format("%.6f", s)`,
 		checkP0Parity(t, tc.name, tc.body)
 	}
 }
+
+func TestJITP0MixedLoopsTier2Upgrade(t *testing.T) {
+	checkP0Parity(t, "newtable_then_getfield_loop", `
+local function work(n)
+	local s = 0.0
+	for i = 1, n // 16 do
+		local t = {x = 1.5}
+		s = s + t.x
+	end
+	local o = {x = 2.5}
+	for i = 1, n do
+		s = s + o.x
+	end
+	return s
+end
+return string.format("%.1f", work(262144))
+`)
+}

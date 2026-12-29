@@ -124,7 +124,7 @@ func (s *State) maybeUpgradeTier2(cl *Closure, bp *boundProto, regs *[256]Value)
 	if !tier2HasEffect(bp, fb) {
 		if isRecompile {
 			old.tier2Recompiles = 2
-		} else if len(fb.EmptyArrSlots) > 0 && old.tier2Recompiles < 4 {
+		} else if (len(fb.EmptyArrSlots) > 0 || hasUnwarmedEligibleLoopIC(bp)) && old.tier2Recompiles < 16 {
 			old.tier2Recompiles++
 		} else {
 			old.hasFeedbackQ = false
