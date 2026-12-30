@@ -608,7 +608,7 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 				hasAbsUV := false
 				absUVIdx := int32(-1)
 				if ccl.nUpvals == 1 && s.natives.absIdx != 0 && ccl.upvalsRef != arena.NullRef {
-					if uv := s.closureUpval(ccl, 0); uv != nil && uv.Get(s) == staticNativeValue(s.natives.absIdx) {
+					if uv := s.closureUpval(ccl, 0); uv != nil && uv.Get(s) == staticNativeValue(uint32(s.natives.absIdx)) {
 						hasAbsUV = true
 						absUVIdx = 0
 					}
@@ -728,9 +728,9 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 				nIdx := uint32(callee.bits)
 				var ik uint8
 				if w.C() == 2 && w.B() == 2 && nIdx != 0 {
-					if nIdx == s.natives.sqrtIdx {
+					if nIdx == uint32(s.natives.sqrtIdx) {
 						ik = ir.IntrinsicSqrt
-					} else if nIdx == s.natives.absIdx {
+					} else if nIdx == uint32(s.natives.absIdx) {
 						ik = ir.IntrinsicAbs
 					}
 				}

@@ -207,6 +207,7 @@ const (
 	hintFloor
 	hintSqrt
 	hintAbs
+	hintMax
 	hintAssert
 	hintSelect
 	hintToString
@@ -231,10 +232,12 @@ func (s *State) staticNativeHintBit(v Value) uint16 {
 		return uint16(hintByte)
 	case uint32(s.natives.floorIdx):
 		return uint16(hintFloor)
-	case s.natives.sqrtIdx:
+	case uint32(s.natives.sqrtIdx):
 		return uint16(hintSqrt)
-	case s.natives.absIdx:
+	case uint32(s.natives.absIdx):
 		return uint16(hintAbs)
+	case uint32(s.natives.maxIdx):
+		return uint16(hintMax)
 	case s.natives.assertIdx:
 		return uint16(hintAssert)
 	case uint32(s.nativeSelectIdx()):

@@ -5236,13 +5236,65 @@ func (c *x64Baseline) emitCall(ipc int, w bytecode.Instruction) {
 	}
 	// Static builtin calls.
 	c.a.Bind(lCheckStatic)
-	if (cArg == 0 && b != 4) || (cArg != 0 && ((b < 2 && !(b == 0 && cArg == 2)) || cArg < 1 || cArg > 3)) {
+	if (cArg == 0 && b != 4 && b != 3) || (cArg != 0 && ((b < 2 && !(b == 0 && cArg == 2)) || cArg < 1 || cArg > 3)) {
 		c.a.JMP(c.cold(ipc))
 		return
 	}
 	c.a.CMPQImm(amd64.RDX, int32(tagStaticNative))
 	c.a.JCC(amd64.NE, c.cold(ipc))
 	lDone := c.pcLabels[ipc+1]
+	// Fast inline math.max(a, b) for b==3 && (cArg==2 || cArg==0), matched strictly by intrMathMax.
+	if b == 3 && (cArg == 2 || cArg == 0) {
+		if c.callHints&hintMax != 0 {
+			lNotMax := c.a.NewLabel()
+			lMaxFloat := c.a.NewLabel()
+			lMaxStore := c.a.NewLabel()
+			lMaxKeepA := c.a.NewLabel()
+			lMaxKeepAF := c.a.NewLabel()
+			c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxMaxIdx))
+			c.a.TESTL(amd64.RCX, amd64.RCX)
+			c.a.JCC(amd64.E, lNotMax)
+			c.a.CMPL(amd64.RAX, amd64.RCX)
+			c.a.JCC(amd64.NE, lNotMax)
+			c.loadReg(a+1, amd64.RSI, amd64.RDI)
+			c.loadReg(a+2, amd64.R9, amd64.R10)
+			c.a.CMPQ(amd64.RDI, amd64.R10)
+			c.a.JCC(amd64.NE, c.cold(ipc))
+			c.a.CMPQImm(amd64.RDI, int32(tagFloat))
+			c.a.JCC(amd64.E, lMaxFloat)
+			c.a.TESTQ(amd64.RDI, amd64.RDI)
+			c.a.JCC(amd64.NE, c.cold(ipc))
+			// int, int: exact Lua 5.5.1 `if a < b then return b end; return a`.
+			c.a.CMPQ(amd64.RSI, amd64.R9)
+			c.a.JCC(amd64.GE, lMaxKeepA)
+			c.a.MOVQ(amd64.RSI, amd64.R9)
+			c.a.Bind(lMaxKeepA)
+			c.a.JMP(lMaxStore)
+			// float, float: NaN -> cold; else `if a < b then return b end; return a` (preserves -0.0 vs +0.0).
+			c.a.Bind(lMaxFloat)
+			c.a.MOVQToX(amd64.XMM0, amd64.RSI)
+			c.a.MOVQToX(amd64.XMM1, amd64.R9)
+			c.a.UCOMISD(amd64.XMM0, amd64.XMM1)
+			c.a.JCC(amd64.P, c.cold(ipc))
+			c.a.JCC(amd64.AE, lMaxKeepAF)
+			c.a.MOVQ(amd64.RSI, amd64.R9)
+			c.a.Bind(lMaxKeepAF)
+			c.a.Bind(lMaxStore)
+			c.storeReg(a, amd64.RSI, amd64.RDI)
+			if cArg == 0 {
+				c.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxTh))
+				c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxBase))
+				c.a.ADDQImm(amd64.RDX, int32(a+1))
+				c.a.MOVQStore(amd64.BaseDisp(amd64.RCX, jitThTop), amd64.RDX)
+			}
+			c.a.JMP(lDone)
+			c.a.Bind(lNotMax)
+		}
+		if cArg == 0 {
+			c.a.JMP(c.cold(ipc))
+			return
+		}
+	}
 	// Fast inline 1-byte string.sub(s, i, i) for b==4 && (cArg==2 || cArg==0).
 	if b == 4 && (cArg == 2 || cArg == 0) {
 		if c.callHints&hintSub != 0 {
