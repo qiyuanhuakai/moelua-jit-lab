@@ -596,6 +596,9 @@ func (c *x64Baseline) emitOp(ipc int, w bytecode.Instruction) {
 	case bytecode.OP_ADDK, bytecode.OP_SUBK, bytecode.OP_MULK, bytecode.OP_DIVK, bytecode.OP_IDIVK, bytecode.OP_MODK:
 		c.emitArithK(ipc, w)
 
+	case bytecode.OP_POWK:
+		c.emitPowK(ipc, w)
+
 	case bytecode.OP_ADD, bytecode.OP_SUB, bytecode.OP_MUL, bytecode.OP_DIV, bytecode.OP_IDIV, bytecode.OP_MOD:
 		c.emitArith(ipc, w)
 
@@ -901,6 +904,100 @@ func (c *x64Baseline) emitFPBin(op bytecode.OpCode, dst, src amd64.XReg) {
 	case bytecode.OP_DIV, bytecode.OP_DIVK:
 		c.a.DIVSD(dst, src)
 	}
+}
+
+func (c *x64Baseline) emitPowK(ipc int, w bytecode.Instruction) {
+	a, b, ci := int(w.A()), int(w.B()), int(w.C())
+	if ci >= len(c.bp.proto.Consts) {
+		c.a.JMP(c.cold(ipc))
+		return
+	}
+	kc := c.bp.proto.Consts[ci]
+	var kf float64
+	switch kc.Kind {
+	case bytecode.ConstInt:
+		kf = float64(kc.Int)
+	case bytecode.ConstFloat:
+		kf = kc.Float
+	default:
+		c.a.JMP(c.cold(ipc))
+		return
+	}
+	if kf != 0.0 && kf != 1.0 && kf != 2.0 && kf != 3.0 && kf != -1.0 && kf != 0.5 {
+		c.a.JMP(c.cold(ipc))
+		return
+	}
+	// Load base operand B into XMM0 (accepting tagInt or tagFloat; anything else exits to cold).
+	c.a.MOVQLoad(amd64.RAX, c.regBits(b))
+	c.a.MOVQLoad(amd64.RDX, c.regTag(b))
+	if kf == 3.0 {
+		// Exact int^3 for |b| <= 1<<17 (<= 2^51 < 2^53); float/large falls back to cold math.Pow
+		// so bit-for-bit parity with interp_cold.go math.Pow is strictly preserved.
+		c.a.TESTQ(amd64.RDX, amd64.RDX)
+		c.a.JCC(amd64.NE, c.cold(ipc))
+		c.a.MOVQ(amd64.RCX, amd64.RAX)
+		c.a.ADDQImm(amd64.RCX, 1<<17)
+		c.a.CMPQImm(amd64.RCX, 2<<17)
+		c.a.JCC(amd64.A, c.cold(ipc))
+		c.a.MOVQ(amd64.RCX, amd64.RAX)
+		c.a.IMULQ(amd64.RCX, amd64.RAX)
+		c.a.IMULQ(amd64.RCX, amd64.RAX)
+		c.a.CVTSI2SDQ(amd64.XMM0, amd64.RCX)
+		c.a.MOVSDStore(c.regBits(a), amd64.XMM0)
+		c.a.MOVQStoreImm32(c.regTag(a), int32(tagFloat))
+		c.a.JMP(c.pcLabels[ipc+2])
+		return
+	}
+	lInt := c.a.NewLabel()
+	lReady := c.a.NewLabel()
+	c.a.TESTQ(amd64.RDX, amd64.RDX)
+	c.a.JCC(amd64.E, lInt)
+	c.a.CMPQImm(amd64.RDX, int32(tagFloat))
+	c.a.JCC(amd64.NE, c.cold(ipc))
+	if kf == 1.0 {
+		c.storeRegTagImm(a, amd64.RAX, int32(tagFloat))
+		c.a.JMP(c.pcLabels[ipc+2])
+		// Emit lInt/lReady below for tagInt inputs.
+		c.a.Bind(lInt)
+		c.a.CVTSI2SDQ(amd64.XMM0, amd64.RAX)
+		c.a.MOVSDStore(c.regBits(a), amd64.XMM0)
+		c.a.MOVQStoreImm32(c.regTag(a), int32(tagFloat))
+		c.a.JMP(c.pcLabels[ipc+2])
+		return
+	}
+	if kf == 0.0 {
+		c.a.MOVImm64(amd64.RCX, 0x3ff0000000000000) // 1.0 for all numbers incl. NaN, ±Inf, ±0.0
+		c.storeRegTagImm(a, amd64.RCX, int32(tagFloat))
+		c.a.JMP(c.pcLabels[ipc+2])
+		c.a.Bind(lInt)
+		c.a.MOVImm64(amd64.RCX, 0x3ff0000000000000)
+		c.storeRegTagImm(a, amd64.RCX, int32(tagFloat))
+		c.a.JMP(c.pcLabels[ipc+2])
+		return
+	}
+	c.a.MOVQToX(amd64.XMM0, amd64.RAX)
+	c.a.JMP(lReady)
+	c.a.Bind(lInt)
+	c.a.CVTSI2SDQ(amd64.XMM0, amd64.RAX)
+	c.a.Bind(lReady)
+	switch kf {
+	case 2.0:
+		c.a.MULSD(amd64.XMM0, amd64.XMM0)
+	case -1.0:
+		c.a.MOVImm64(amd64.RCX, 0x3ff0000000000000)
+		c.a.MOVQToX(amd64.XMM1, amd64.RCX)
+		c.a.DIVSD(amd64.XMM1, amd64.XMM0)
+		c.a.MOVSD(amd64.XMM0, amd64.XMM1)
+	case 0.5:
+		// Guard x > 0 strictly (XMM15 == 0.0): BE catches NaN, < 0, -Inf, and ±0.0
+		// (so math.Pow(-0.0, 0.5) == +0.0 and math.Pow(-Inf, 0.5) == +Inf stay exact).
+		c.a.UCOMISD(amd64.XMM0, amd64.XMM15)
+		c.a.JCC(amd64.BE, c.cold(ipc))
+		c.a.SQRTSD(amd64.XMM0, amd64.XMM0)
+	}
+	c.a.MOVSDStore(c.regBits(a), amd64.XMM0)
+	c.a.MOVQStoreImm32(c.regTag(a), int32(tagFloat))
+	c.a.JMP(c.pcLabels[ipc+2])
 }
 
 func (c *x64Baseline) emitArithK(ipc int, w bytecode.Instruction) {

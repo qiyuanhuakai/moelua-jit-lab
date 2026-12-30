@@ -611,6 +611,9 @@ func (c *a64Baseline) emitOp(ipc int, w bytecode.Instruction) {
 	case bytecode.OP_ADDK, bytecode.OP_SUBK, bytecode.OP_MULK, bytecode.OP_DIVK, bytecode.OP_IDIVK, bytecode.OP_MODK:
 		c.emitArithK(ipc, w)
 
+	case bytecode.OP_POWK:
+		c.emitPowK(ipc, w)
+
 	case bytecode.OP_ADD, bytecode.OP_SUB, bytecode.OP_MUL, bytecode.OP_DIV, bytecode.OP_IDIV, bytecode.OP_MOD:
 		c.emitArith(ipc, w)
 
@@ -883,6 +886,99 @@ func (c *a64Baseline) emitIntFloorModTo(ipc int, dst, lhs, rhs, tmp arm64.Reg) {
 	c.a.TBZ(tmp, 63, lDone)
 	c.a.ADD(dst, dst, rhs)
 	c.a.Bind(lDone)
+}
+
+func (c *a64Baseline) emitPowK(ipc int, w bytecode.Instruction) {
+	a, b, ci := int(w.A()), int(w.B()), int(w.C())
+	if ci >= len(c.bp.proto.Consts) {
+		c.a.B(c.cold(ipc))
+		return
+	}
+	kc := c.bp.proto.Consts[ci]
+	var kf float64
+	switch kc.Kind {
+	case bytecode.ConstInt:
+		kf = float64(kc.Int)
+	case bytecode.ConstFloat:
+		kf = kc.Float
+	default:
+		c.a.B(c.cold(ipc))
+		return
+	}
+	if kf != 0.0 && kf != 1.0 && kf != 2.0 && kf != 3.0 && kf != -1.0 && kf != 0.5 {
+		c.a.B(c.cold(ipc))
+		return
+	}
+	c.loadReg(b, arm64.X0, arm64.X1)
+	if kf == 3.0 {
+		c.a.CBNZ(arm64.X1, c.cold(ipc))
+		c.a.MOVImm64(arm64.X2, 1<<17)
+		c.a.ADD(arm64.X3, arm64.X0, arm64.X2)
+		c.a.MOVImm64(arm64.X2, 2<<17)
+		c.a.CMP(arm64.X3, arm64.X2)
+		c.a.BCond(arm64.HI, c.cold(ipc))
+		c.a.MUL(arm64.X3, arm64.X0, arm64.X0)
+		c.a.MUL(arm64.X3, arm64.X3, arm64.X0)
+		c.a.SCVTF(arm64.D0, arm64.X3)
+		c.a.FMOVToG(arm64.X0, arm64.D0)
+		c.a.MOVZ(arm64.X1, uint16(tagFloat), 0)
+		c.storeReg(a, arm64.X0, arm64.X1)
+		c.a.B(c.pcLabels[ipc+2])
+		return
+	}
+	lInt := c.a.NewLabel()
+	lReady := c.a.NewLabel()
+	c.a.CBZ(arm64.X1, lInt)
+	c.a.CMPImm(arm64.X1, uint32(tagFloat))
+	c.a.BCond(arm64.NE, c.cold(ipc))
+	if kf == 1.0 {
+		c.storeReg(a, arm64.X0, arm64.X1)
+		c.a.B(c.pcLabels[ipc+2])
+		c.a.Bind(lInt)
+		c.a.SCVTF(arm64.D0, arm64.X0)
+		c.a.FMOVToG(arm64.X0, arm64.D0)
+		c.a.MOVZ(arm64.X1, uint16(tagFloat), 0)
+		c.storeReg(a, arm64.X0, arm64.X1)
+		c.a.B(c.pcLabels[ipc+2])
+		return
+	}
+	if kf == 0.0 {
+		c.a.MOVImm64(arm64.X0, 0x3ff0000000000000)
+		c.storeReg(a, arm64.X0, arm64.X1)
+		c.a.B(c.pcLabels[ipc+2])
+		c.a.Bind(lInt)
+		c.a.MOVImm64(arm64.X0, 0x3ff0000000000000)
+		c.a.MOVZ(arm64.X1, uint16(tagFloat), 0)
+		c.storeReg(a, arm64.X0, arm64.X1)
+		c.a.B(c.pcLabels[ipc+2])
+		return
+	}
+	c.a.FMOVToF(arm64.D0, arm64.X0)
+	c.a.B(lReady)
+	c.a.Bind(lInt)
+	c.a.SCVTF(arm64.D0, arm64.X0)
+	c.a.Bind(lReady)
+	switch kf {
+	case 2.0:
+		c.a.FMUL(arm64.D0, arm64.D0, arm64.D0)
+	case -1.0:
+		c.a.MOVImm64(arm64.X2, 0x3ff0000000000000)
+		c.a.FMOVToF(arm64.D1, arm64.X2)
+		c.a.FDIV(arm64.D0, arm64.D1, arm64.D0)
+	case 0.5:
+		// Guard x > 0 strictly: B.GT skips NaN, < 0, -Inf, and ±0.0.
+		lPos := c.a.NewLabel()
+		c.a.FMOVToF(arm64.D1, arm64.XZR)
+		c.a.FCMP(arm64.D0, arm64.D1)
+		c.a.BCond(arm64.GT, lPos)
+		c.a.B(c.cold(ipc))
+		c.a.Bind(lPos)
+		c.a.FSQRT(arm64.D0, arm64.D0)
+	}
+	c.a.FMOVToG(arm64.X0, arm64.D0)
+	c.a.MOVZ(arm64.X1, uint16(tagFloat), 0)
+	c.storeReg(a, arm64.X0, arm64.X1)
+	c.a.B(c.pcLabels[ipc+2])
 }
 
 func (c *a64Baseline) emitArithK(ipc int, w bytecode.Instruction) {
