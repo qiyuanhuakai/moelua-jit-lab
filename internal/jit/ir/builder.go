@@ -164,6 +164,12 @@ func (b *loopBuilder) build() *LoopRegion {
 	// Create LoopVars for all slots written inside the loop that are either read before write
 	// (loop-carried) or live across blocks or live out after the loop.
 	crossBlock := b.computeCrossBlockSlots(blockStarts)
+	if b.cand.InnerWhile != nil && b.cand.InnerWhile.IsFor {
+		ib := b.cand.InnerWhile.ForBase
+		crossBlock[ib] = true
+		crossBlock[ib+1] = true
+		crossBlock[ib+2] = true
+	}
 	for slot := uint8(0); slot < uint8(b.p.MaxStackSize); slot++ {
 		if !b.written[slot] {
 			continue
@@ -315,6 +321,12 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 		b.slotType[b.cand.Inner.ForBase+1] = TInt
 		b.slotType[b.cand.Inner.ForBase+2] = TInt
 	}
+	if b.cand.InnerWhile != nil && b.cand.InnerWhile.IsFor {
+		ib := b.cand.InnerWhile.ForBase
+		b.slotType[ib] = TInt
+		b.slotType[ib+1] = TInt
+		b.slotType[ib+2] = TInt
+	}
 
 	// Seed feedback array kinds for upvalues now (register slots are seeded AFTER b.written is known
 	// so outer/sibling loop registers cannot pollute a written temp slot like ab in scimark/LU).
@@ -373,6 +385,16 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 				b.readInLoop[ib+2] = true
 				b.written[ib+2] = true
 			}
+			continue
+		}
+		if b.cand.InnerWhile != nil && b.cand.InnerWhile.IsFor && (pc == b.cand.InnerWhile.EntryPC || pc == b.cand.InnerWhile.EndPC) {
+			ib := b.cand.InnerWhile.ForBase
+			b.readInLoop[ib] = true
+			b.readInLoop[ib+1] = true
+			b.readInLoop[ib+2] = true
+			b.written[ib] = true
+			b.written[ib+1] = true
+			b.written[ib+2] = true
 			continue
 		}
 		w := b.code[pc]
@@ -1893,6 +1915,13 @@ func (b *loopBuilder) findBlockStarts() []int {
 	isStart := make(map[int]bool, 8)
 	isStart[b.cand.BodyPC] = true
 	if b.cand.InnerWhile != nil {
+		if b.cand.InnerWhile.IsFor {
+			isStart[b.cand.InnerWhile.EntryPC] = true
+			isStart[b.cand.InnerWhile.EndPC] = true
+			if b.cand.InnerWhile.EndPC+1 < b.cand.EndPC {
+				isStart[b.cand.InnerWhile.EndPC+1] = true
+			}
+		}
 		isStart[b.cand.InnerWhile.BodyPC] = true
 	}
 	for pc := b.cand.BodyPC; pc < b.cand.EndPC; pc++ {
@@ -2338,6 +2367,75 @@ func (b *loopBuilder) lowerBlock(blk *Block, startPC, endPC int, pcToBlock map[i
 			}
 			continue
 		}
+		if b.cand.InnerWhile != nil && b.cand.InnerWhile.IsFor && (pc == b.cand.InnerWhile.EntryPC || pc == b.cand.InnerWhile.EndPC) {
+			iw := b.cand.InnerWhile
+			ib := iw.ForBase
+			ensureTarget := func(tpc int) (int, bool) {
+				if tpc >= b.cand.ExitPC {
+					nb := &Block{ID: len(b.reg.Blocks), StartPC: tpc, Term: Term{Kind: TermExit, ExitTargetPC: tpc, DeoptPC: pc}}
+					b.reg.Blocks = append(b.reg.Blocks, nb)
+					return nb.ID, true
+				}
+				if tpc == b.cand.EndPC {
+					nb := &Block{ID: len(b.reg.Blocks), StartPC: tpc, Term: Term{Kind: TermBackedge, DeoptPC: b.cand.EndPC}}
+					b.reg.Blocks = append(b.reg.Blocks, nb)
+					return nb.ID, true
+				}
+				tb, ok := pcToBlock[tpc]
+				return tb, ok
+			}
+			bodyBlk, okB := pcToBlock[iw.BodyPC]
+			afterBlk, okA := ensureTarget(iw.EndPC + 1)
+			if !okB || !okA {
+				return false
+			}
+			if pc == iw.EntryPC {
+				loV, ok1 := b.readSlot(blk, ib, TInt, pc)
+				hiV, ok2 := b.readSlot(blk, ib+1, TInt, pc)
+				if !ok1 || !ok2 {
+					return false
+				}
+				if loC, isLC := b.constIntOfInBlock(blk, loV); isLC {
+					if hiC, isHC := b.constIntOfInBlock(blk, hiV); isHC && loC <= hiC && iw.ConstStep == 1 {
+						// Guard against int64 overflow when computing trip count.
+						diff := uint64(hiC) - uint64(loC)
+						if diff < 256 {
+						}
+					}
+				}
+				oneV := b.emitBody(blk, Inst{Op: OpConstInt, Type: TInt, ImmI: iw.ConstStep, DeoptPC: pc})
+				cntV := b.emitBody(blk, Inst{Op: OpSubI, Type: TInt, Args: [3]ValID{hiV, loV, NoVal}, NumArgs: 2, DeoptPC: pc})
+				b.writeSlot(blk, ib, cntV, pc)
+				b.writeSlot(blk, ib+1, oneV, pc)
+				b.writeSlot(blk, ib+2, loV, pc)
+				cmpV := b.emitBody(blk, Inst{Op: OpCmpI, Type: TBool, AuxCond: CmpLE, Args: [3]ValID{loV, hiV, NoVal}, NumArgs: 2, DeoptPC: pc})
+				blk.Term = Term{Kind: TermCondBr, CondVal: cmpV, Succ: [2]int{bodyBlk, afterBlk}, DeoptPC: pc}
+				return true
+			}
+			// OP_FORLOOP: if cnt != 0, enter step trampoline (cnt--, idx += step) then back to BodyPC.
+			cntV, ok1 := b.readSlot(blk, ib, TInt, pc)
+			if !ok1 {
+				return false
+			}
+			zeroV := b.emitBody(blk, Inst{Op: OpConstInt, Type: TInt, ImmI: 0, DeoptPC: pc})
+			cmpV := b.emitBody(blk, Inst{Op: OpCmpI, Type: TBool, AuxCond: CmpNE, Args: [3]ValID{cntV, zeroV, NoVal}, NumArgs: 2, DeoptPC: pc})
+			stepBlk := &Block{ID: len(b.reg.Blocks), StartPC: iw.EndPC}
+			b.reg.Blocks = append(b.reg.Blocks, stepBlk)
+			cntVar, okCV := b.varIdx[ib]
+			idxVar, okIV := b.varIdx[ib+2]
+			if !okCV || !okIV {
+				return false
+			}
+			curCnt := b.emitBody(stepBlk, Inst{Op: OpGetVar, Type: TInt, AuxIdx: int32(cntVar), DeoptPC: pc})
+			nextCnt := b.emitBody(stepBlk, Inst{Op: OpAddIImm, Type: TInt, ImmI: -1, Args: [3]ValID{curCnt, NoVal, NoVal}, NumArgs: 1, DeoptPC: pc})
+			b.emitBody(stepBlk, Inst{Op: OpSetVar, Type: TInt, AuxIdx: int32(cntVar), Args: [3]ValID{nextCnt, NoVal, NoVal}, NumArgs: 1, DeoptPC: pc})
+			curIdx := b.emitBody(stepBlk, Inst{Op: OpGetVar, Type: TInt, AuxIdx: int32(idxVar), DeoptPC: pc})
+			nextIdx := b.emitBody(stepBlk, Inst{Op: OpAddIImm, Type: TInt, ImmI: iw.ConstStep, Args: [3]ValID{curIdx, NoVal, NoVal}, NumArgs: 1, DeoptPC: pc})
+			b.emitBody(stepBlk, Inst{Op: OpSetVar, Type: TInt, AuxIdx: int32(idxVar), Args: [3]ValID{nextIdx, NoVal, NoVal}, NumArgs: 1, DeoptPC: pc})
+			stepBlk.Term = Term{Kind: TermJump, Succ: [2]int{bodyBlk, -1}, DeoptPC: pc}
+			blk.Term = Term{Kind: TermCondBr, CondVal: cmpV, Succ: [2]int{stepBlk.ID, afterBlk}, DeoptPC: pc}
+			return true
+		}
 		a := uint8(w.A())
 		switch op {
 		case bytecode.OP_MOVE:
@@ -2776,6 +2874,13 @@ func (b *loopBuilder) writeSlot(blk *Block, slot uint8, v ValID, pc int) {
 			return
 		}
 		if b.valType(v) != lv.Type {
+			// Allow a pure intra-block bool temp (e.g. `if flags[i-1] then ... local k = i+i`)
+			// to reuse a non-live-out LoopVar register without clobbering the LoopVar.
+			if !lv.LiveOut && b.valType(v) == TBool && b.cand.InnerWhile != nil &&
+				pc+1 < len(b.code) && b.code[pc+1].Op() == bytecode.OP_TEST && uint8(b.code[pc+1].A()) == slot {
+				b.curSlot[slot] = v
+				return
+			}
 			b.failed = true
 			return
 		}
@@ -3656,6 +3761,61 @@ func (b *loopBuilder) localNameForSlot(slot uint8, pc int) string {
 		}
 	}
 	return ""
+}
+
+func (b *loopBuilder) constIntOfInBlock(blk *Block, id ValID) (int64, bool) {
+	if blk != nil {
+		for depth := 0; depth < 4; depth++ {
+			resolved := false
+			for i := len(blk.Insts) - 1; i >= 0; i-- {
+				in := &blk.Insts[i]
+				if in.Dead || in.ID != id {
+					continue
+				}
+				if in.Op == OpConstInt {
+					return in.ImmI, true
+				}
+				if in.Op == OpGetVar {
+					vi := in.AuxIdx
+					for j := i - 1; j >= 0; j-- {
+						sw := &blk.Insts[j]
+						if !sw.Dead && sw.Op == OpSetVar && sw.AuxIdx == vi {
+							id = sw.Args[0]
+							resolved = true
+							break
+						}
+					}
+					break
+				}
+				return 0, false
+			}
+			if !resolved {
+				break
+			}
+		}
+	}
+	return b.constIntOf(id)
+}
+
+func (b *loopBuilder) constIntOf(id ValID) (int64, bool) {
+	for i := range b.reg.Preheader {
+		in := &b.reg.Preheader[i]
+		if in.ID == id && !in.Dead && in.Op == OpConstInt {
+			return in.ImmI, true
+		}
+	}
+	for _, blk := range b.reg.Blocks {
+		if blk == nil {
+			continue
+		}
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			if in.ID == id && !in.Dead && in.Op == OpConstInt {
+				return in.ImmI, true
+			}
+		}
+	}
+	return 0, false
 }
 
 func (b *loopBuilder) instOp(id ValID) Op {

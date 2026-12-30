@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"github.com/yuchanns/moelua/bytecode"
 	"github.com/yuchanns/moelua/internal/jit/amd64"
 	"github.com/yuchanns/moelua/internal/jit/ir"
 )
@@ -2173,7 +2174,38 @@ func (e *x64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 			if !in.BCE {
 				lenR := e.loadG(e.alloc.LenLoc[in.Args[0]], amd64.RDX)
 				e.a.CMPQ(amd64.RCX, lenR)
-				e.a.JCC(amd64.AE, e.deopt)
+				if e.reg.HasInnerWhile && in.DeoptPC >= 0 && in.DeoptPC < len(e.c.bp.proto.Code) {
+					lStDeopt := e.a.NewLabel()
+					e.a.JCC(amd64.AE, lStDeopt)
+					inCopy := *in
+					e.c.deferred = append(e.c.deferred, func() {
+						e.a.Bind(lStDeopt)
+						w := e.c.bp.proto.Code[inCopy.DeoptPC]
+						if w.Op() == bytecode.OP_SETTABLE {
+							idxD := e.loadG(e.alloc.ValLoc[inCopy.Args[1]], amd64.RAX)
+							e.c.storeRegTagImm(int(w.B()), idxD, int32(tagInt))
+							if !w.K() {
+								valD := e.loadG(e.alloc.ValLoc[inCopy.Args[2]], amd64.RAX)
+								e.c.storeRegTagImm(int(w.C()), valD, int32(tagInt))
+							}
+						}
+						if e.reg.Kind == ir.LoopForInt {
+							a := int(e.reg.ForBase)
+							remD := e.loadG(e.alloc.ValLoc[e.cntVal], amd64.RAX)
+							if remD != amd64.RAX {
+								e.a.MOVQ(amd64.RAX, remD)
+							}
+							e.a.ADDQMem(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxOptOuterRem))
+							e.a.SUBQImm(amd64.RAX, 1)
+							e.c.storeRegTagImm(a, amd64.RAX, int32(tagInt))
+							e.emitStoreForStepAndIdx(a)
+						}
+						e.emitMaterializeVars(false)
+						e.a.JMP(e.c.pcLabels[inCopy.DeoptPC])
+					})
+				} else {
+					e.a.JCC(amd64.AE, e.deopt)
+				}
 			}
 			valR := e.loadG(e.alloc.ValLoc[in.Args[2]], amd64.RDX)
 			e.a.MOVQStore(amd64.Indexed(baseR, amd64.RCX, 8, 0), valR)
@@ -2212,7 +2244,34 @@ func (e *x64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 			if !in.BCE {
 				lenR := e.loadG(e.alloc.LenLoc[in.Args[0]], amd64.RDX)
 				e.a.CMPQ(amd64.RCX, lenR)
-				e.a.JCC(amd64.AE, e.deopt)
+				if e.reg.HasInnerWhile && in.DeoptPC >= 0 && in.DeoptPC < len(e.c.bp.proto.Code) {
+					lStDeopt := e.a.NewLabel()
+					e.a.JCC(amd64.AE, lStDeopt)
+					inCopy := *in
+					e.c.deferred = append(e.c.deferred, func() {
+						e.a.Bind(lStDeopt)
+						w := e.c.bp.proto.Code[inCopy.DeoptPC]
+						if w.Op() == bytecode.OP_SETTABLE {
+							idxD := e.loadG(e.alloc.ValLoc[inCopy.Args[1]], amd64.RAX)
+							e.c.storeRegTagImm(int(w.B()), idxD, int32(tagInt))
+						}
+						if e.reg.Kind == ir.LoopForInt {
+							a := int(e.reg.ForBase)
+							remD := e.loadG(e.alloc.ValLoc[e.cntVal], amd64.RAX)
+							if remD != amd64.RAX {
+								e.a.MOVQ(amd64.RAX, remD)
+							}
+							e.a.ADDQMem(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxOptOuterRem))
+							e.a.SUBQImm(amd64.RAX, 1)
+							e.c.storeRegTagImm(a, amd64.RAX, int32(tagInt))
+							e.emitStoreForStepAndIdx(a)
+						}
+						e.emitMaterializeVars(false)
+						e.a.JMP(e.c.pcLabels[inCopy.DeoptPC])
+					})
+				} else {
+					e.a.JCC(amd64.AE, e.deopt)
+				}
 			}
 			valR := e.loadG(e.alloc.ValLoc[in.Args[2]], amd64.RDX)
 			e.a.MOVBStore(amd64.Indexed(baseR, amd64.RCX, 1, 0), valR)

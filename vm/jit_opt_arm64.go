@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"github.com/yuchanns/moelua/bytecode"
 	"github.com/yuchanns/moelua/internal/jit/arm64"
 	"github.com/yuchanns/moelua/internal/jit/ir"
 )
@@ -2029,7 +2030,36 @@ func (e *a64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 			if !in.BCE {
 				lenR := e.loadG(e.alloc.LenLoc[in.Args[0]], arm64.X15)
 				e.a.CMP(arm64.X14, lenR)
-				e.a.BCond(arm64.HS, e.deopt)
+				if e.reg.HasInnerWhile && in.DeoptPC >= 0 && in.DeoptPC < len(e.c.bp.proto.Code) {
+					lStDeopt := e.a.NewLabel()
+					e.a.BCond(arm64.HS, lStDeopt)
+					inCopy := *in
+					e.c.deferred = append(e.c.deferred, func() {
+						e.a.Bind(lStDeopt)
+						w := e.c.bp.proto.Code[inCopy.DeoptPC]
+						if w.Op() == bytecode.OP_SETTABLE {
+							idxD := e.loadG(e.alloc.ValLoc[inCopy.Args[1]], arm64.X12)
+							e.c.storeReg(int(w.B()), idxD, arm64.XZR)
+							if !w.K() {
+								valD := e.loadG(e.alloc.ValLoc[inCopy.Args[2]], arm64.X12)
+								e.c.storeReg(int(w.C()), valD, arm64.XZR)
+							}
+						}
+						if e.reg.Kind == ir.LoopForInt {
+							a := int(e.reg.ForBase)
+							remD := e.loadG(e.alloc.ValLoc[e.cntVal], arm64.X12)
+							e.a.LDR(arm64.X13, a64Ctx, jitCtxOptOuterRem)
+							e.a.ADD(arm64.X12, remD, arm64.X13)
+							e.a.SUBImm(arm64.X12, arm64.X12, 1)
+							e.c.storeReg(a, arm64.X12, arm64.XZR)
+							e.emitStoreForStepAndIdx(a)
+						}
+						e.emitMaterializeVars(false)
+						e.a.B(e.c.pcLabels[inCopy.DeoptPC])
+					})
+				} else {
+					e.a.BCond(arm64.HS, e.deopt)
+				}
 			}
 			valR := e.loadG(e.alloc.ValLoc[in.Args[2]], arm64.X15)
 			e.a.STRReg(valR, baseR, arm64.X14, true)
@@ -2068,7 +2098,32 @@ func (e *a64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 			if !in.BCE {
 				lenR := e.loadG(e.alloc.LenLoc[in.Args[0]], arm64.X15)
 				e.a.CMP(arm64.X14, lenR)
-				e.a.BCond(arm64.HS, e.deopt)
+				if e.reg.HasInnerWhile && in.DeoptPC >= 0 && in.DeoptPC < len(e.c.bp.proto.Code) {
+					lStDeopt := e.a.NewLabel()
+					e.a.BCond(arm64.HS, lStDeopt)
+					inCopy := *in
+					e.c.deferred = append(e.c.deferred, func() {
+						e.a.Bind(lStDeopt)
+						w := e.c.bp.proto.Code[inCopy.DeoptPC]
+						if w.Op() == bytecode.OP_SETTABLE {
+							idxD := e.loadG(e.alloc.ValLoc[inCopy.Args[1]], arm64.X12)
+							e.c.storeReg(int(w.B()), idxD, arm64.XZR)
+						}
+						if e.reg.Kind == ir.LoopForInt {
+							a := int(e.reg.ForBase)
+							remD := e.loadG(e.alloc.ValLoc[e.cntVal], arm64.X12)
+							e.a.LDR(arm64.X13, a64Ctx, jitCtxOptOuterRem)
+							e.a.ADD(arm64.X12, remD, arm64.X13)
+							e.a.SUBImm(arm64.X12, arm64.X12, 1)
+							e.c.storeReg(a, arm64.X12, arm64.XZR)
+							e.emitStoreForStepAndIdx(a)
+						}
+						e.emitMaterializeVars(false)
+						e.a.B(e.c.pcLabels[inCopy.DeoptPC])
+					})
+				} else {
+					e.a.BCond(arm64.HS, e.deopt)
+				}
 			}
 			valR := e.loadG(e.alloc.ValLoc[in.Args[2]], arm64.X15)
 			e.a.STRBReg(valR, baseR, arm64.X14)
