@@ -209,7 +209,44 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 		}
 	}
 
-	// 4. Identify small pure leaf Lua callees, intrinsics (via upval or OP_MOVE local chain),
+	// 4. Apply optional offline PGO compile hints (guarded by bytecode SHA-256 + live priority).
+	// Live runtime observations always win over PGO hints; all emitted guards remain intact.
+	if s.jit != nil && s.jit.pgo != nil {
+		if hint := s.jit.pgo.lookup(p); hint != nil {
+			if hint.ObservedNatives != 0 {
+				fb.ObservedNatives |= hint.ObservedNatives
+				if bp.nativeCallHits < jitNativeHintThreshold {
+					bp.nativeCallHits = jitNativeHintThreshold
+				}
+			}
+			for slot, ak := range hint.ArrKinds {
+				if int(slot) >= int(bp.maxStack) || !validPGOArrKind(ak) {
+					continue
+				}
+				if fb.ArrKinds != nil && fb.ArrKinds[slot] != 0 {
+					continue
+				}
+				if fb.ArrKinds == nil {
+					fb.ArrKinds = make(map[uint8]uint8, len(hint.ArrKinds))
+				}
+				fb.ArrKinds[slot] = ak
+			}
+			for uv, ak := range hint.UpvalArrs {
+				if cl == nil || uv < 0 || uv >= int(cl.nUpvals) || !validPGOArrKind(ak) {
+					continue
+				}
+				if fb.UpvalArrs != nil && fb.UpvalArrs[uv] != 0 {
+					continue
+				}
+				if fb.UpvalArrs == nil {
+					fb.UpvalArrs = make(map[int]uint8, len(hint.UpvalArrs))
+				}
+				fb.UpvalArrs[uv] = ak
+			}
+		}
+	}
+
+	// 4b. Identify small pure leaf Lua callees, intrinsics (via upval or OP_MOVE local chain),
 	// and monomorphic OP_SELF method lookups inside loops.
 	for _, cand := range cands {
 		for pc := cand.BodyPC; pc < cand.EndPC; pc++ {
@@ -843,6 +880,9 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 		}
 	}
 
+	if s.jit != nil && s.jit.pgoRecord != nil {
+		s.jit.pgoRecord.recordProto(p, fb.ObservedNatives, fb.ArrKinds, fb.UpvalArrs, false, true)
+	}
 	return fb
 }
 

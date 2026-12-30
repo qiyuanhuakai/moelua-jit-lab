@@ -224,6 +224,8 @@ type jitState struct {
 	funcs           []*jitFunc          // indexed by protoIdx
 	singleByteRefs  *[256]arena.ObjRef  // lazy cache of 1-byte interned string ObjRefs for inline JIT string.sub(s,i,i)
 	errorWhereCache map[uint64]string   // (protoIdx<<32)|pc -> cached errorWhere(1) prefix for fast pcall(error, ...)
+	pgo             *PGOProfile         // optional imported offline PGO compile-hint profile
+	pgoRecord       *PGOProfile         // optional live PGO recording profile (only when tracking/SAVE enabled)
 }
 
 func (j *jitState) effectiveAlgFlags() ir.AlgFlags {
@@ -524,6 +526,7 @@ func (s *State) SetJITEnabled(enabled bool) {
 		s.mem.AdjustMetadata(jitStateHeaderBytes)
 	}
 	s.jit.enabled = true
+	s.jit.maybeLoadPGOFromEnv()
 }
 
 // JITEnabled reports whether the native JIT tier is currently active on this State.
@@ -549,6 +552,7 @@ func (s *State) SetJITSIMDEnabled(enabled bool) {
 
 func (s *State) closeJIT() {
 	if s.jit != nil {
+		s.maybeSavePGOToEnv()
 		s.jit.close(s)
 		s.jit = nil
 	}
