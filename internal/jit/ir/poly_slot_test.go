@@ -84,3 +84,51 @@ func TestGuardMetaIndexLeafLICM(t *testing.T) {
 		t.Fatalf("expected MatchPureAddFInv(acc=1, inv=2), got ok=%v acc=%d inv=%d", ok, accVar, invVal)
 	}
 }
+
+func TestMetaNewIndexIncAlgGating(t *testing.T) {
+	mk := func() *LoopRegion {
+		return &LoopRegion{
+			Kind:         LoopForInt,
+			HasConstStep: true,
+			ConstStep:    1,
+			Vars: []LoopVar{
+				{Slot: 1, Type: TInt, IsForIdx: true},
+			},
+			Preheader: []Inst{
+				{ID: 1, Op: OpUnboxTable, Type: TTable, Slot: 0},
+				{ID: 2, Op: OpUnboxFloat, Type: TFloat, Slot: 2},
+			},
+			Blocks: []*Block{
+				{
+					ID: 0,
+					Insts: []Inst{
+						{ID: 3, Op: OpGuardMetaNewIndexInc, Type: TUnknown, Args: [3]ValID{1, 2, NoVal}, NumArgs: 2, AuxU32: 11, AuxIdx: 0, ImmI: 0, ImmI2: 3, ImmU: 1},
+					},
+					Term: Term{Kind: TermBackedge},
+				},
+			},
+			NextVal: 4,
+		}
+	}
+	rOff := mk()
+	AnalyzeAlgPlan(rOff, 0, nil)
+	if rOff.MetaNewInc != nil {
+		t.Fatalf("expected MetaNewInc == nil when alg flags == 0")
+	}
+
+	rDry := mk()
+	sink := &AlgReport{}
+	AnalyzeAlgPlan(rDry, AlgDefault|AlgDryRun, sink)
+	if rDry.MetaNewInc != nil {
+		t.Fatalf("expected MetaNewInc == nil under AlgDryRun")
+	}
+	if sink.R1.Identified != 1 {
+		t.Fatalf("expected sink.R1.Identified == 1 under AlgDryRun, got %d", sink.R1.Identified)
+	}
+
+	rOn := mk()
+	AnalyzeAlgPlan(rOn, AlgEnabled|AlgR1ArithRed, nil)
+	if rOn.MetaNewInc == nil || rOn.MetaNewInc.Delta != 1 || rOn.MetaNewInc.Slot != 0 || rOn.MetaNewInc.Val != 2 || !rOn.MetaNewInc.ValIsFloat {
+		t.Fatalf("unexpected MetaNewInc plan: %+v", rOn.MetaNewInc)
+	}
+}

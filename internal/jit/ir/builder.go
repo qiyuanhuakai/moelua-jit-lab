@@ -3543,6 +3543,48 @@ func (b *loopBuilder) lowerSetField(blk *Block, tblSlot uint8, w bytecode.Instru
 	if !ok {
 		return false
 	}
+	if ic.IsMetaNewIndex {
+		args := [3]ValID{tblV, NoVal, NoVal}
+		numArgs := uint8(1)
+		if ic.MetaSlot >= 0 {
+			var valV ValID
+			if w.K() {
+				k := b.p.Consts[w.C()]
+				if k.Kind == bytecode.ConstFloat {
+					valV = b.emitPre(Inst{Op: OpConstFloat, Type: TFloat, ImmU: math.Float64bits(k.Float)})
+				} else if k.Kind == bytecode.ConstInt {
+					valV = b.emitPre(Inst{Op: OpConstInt, Type: TInt, ImmI: k.Int})
+				}
+			} else {
+				want := TUnknown
+				if ic.ValKind == FieldFloat {
+					want = TFloat
+				} else if ic.ValKind == FieldInt {
+					want = TInt
+				}
+				if v, rok := b.readSlot(blk, uint8(w.C()), want, pc); rok {
+					valV = v
+				}
+			}
+			if valV != NoVal && (b.valType(valV) == TFloat || b.valType(valV) == TInt) {
+				args[1] = valV
+				numArgs = 2
+			}
+		}
+		b.emitBody(blk, Inst{
+			Op:      OpGuardMetaNewIndexInc,
+			Type:    TUnknown,
+			Args:    args,
+			NumArgs: numArgs,
+			AuxU32:  ic.ShapeRef,
+			AuxIdx:  ic.MetaICSlot,
+			ImmI:    int64(ic.MetaSlot),
+			ImmI2:   int64(uint64(ic.MetaProtoIdx) | uint64(ic.MetaOwnShapeRef)<<32),
+			ImmU:    uint64(ic.MetaDelta),
+			DeoptPC: pc,
+		})
+		return true
+	}
 	objV := b.guardShapeObj(blk, tblV, ic.ShapeRef, pc)
 	var valV ValID
 	if w.K() {
@@ -3555,8 +3597,16 @@ func (b *loopBuilder) lowerSetField(blk *Block, tblSlot uint8, w bytecode.Instru
 			return false
 		}
 	} else {
+		want := TUnknown
+		if _, isCur := b.curSlot[uint8(w.C())]; !isCur && b.slotType[uint8(w.C())] == TUnknown {
+			if ic.ValKind == FieldFloat {
+				want = TFloat
+			} else if ic.ValKind == FieldInt {
+				want = TInt
+			}
+		}
 		var rok bool
-		valV, rok = b.readSlot(blk, uint8(w.C()), TUnknown, pc)
+		valV, rok = b.readSlot(blk, uint8(w.C()), want, pc)
 		if !rok {
 			return false
 		}

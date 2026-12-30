@@ -108,6 +108,77 @@ func TestJITPolyShapeAndNumFloatPUCParity(t *testing.T) {
 			debug.sethook()
 			return string.format("%.17g|%d", s, hooks > 0 and 1 or 0)
 		`},
+		{"meta_newindex_direct_and_invalidations", `
+			local function f(o, v, n)
+				for i = 1, n do o.x = v end
+			end
+			local hits = 0
+			local o = setmetatable({}, {__newindex = function(t, k, v) hits = hits + 1 end})
+			f(o, 1.5, 20000)
+			local h1 = hits
+			-- Replace __newindex closure with delta = +3
+			setmetatable(o, {__newindex = function(t, k, v) hits = hits + 3 end})
+			f(o, 2.5, 1000)
+			local h2 = hits
+			-- Own non-nil slot must shadow __newindex!
+			rawset(o, "x", 9.0)
+			f(o, 7.5, 1000)
+			local h3 = hits
+			local xv = o.x
+			-- Negative delta via ADDI
+			o.x = nil
+			setmetatable(o, {__newindex = function(t, k, v) hits = hits - 2 end})
+			f(o, 5.5, 1000)
+			local h4 = hits
+			return string.format("%d|%d|%d|%.17g|%d|%s", h1, h2, h3, xv, h4, tostring(o.x))
+		`},
+		{"meta_newindex_transition_like_extra", `
+			local function f(o, v)
+				for i = 1, 4000 do o.x = v end
+			end
+			local tot = 0
+			for rep = 1, 4 do
+				local t = {x = 0.5}
+				f(t, 1.5); f(t, 2.5); f(t, 3.5)
+				local mid = t.x
+				local hits = 0
+				t.x = nil
+				setmetatable(t, {__newindex = function(o, k, v) hits = hits + 1 end})
+				f(t, 5.5)
+				assert(t.x == nil)
+				tot = tot + hits + (mid == 3.5 and 1 or 0)
+			end
+			return tostring(tot)
+		`},
+		{"meta_newindex_closed_upval_and_addk", `
+			local function make()
+				local c = 100
+				local o = setmetatable({}, {__newindex = function() c = c + 1000 end})
+				return o, function() return c end
+			end
+			local o, get = make()
+			for i = 1, 5000 do o.x = "non_numeric" end
+			return tostring(get()) .. "|" .. tostring(o.x)
+		`},
+		{"meta_newindex_int64_wrap_and_nonint_deopt", `
+			local c = math.maxinteger - 5
+			local o = setmetatable({}, {__newindex = function() c = c + 3 end})
+			for i = 1, 100 do o.x = 1 end
+			local wrapped = c
+			-- Turn counter into float so tag != tagInt must deopt cleanly!
+			c = 0.5
+			for i = 1, 50 do o.x = 1 end
+			return tostring(wrapped) .. "|" .. math.type(c) .. ":" .. tostring(c)
+		`},
+		{"meta_newindex_sethook_safe", `
+			local c = 0
+			local o = setmetatable({}, {__newindex = function() c = c + 1 end})
+			local hooks = 0
+			debug.sethook(function() hooks = hooks + 1 end, "", 100)
+			for i = 1, 200 do o.x = 1 end
+			debug.sethook()
+			return tostring(c) .. "|" .. (hooks > 0 and "1" or "0")
+		`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -540,7 +540,7 @@ func MatchSlotAddFInv(reg *LoopRegion) (SlotAddFInv, bool) {
 		}
 		defInst[in.ID] = in
 		switch in.Op {
-		case OpGuardShape, OpLoadSlotFloat, OpAddF:
+		case OpGuardShape, OpLoadSlotFloat, OpLoadSlotNumFloat, OpAddF:
 		case OpStoreSlotFloat:
 			if store != nil {
 				return SlotAddFInv{}, false
@@ -560,7 +560,7 @@ func MatchSlotAddFInv(reg *LoopRegion) (SlotAddFInv, bool) {
 	}
 	checkAdd := func(ldID, invID ValID) (SlotAddFInv, bool) {
 		ld := defInst[ldID]
-		if ld == nil || ld.Op != OpLoadSlotFloat || !preFlt[invID] || ld.AuxIdx != store.AuxIdx {
+		if ld == nil || (ld.Op != OpLoadSlotFloat && ld.Op != OpLoadSlotNumFloat) || !preFlt[invID] || ld.AuxIdx != store.AuxIdx {
 			return SlotAddFInv{}, false
 		}
 		obj1 := defInst[ld.Args[0]]
@@ -1269,7 +1269,7 @@ func markWrittenShapes(reg *LoopRegion) {
 
 func canDeoptMidLoop(in *Inst) bool {
 	switch in.Op {
-	case OpLoadArrTable, OpGuardShape, OpLoadSlotTable, OpGuardValArr, OpGuardSlotTag, OpGuardSlotCalleePro, OpGuardDynamicRange, OpGuardDynamicRangeLen, OpGuardNotAlias, OpUnboxStr, OpGuardStrLen, OpLoadStrByte:
+	case OpLoadArrTable, OpGuardShape, OpLoadSlotTable, OpGuardValArr, OpGuardSlotTag, OpGuardSlotCalleePro, OpGuardDynamicRange, OpGuardDynamicRangeLen, OpGuardNotAlias, OpUnboxStr, OpGuardStrLen, OpLoadStrByte, OpGuardMetaNewIndexInc:
 		return true
 	case OpGuardInnerPoll:
 		return in.ImmI != 0
@@ -1285,7 +1285,7 @@ func canDeoptMidLoop(in *Inst) bool {
 
 func mutatesState(op Op) bool {
 	switch op {
-	case OpSetVar, OpStoreClosedInt, OpStoreArrInt, OpStoreArrFlt, OpStoreArrGenericFlt, OpStoreArrBool, OpStoreSlotFloat, OpStoreSlotInt:
+	case OpSetVar, OpStoreClosedInt, OpStoreArrInt, OpStoreArrFlt, OpStoreArrGenericFlt, OpStoreArrBool, OpStoreSlotFloat, OpStoreSlotInt, OpGuardMetaNewIndexInc:
 		return true
 	}
 	return false
@@ -1556,7 +1556,7 @@ func runBlockCSE(reg *LoopRegion) {
 				}
 			case OpStoreClosedInt:
 				closedIntVal[in.Args[0]] = in.Args[1]
-			case OpStoreArrInt, OpStoreArrFlt, OpStoreArrGenericFlt, OpStoreArrBool, OpStoreSlotFloat, OpStoreSlotInt:
+			case OpStoreArrInt, OpStoreArrFlt, OpStoreArrGenericFlt, OpStoreArrBool, OpStoreSlotFloat, OpStoreSlotInt, OpGuardMetaNewIndexInc:
 				// Any memory store conservatively invalidates cached loads in this block
 				// because two Lua registers may alias the same backing Table at runtime.
 				clear(memSeen)

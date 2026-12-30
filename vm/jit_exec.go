@@ -103,7 +103,8 @@ func (s *State) maybeUpgradeTier2(cl *Closure, bp *boundProto, regs *[256]Value)
 	} else if old.tier != 2 || old.tier2Recompiles >= 2 ||
 		((old.depArrCount == 0 || !old.arrKindDrifted(s, cl, bp, regs)) &&
 			((bp.observedNatives&^old.observedNatives) == 0 || bp.nativeCallHits < jitNativeHintThreshold) &&
-			(old.hasMetaIndexPoly || !s.bpHasMetaIndexLeaf(bp))) {
+			(old.hasMetaIndexPoly || !s.bpHasMetaIndexLeaf(bp)) &&
+			(old.hasMetaNewIndexPoly || !s.bpHasMetaNewIndexLeaf(bp))) {
 		return old
 	}
 	pcTableBytes := int64(len(bp.proto.Code)) * int64(unsafe.Sizeof(uintptr(0)))
@@ -180,6 +181,9 @@ func (s *State) maybeUpgradeTier2(cl *Closure, bp *boundProto, regs *[256]Value)
 			shRef := arena.ObjRef(ff.ShapeRef)
 			if shRef != arena.NullRef && !slices.Contains(deps, shRef) {
 				deps = append(deps, shRef)
+			}
+			if ownRef := arena.ObjRef(ff.MetaOwnShapeRef); ownRef != arena.NullRef && !slices.Contains(deps, ownRef) {
+				deps = append(deps, ownRef)
 			}
 		}
 		for _, sc := range fb.SelfCalls {
@@ -266,7 +270,9 @@ func (s *State) maybeUpgradeTier2(cl *Closure, bp *boundProto, regs *[256]Value)
 	for _, ff := range fb.FieldICs {
 		if ff.IsMetaIndex || ff.MetaPoly {
 			f2.hasMetaIndexPoly = true
-			break
+		}
+		if ff.IsMetaNewIndex {
+			f2.hasMetaNewIndexPoly = true
 		}
 	}
 	f2.depArrKinds = depArrs
@@ -537,7 +543,8 @@ reloadFrame:
 				jf = s.maybeUpgradeTier2(ev.cl, ev.bp, regs)
 			} else if jf.tier == 2 && jf.tier2Recompiles < 2 &&
 				((jf.depArrCount > 0 && jf.arrKindDrifted(s, ev.cl, ev.bp, regs)) ||
-					(!jf.hasMetaIndexPoly && s.bpHasMetaIndexLeaf(ev.bp))) {
+					(!jf.hasMetaIndexPoly && s.bpHasMetaIndexLeaf(ev.bp)) ||
+					(!jf.hasMetaNewIndexPoly && s.bpHasMetaNewIndexLeaf(ev.bp))) {
 				jf = s.maybeUpgradeTier2(ev.cl, ev.bp, regs)
 			}
 			// Fast resume for hot Tier-2 self-contained loops: skip scanning active frames when

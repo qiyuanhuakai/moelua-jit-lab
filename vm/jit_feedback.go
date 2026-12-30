@@ -91,21 +91,32 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 				Slot:          uint16(ic.slot),
 				ConstIdxPlus1: uint16(p.Code[pc].C() + 1),
 			}
-			if op == bytecode.OP_GETFIELD && regs != nil {
-				bSlot := p.Code[pc].B()
-				if bSlot < int(bp.maxStack) && regs[bSlot].IsTable() {
-					if t := s.asTable(regs[bSlot]); t != nil && t.shapeRef == ic.shapeRef && int(ic.slot) < int(t.slotsLen) {
-						v := *t.slotPtr(s.arena, int(ic.slot))
-						switch {
-						case v.IsInt():
-							ff.ValKind = ir.FieldInt
-						case v.IsFloat():
-							ff.ValKind = ir.FieldFloat
-						case v.IsTable():
-							ff.ValKind = ir.FieldTable
-							if ft := s.asTable(v); ft != nil && ft.arrKind != arrEmpty {
-								ff.ArrKind = uint8(ft.arrKind)
+			if regs != nil {
+				if op == bytecode.OP_GETFIELD {
+					bSlot := p.Code[pc].B()
+					if bSlot < int(bp.maxStack) && regs[bSlot].IsTable() {
+						if t := s.asTable(regs[bSlot]); t != nil && t.shapeRef == ic.shapeRef && int(ic.slot) < int(t.slotsLen) {
+							v := *t.slotPtr(s.arena, int(ic.slot))
+							switch {
+							case v.IsInt():
+								ff.ValKind = ir.FieldInt
+							case v.IsFloat():
+								ff.ValKind = ir.FieldFloat
+							case v.IsTable():
+								ff.ValKind = ir.FieldTable
+								if ft := s.asTable(v); ft != nil && ft.arrKind != arrEmpty {
+									ff.ArrKind = uint8(ft.arrKind)
+								}
 							}
+						}
+					}
+				} else if op == bytecode.OP_SETFIELD && !p.Code[pc].K() {
+					cSlot := p.Code[pc].C()
+					if cSlot < int(bp.maxStack) {
+						if regs[cSlot].IsFloat() {
+							ff.ValKind = ir.FieldFloat
+						} else if regs[cSlot].IsInt() {
+							ff.ValKind = ir.FieldInt
 						}
 					}
 				}
@@ -135,6 +146,38 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 				if fb.FieldICs == nil {
 					fb.FieldICs = make(map[int]ir.FieldFeedback, 8)
 				}
+				// If poly holds a warmed own-slot shape, keep it as primary so polymorphic
+				// own-slot shapes + __index share one OpLoadSlotNumFloat + MetaIdxFallback region.
+				var polyOwnShape arena.ObjRef
+				var polyOwnSlot int32 = -1
+				if ic.polyRef != arena.NullRef && ic.polyCount > 0 {
+					poly := (*[4]polyEntry)(s.arena.PtrSmall(ic.polyRef))
+					for pi := range int(ic.polyCount) {
+						pe := &poly[pi]
+						if pe.kind == icOwnSlot && pe.shapeRef != arena.NullRef && pe.slot >= 0 {
+							polyOwnShape = pe.shapeRef
+							polyOwnSlot = pe.slot
+							break
+						}
+					}
+				}
+				if polyOwnShape != arena.NullRef {
+					fb.FieldICs[pc] = ir.FieldFeedback{
+						ShapeRef:      uint32(polyOwnShape),
+						Slot:          uint16(polyOwnSlot),
+						ValKind:       ir.FieldFloat,
+						ConstIdxPlus1: uint16(p.Code[pc].C() + 1),
+						MetaPoly:      true,
+						MetaShapeRef:  uint32(ic.shapeRef),
+						MetaICSlot:    int32(slot),
+						MetaPolyIdx:   -1,
+						MetaSlot:      ic.slot,
+						MetaProtoIdx:  s.asClosure(ic.val).protoIdx,
+						MetaConstBits: bits,
+						MetaIsFloat:   isFlt,
+					}
+					continue
+				}
 				vk := ir.FieldInt
 				if isFlt {
 					vk = ir.FieldFloat
@@ -151,6 +194,47 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 					MetaProtoIdx:  s.asClosure(ic.val).protoIdx,
 					MetaConstBits: bits,
 					MetaIsFloat:   isFlt,
+				}
+			}
+		} else if op == bytecode.OP_SETFIELD && ic.kind == icMetaNewIndex && ic.shapeRef != arena.NullRef && ic.epoch == s.protoEpoch && ic.val.IsClosure() {
+			if delta, okM := s.matchUpvalCounterIncClosure(ic.val); okM {
+				if fb.FieldICs == nil {
+					fb.FieldICs = make(map[int]ir.FieldFeedback, 8)
+				}
+				var vk uint8
+				if !p.Code[pc].K() && regs != nil {
+					cSlot := p.Code[pc].C()
+					if cSlot < int(bp.maxStack) {
+						if regs[cSlot].IsFloat() {
+							vk = ir.FieldFloat
+						} else if regs[cSlot].IsInt() {
+							vk = ir.FieldInt
+						}
+					}
+				}
+				var ownShape arena.ObjRef
+				if ic.slot >= 0 && ic.polyRef != arena.NullRef && ic.polyCount > 0 {
+					poly := (*[4]polyEntry)(s.arena.PtrSmall(ic.polyRef))
+					for pi := range int(ic.polyCount) {
+						pe := &poly[pi]
+						if pe.kind == icOwnSlot && pe.shapeRef != arena.NullRef && pe.slot == ic.slot {
+							ownShape = pe.shapeRef
+							break
+						}
+					}
+				}
+				fb.FieldICs[pc] = ir.FieldFeedback{
+					ShapeRef:        uint32(ic.shapeRef),
+					ValKind:         vk,
+					ConstIdxPlus1:   uint16(p.Code[pc].C() + 1),
+					IsMetaNewIndex:  true,
+					MetaShapeRef:    uint32(ic.shapeRef),
+					MetaOwnShapeRef: uint32(ownShape),
+					MetaICSlot:      int32(slot),
+					MetaPolyIdx:     -1,
+					MetaSlot:        ic.slot,
+					MetaProtoIdx:    s.asClosure(ic.val).protoIdx,
+					MetaDelta:       delta,
 				}
 			}
 		}
@@ -1228,6 +1312,97 @@ func (s *State) matchPureConstReturnClosure(v Value) (bits uint64, isFloat bool,
 		return 0, false, false
 	}
 	return bits, isFloat, true
+}
+
+// matchUpvalCounterIncClosure reports whether v is a single-upvalue non-vararg Lua closure
+// whose body increments or decrements upvalue[0] by a constant integer (`uv = uv + delta`)
+// and returns zero values.
+func (s *State) matchUpvalCounterIncClosure(v Value) (delta int64, ok bool) {
+	if !v.IsClosure() {
+		return 0, false
+	}
+	cl := s.asClosure(v)
+	if cl == nil || int(cl.protoIdx) >= len(s.protos) {
+		return 0, false
+	}
+	bp := s.protos[cl.protoIdx]
+	if bp == nil || bp.proto == nil {
+		return 0, false
+	}
+	p := bp.proto
+	if len(p.Upvalues) != 1 || p.IsVararg() || len(p.Code) < 4 {
+		return 0, false
+	}
+	w0 := p.Code[0]
+	if w0.Op() != bytecode.OP_GETUPVAL || w0.B() != 0 {
+		return 0, false
+	}
+	r := w0.A()
+	w1 := p.Code[1]
+	if w1.B() != r {
+		return 0, false
+	}
+	rd := w1.A()
+	idx := 2
+	switch w1.Op() {
+	case bytecode.OP_ADDI:
+		delta = int64(w1.SC())
+		if idx < len(p.Code) && p.Code[idx].Op() == bytecode.OP_MMBINI {
+			idx++
+		}
+	case bytecode.OP_ADDK:
+		kc := w1.C()
+		if kc >= len(p.Consts) || p.Consts[kc].Kind != bytecode.ConstInt {
+			return 0, false
+		}
+		delta = p.Consts[kc].Int
+		if idx < len(p.Code) && p.Code[idx].Op() == bytecode.OP_MMBINK {
+			idx++
+		}
+	default:
+		return 0, false
+	}
+	if idx+1 >= len(p.Code) {
+		return 0, false
+	}
+	wSet := p.Code[idx]
+	if wSet.Op() != bytecode.OP_SETUPVAL || wSet.A() != rd || wSet.B() != 0 {
+		return 0, false
+	}
+	wRet := p.Code[idx+1]
+	switch wRet.Op() {
+	case bytecode.OP_RETURN0:
+	case bytecode.OP_RETURN:
+		if wRet.B() != 1 {
+			return 0, false
+		}
+	default:
+		return 0, false
+	}
+	return delta, true
+}
+
+// bpHasMetaNewIndexLeaf reports whether bp has any warmed icMetaNewIndex entry
+// referencing a pure upvalue-counter increment closure eligible for Tier-2 inlining.
+func (s *State) bpHasMetaNewIndexLeaf(bp *boundProto) bool {
+	if bp == nil || bp.proto == nil || len(bp.icSlots) == 0 || len(bp.ic) == 0 {
+		return false
+	}
+	for pc, slot := range bp.icSlots {
+		if slot < 0 || int(slot) >= len(bp.ic) || pc >= len(bp.proto.Code) {
+			continue
+		}
+		if bp.proto.Code[pc].Op() != bytecode.OP_SETFIELD {
+			continue
+		}
+		ic := &bp.ic[slot]
+		if ic.kind == icMetaNewIndex && ic.shapeRef != arena.NullRef && ic.epoch == s.protoEpoch && ic.val.IsClosure() {
+			if _, ok := s.matchUpvalCounterIncClosure(ic.val); ok {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // bpHasMetaIndexLeaf reports whether bp has any warmed icMetaIndex entry (primary or poly)

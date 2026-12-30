@@ -887,6 +887,32 @@ func AnalyzeAlgPlan(reg *LoopRegion, flags AlgFlags, sink *AlgReport) {
 			}
 			return
 		}
+		if flags&AlgR1ArithRed != 0 {
+			if mni := matchMetaNewIndexInc(reg); mni != nil {
+				summary := fmt.Sprintf("R1(MetaNewIndexInc): slot=%d delta=%d", mni.Slot, mni.Delta)
+				if sink != nil {
+					sink.R1.Identified++
+				}
+				if flags&AlgDryRun != 0 {
+					dec := &AlgDecision{EntryPC: reg.EntryPC, Kind: AlgR1IntArithRed, Accepted: false, Reason: AlgRejectDryRun, Summary: summary, CompileNs: time.Since(t0).Nanoseconds()}
+					reg.AlgDiag = dec
+					if sink != nil {
+						sink.RecordDecision(*dec)
+						sink.R1.CompileNs += uint64(dec.CompileNs)
+					}
+					return
+				}
+				mni.Trace = flags&AlgTrace != 0
+				reg.MetaNewInc = mni
+				dec := &AlgDecision{EntryPC: reg.EntryPC, Kind: AlgR1IntArithRed, Accepted: true, Reason: AlgRejectNone, Summary: summary, CompileNs: time.Since(t0).Nanoseconds()}
+				reg.AlgDiag = dec
+				if sink != nil {
+					sink.RecordDecision(*dec)
+					sink.R1.CompileNs += uint64(dec.CompileNs)
+				}
+				return
+			}
+		}
 	}
 	if reg.Vec == nil && len(reg.Vars) == 2 {
 		if tryAnalyzePeriodicStrByte(reg, flags, sink, t0) {
@@ -1076,6 +1102,65 @@ func AnalyzeAlgPlan(reg *LoopRegion, flags AlgFlags, sink *AlgReport) {
 		}
 	}
 	_ = ctx
+}
+
+func matchMetaNewIndexInc(reg *LoopRegion) *MetaNewIndexPlan {
+	if reg == nil || reg.Kind != LoopForInt || reg.Vec != nil || reg.HasInnerFor || reg.HasInnerWhile {
+		return nil
+	}
+	if len(reg.Blocks) != 1 || reg.Blocks[0].Term.Kind != TermBackedge {
+		return nil
+	}
+	if !reg.HasConstStep || (reg.ConstStep != 1 && reg.ConstStep != -1) || len(reg.Vars) != 1 || !reg.Vars[0].IsForIdx {
+		return nil
+	}
+	preTbl := make(map[ValID]bool, 4)
+	preType := make(map[ValID]Type, 8)
+	for i := range reg.Preheader {
+		pi := &reg.Preheader[i]
+		if pi.Dead {
+			continue
+		}
+		preType[pi.ID] = pi.Type
+		if pi.Op == OpUnboxTable {
+			preTbl[pi.ID] = true
+		}
+	}
+	var mni *Inst
+	for i := range reg.Blocks[0].Insts {
+		in := &reg.Blocks[0].Insts[i]
+		if in.Dead {
+			continue
+		}
+		if in.Op != OpGuardMetaNewIndexInc || mni != nil {
+			return nil
+		}
+		mni = in
+	}
+	if mni == nil || !preTbl[mni.Args[0]] {
+		return nil
+	}
+	valID := NoVal
+	valIsFloat := false
+	if mni.NumArgs >= 2 && mni.Args[1] != NoVal {
+		vt := preType[mni.Args[1]]
+		if vt != TFloat && vt != TInt {
+			return nil
+		}
+		valID = mni.Args[1]
+		valIsFloat = vt == TFloat
+	}
+	return &MetaNewIndexPlan{
+		TblVal:     mni.Args[0],
+		Val:        valID,
+		ValIsFloat: valIsFloat,
+		ShapeRef:    mni.AuxU32,
+		OwnShapeRef: uint32(uint64(mni.ImmI2) >> 32),
+		ICSlot:      mni.AuxIdx,
+		Slot:        int32(mni.ImmI),
+		ProtoIdx:    uint32(mni.ImmI2),
+		Delta:       int64(mni.ImmU),
+	}
 }
 
 func isZeroBodyLoopAlg(reg *LoopRegion) bool {

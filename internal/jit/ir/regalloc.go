@@ -609,7 +609,7 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 			if in.Type == TUnknown || in.Op == OpSetVar || in.Op == OpStoreClosedInt || in.Op == OpGuardSlotTag || in.Op == OpGuardSlotCalleePro ||
 				in.Op == OpGuardInnerPoll || in.Op == OpGuardDynamicRange || in.Op == OpGuardDynamicRangeLen || in.Op == OpGuardNotAlias ||
 				in.Op == OpStoreArrInt || in.Op == OpStoreArrFlt || in.Op == OpStoreArrGenericFlt || in.Op == OpStoreArrBool ||
-				in.Op == OpStoreSlotFloat || in.Op == OpStoreSlotInt {
+				in.Op == OpStoreSlotFloat || in.Op == OpStoreSlotInt || in.Op == OpGuardMetaNewIndexInc {
 				continue
 			}
 			if in.Op == OpLoadArrLen && in.Args[0] != NoVal && (res.LenLoc[in.Args[0]].Phys >= 0 || res.LenLoc[in.Args[0]].Spill >= 0) {

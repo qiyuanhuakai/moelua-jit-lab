@@ -122,8 +122,9 @@ type jitFunc struct {
 	tier2Recompiles uint8          // bounded count of Tier-2 array-kind drift / native-hint recompiles
 	depArrCount     uint8          // valid entries in depArrKinds
 	tier2Polls      uint8          // consecutive clean self-contained polls before widening to jitTier2PollInterval
-	observedNatives  uint16         // bitmask of static-native call hints baked into this compiled code
-	hasMetaIndexPoly bool           // true when compiled with guarded pure leaf __index feedback
+	observedNatives     uint16 // bitmask of static-native call hints baked into this compiled code
+	hasMetaIndexPoly    bool   // true when compiled with guarded pure leaf __index feedback
+	hasMetaNewIndexPoly bool   // true when compiled with guarded pure leaf __newindex feedback
 }
 
 const (
