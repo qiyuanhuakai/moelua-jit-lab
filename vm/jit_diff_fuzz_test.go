@@ -577,6 +577,110 @@ func genR6DiffCases(rng *rand.Rand) []diffCase {
 		for i = 70000, 1, -2 do a[(i % 8) + 1] = i end
 		return table.concat(a, ",")`)
 
+	// R7 generalized periodic sequence reduction cases (non-pow2/pow2/runtime P, stride, ops, wraparound, counterexamples).
+	addR7 := func(name, src string) {
+		cases = append(cases, diffCase{name: "r7_" + name, src: src})
+	}
+	for _, p := range []int{3, 5, 7, 11, 31, 251} {
+		addR7(fmt.Sprintf("arr_sum_P%d", p), fmt.Sprintf(`
+			local a = {}
+			for i = 1, %d do a[i] = (i * 17) %% 101 - 50 end
+			local s = 0
+			for i = 1, 30000 do s = s + a[((i - 1) %% %d) + 1] end
+			return s`, p, p))
+	}
+	addR7("arr_sum_P16_mask_rev", `
+		local a = {}
+		for i = 1, 16 do a[i] = i * 9 - 40 end
+		local s = 0
+		for i = 30000, 1, -1 do s = s + a[((i - 1) & 15) + 1] end
+		return s`)
+	addR7("arr_sum_P7_stride3", `
+		local a = {3, 7, 11, 13, 17, 19, 23}
+		local s = 0
+		for i = 1, 30000, 3 do s = s + a[((i - 1) % 7) + 1] end
+		return s`)
+	addR7("arr_sum_P7_negstride3", `
+		local a = {3, 7, 11, 13, 17, 19, 23}
+		local s = 0
+		for i = 30000, 1, -3 do s = s + a[((i - 1) % 7) + 1] end
+		return s`)
+	addR7("arr_sum_runtime_P13", `
+		local function run(a, p, n)
+			local s = 0
+			for i = 1, n do s = s + a[((i - 1) % p) + 1] end
+			return s
+		end
+		local a = {}
+		for i = 1, 16 do a[i] = i * 5 - 20 end
+		return run(a, 13, 25000)`)
+	addR7("arr_xor_P5", `
+		local a = {}
+		for i = 1, 5 do a[i] = (1 << i) * 3 - 1 end
+		local x = 99
+		for i = 1, 30001 do x = x ~ a[((i - 1) % 5) + 1] end
+		return x`)
+	addR7("arr_min_P7", `
+		local a = {}
+		for i = 1, 7 do a[i] = (i * 19) % 41 - 20 end
+		local m = 999
+		for i = 1, 30000 do
+			local v = a[((i - 1) % 7) + 1]
+			if v < m then m = v end
+		end
+		return m`)
+	addR7("arr_max_P7", `
+		local a = {}
+		for i = 1, 7 do a[i] = (i * 19) % 41 - 20 end
+		local m = -999
+		for i = 1, 30000 do
+			local v = a[((i - 1) % 7) + 1]
+			if v > m then m = v end
+		end
+		return m`)
+	addR7("strbyte_xor_P7_rev", `
+		local s = "PeriodicR7!"
+		local sb = string.byte
+		local x = 0
+		for i = 30000, 1, -1 do x = x ~ sb(s, ((i - 1) % 7) + 1) end
+		return x`)
+	addR7("arr_float_sum_exact", `
+		local a = {}
+		for i = 1, 7 do a[i] = (i % 2 == 0) and -i or i end
+		local s = 0.0
+		for i = 1, 30000 do s = s + a[((i - 1) % 7) + 1] end
+		return s`)
+	addR7("arr_float_sum_negzero", `
+		local a = {}
+		for i = 1, 7 do a[i] = 0 end
+		local s = -0.0
+		for i = 1, 10000 do s = s + a[((i - 1) % 7) + 1] end
+		return string.format("%q", tostring(s))`)
+	addR7("arr_wrap_nonpow2", `
+		local a = {1, 2, 3, 4, 5, 6, 7}
+		local s = 0
+		local lo = math.maxinteger - 3000
+		local hi = math.maxinteger
+		for i = lo, hi do s = s + a[((i - 1) % 7) + 1] end
+		return s`)
+	addR7("arr_wrap_pow2", `
+		local a = {1, 2, 3, 4, 5, 6, 7, 8}
+		local s = 0
+		local lo = math.maxinteger - 3000
+		local hi = math.maxinteger
+		for i = lo, hi do s = s + a[((i - 1) & 7) + 1] end
+		return s`)
+	addR7("neg_mt_arr", `
+		local a = setmetatable({1, 2, 3}, {__index = function() return 7 end})
+		local s = 0
+		for i = 1, 3000 do s = s + a[((i - 1) % 5) + 1] end
+		return s`)
+	addR7("neg_decimal_arr", `
+		local a = {0.1, 0.2, 0.3, 0.4, 0.5}
+		local s = 0.0
+		for i = 1, 3000 do s = s + a[((i - 1) % 5) + 1] end
+		return s`)
+
 	return cases
 }
 
@@ -793,13 +897,19 @@ func TestJITDifferentialFuzzAndMissedOpts(t *testing.T) {
 		if offRep.R6.Emitted != 0 || offRep.R6.Executed != 0 {
 			t.Fatalf("%s jit(alg=off) unexpectedly emitted/executed R6: %+v", tc.name, offRep.R6)
 		}
-		if strings.HasPrefix(tc.name, "r6_") {
+		if offRep.R7.Emitted != 0 || offRep.R7.Executed != 0 {
+			t.Fatalf("%s jit(alg=off) unexpectedly emitted/executed R7: %+v", tc.name, offRep.R7)
+		}
+		if strings.HasPrefix(tc.name, "r6_") || strings.HasPrefix(tc.name, "r7_") {
 			jitDry, dryRep, _, derr := runMoeLuaDiffCase(tc.src, true, ir.AlgDefault|ir.AlgDryRun|ir.AlgTrace, nil, true, false)
 			if derr != nil {
 				t.Fatalf("%s jit(alg=dry) error: %v", tc.name, derr)
 			}
 			if dryRep.R6.Emitted != 0 || dryRep.R6.Executed != 0 {
 				t.Fatalf("%s jit(alg=dry) unexpectedly emitted/executed R6: %+v", tc.name, dryRep.R6)
+			}
+			if dryRep.R7.Emitted != 0 || dryRep.R7.Executed != 0 {
+				t.Fatalf("%s jit(alg=dry) unexpectedly emitted/executed R7: %+v", tc.name, dryRep.R7)
 			}
 			if jitDry != interp {
 				t.Errorf("MISMATCH %s jit_dry=%+v vs interp=%+v", tc.name, jitDry, interp)
@@ -841,7 +951,7 @@ func TestJITDifferentialFuzzAndMissedOpts(t *testing.T) {
 			name string
 			st   ir.AlgRuleStats
 		}{
-			{"R1", rep.R1}, {"R2", rep.R2}, {"R3", rep.R3}, {"R4", rep.R4}, {"R5", rep.R5}, {"R6", rep.R6},
+			{"R1", rep.R1}, {"R2", rep.R2}, {"R3", rep.R3}, {"R4", rep.R4}, {"R5", rep.R5}, {"R6", rep.R6}, {"R7", rep.R7},
 		} {
 			emittedByRule[pair.name] += pair.st.Emitted
 			execByRule[pair.name] += pair.st.Executed
@@ -896,5 +1006,8 @@ func TestJITDifferentialFuzzAndMissedOpts(t *testing.T) {
 	}
 	if emittedByRule["R6"] == 0 || execByRule["R6"] == 0 {
 		t.Fatalf("expected R6 emitted>0 and executed>0, got emitted=%d executed=%d", emittedByRule["R6"], execByRule["R6"])
+	}
+	if emittedByRule["R7"] == 0 || execByRule["R7"] == 0 {
+		t.Fatalf("expected R7 emitted>0 and executed>0, got emitted=%d executed=%d", emittedByRule["R7"], execByRule["R7"])
 	}
 }
