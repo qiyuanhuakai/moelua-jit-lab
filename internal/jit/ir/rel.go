@@ -1042,10 +1042,22 @@ func runRelOpt(reg *LoopRegion) RelStats {
 			edgeOut[bi][0] = m
 			if reg.HasInnerFor && bi == 1 && blk.Term.Succ[0] == 2 {
 				nestedB2Inv = m.cloneWith(&slab)
-				// Clear innerIdx var since it advances inside b2, keeping dynamic range facts on lo/hi/arrLen.
-				// Wait: OpGuardDynamicRange already bounded lo, hi <= arrLen; innerIdx is set in b0.
-				// Re-check loN <= innerIdx <= hiN inside b2: only safe if lo/hi are immutable in b2
-				// (which is true in buildNestedFor!).
+				// Clear any variable written in the inner loop (blocks >= 2)
+				// since b2 executes repeatedly on the inner backedge.
+				for bj := 2; bj < numBlk; bj++ {
+					ib := reg.Blocks[bj]
+					if ib == nil {
+						continue
+					}
+					for k := range ib.Insts {
+						ii := &ib.Insts[k]
+						if !ii.Dead && ii.Op == OpSetVar {
+							if vn, okV := varNode[int(ii.AuxIdx)]; okV {
+								nestedB2Inv.clearNode(vn)
+							}
+						}
+					}
+				}
 			}
 		case TermCondBr:
 			condInst := defs[blk.Term.CondVal]
