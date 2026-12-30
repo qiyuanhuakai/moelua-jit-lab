@@ -194,6 +194,7 @@ type a64Baseline struct {
 	optLoops    []*a64OptLoopRef
 	optByEntry  map[int]*a64OptLoopRef
 	optByEnd    map[int]*a64OptLoopRef
+	jumpTargets []bool
 	algFlags    ir.AlgFlags
 	algSink     *ir.AlgReport
 }
@@ -209,10 +210,11 @@ func compileBaselineNativeWithBudget(bp *boundProto, fb *ir.Feedback, canPublish
 		return nil, fmt.Errorf("jit/arm64: empty proto")
 	}
 	c := &a64Baseline{
-		a:         arm64.New(max(64, n*8)),
-		bp:        bp,
-		code:      code,
-		callHints: scanStaticCallHints(bp.proto, fb),
+		a:           arm64.New(max(64, n*8)),
+		bp:          bp,
+		code:        code,
+		jumpTargets: buildJumpTargets(code),
+		callHints:   scanStaticCallHints(bp.proto, fb),
 		pcLabels:  make([]arm64.Label, n+1),
 		pcOffsets: make([]int, n),
 		coldMap:   make(map[int]arm64.Label, 16),
@@ -3058,6 +3060,11 @@ func (c *a64Baseline) emitNewTable(ipc int, w bytecode.Instruction) {
 	}
 
 	if bufElems == 0 {
+		if nFields, icSlots, ops, ok := matchPreShapedNewTable(c.bp, c.jumpTargets, ipc, 0); ok {
+			lNormal := c.a.NewLabel()
+			c.emitPreShapedNewTable(ipc, w.A(), 0, nFields, icSlots, ops, lNormal)
+			c.a.Bind(lNormal)
+		}
 		c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperNewTblSmall)
 		c.a.BLR(arm64.X16)
 		c.a.CBZ(arm64.X0, c.cold(ipc))
@@ -3071,6 +3078,13 @@ func (c *a64Baseline) emitNewTable(ipc int, w bytecode.Instruction) {
 	if bufSize > arena.MaxSmallSize {
 		c.a.B(c.cold(ipc))
 		return
+	}
+	if isArr == 0 {
+		if nFields, icSlots, ops, ok := matchPreShapedNewTable(c.bp, c.jumpTargets, ipc, bufElems); ok {
+			lNormal := c.a.NewLabel()
+			c.emitPreShapedNewTable(ipc, w.A(), bufElems, nFields, icSlots, ops, lNormal)
+			c.a.Bind(lNormal)
+		}
 	}
 	bufCls, bufNeed, bufWords, bufWordsInv := arena.ClassInfo(bufSize)
 	packed := uint64(bufCls) | (uint64(isArr) << 8) | (uint64(bufWords) << 16) | (uint64(bufElems) << 32)
@@ -3087,6 +3101,80 @@ func (c *a64Baseline) emitNewTable(ipc int, w bytecode.Instruction) {
 	c.a.ADDImm(arm64.X10, arm64.X10, uint32(w.A()+1))
 	c.a.STR(arm64.X10, arm64.X9, jitThTop)
 	c.a.B(c.pcLabels[ipc+2])
+}
+
+// emitPreShapedNewTable guards the consecutive icAddSlot chain starting from rootShapeRef
+// and verifies non-constant values are non-nil. On hit it allocates the Table directly,
+// stamps finalShapeRef + slotsLen, writes all field slots inline (no write barrier needed
+// because the fresh Table is white), and skips straight to ipc+2+nFields.
+func (c *a64Baseline) emitPreShapedNewTable(ipc, dstReg, bufElems, nFields int, icSlots [4]int32, ops [4]bytecode.Instruction, lNormal arm64.Label) {
+	c.a.LDR(arm64.X8, a64Ctx, jitCtxIC)
+	c.a.CBZ(arm64.X8, lNormal)
+	c.a.LDRW(arm64.X9, a64Ctx, jitCtxRootShapeRef)
+	for j := 0; j < nFields; j++ {
+		off := icSlots[j] * jitICSize
+		c.a.MOVImm32(arm64.X11, uint32(off))
+		c.a.ADD(arm64.X11, arm64.X8, arm64.X11)
+		c.a.LDRB(arm64.X10, arm64.X11, jitICKind)
+		c.a.CMPImm(arm64.X10, uint32(icAddSlot))
+		c.a.BCond(arm64.NE, lNormal)
+		c.a.LDRW(arm64.X10, arm64.X11, jitICShapeRef)
+		c.a.CMPW(arm64.X9, arm64.X10)
+		c.a.BCond(arm64.NE, lNormal)
+		c.a.LDRW(arm64.X10, arm64.X11, jitICSlot)
+		c.a.CMPImm(arm64.X10, uint32(j))
+		c.a.BCond(arm64.NE, lNormal)
+		c.a.LDRW(arm64.X9, arm64.X11, jitICTargetShape)
+		c.a.CBZ(arm64.X9, lNormal)
+	}
+	for j := 0; j < nFields; j++ {
+		wp := ops[j]
+		if !wp.K() {
+			c.loadReg(wp.C(), arm64.X10, arm64.X11)
+			c.a.CMPImm(arm64.X11, uint32(tagNil))
+			c.a.BCond(arm64.EQ, lNormal)
+		}
+	}
+	c.a.STRW(arm64.X9, a64Ctx, jitCtxOptSpill+40)
+	if bufElems == 0 {
+		c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperNewTblSmall)
+		c.a.BLR(arm64.X16)
+		c.a.CBZ(arm64.X0, c.cold(ipc))
+	} else {
+		bufCls, bufNeed, bufWords, bufWordsInv := arena.ClassInfo(bufElems * int(jitValSize))
+		packed := uint64(bufCls) | (uint64(bufWords) << 16) | (uint64(bufElems) << 32)
+		c.a.MOVImm64(arm64.X0, packed)
+		c.a.MOVImm32(arm64.X1, uint32(bufNeed))
+		c.a.MOVImm32(arm64.X2, bufWordsInv)
+		c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperNewTblBuf)
+		c.a.BLR(arm64.X16)
+		c.a.CBZ(arm64.X0, c.cold(ipc))
+	}
+	c.a.MOV(arm64.X15, arm64.X7) // *Table
+	c.a.LDRW(arm64.X9, a64Ctx, jitCtxOptSpill+40)
+	c.a.STRW(arm64.X9, arm64.X15, jitTblShapeRef)
+	c.a.MOVZ(arm64.X9, uint16(nFields), 0)
+	c.a.STRB(arm64.X9, arm64.X15, jitTblSlotsLen)
+	c.a.MOVZ(arm64.X1, uint16(tagTable), 0)
+	c.storeReg(dstReg, arm64.X0, arm64.X1)
+	if bufElems > 0 {
+		c.a.LDR(arm64.X9, a64Ctx, jitCtxTh)
+		c.a.LDR(arm64.X10, a64Ctx, jitCtxBase)
+		c.a.ADDImm(arm64.X10, arm64.X10, uint32(dstReg+1))
+		c.a.STR(arm64.X10, arm64.X9, jitThTop)
+		c.a.LDRW(arm64.X9, arm64.X15, jitTblStorageRef)
+		c.emitResolveSmall(arm64.X9, arm64.X15, arm64.X10) // X15 = *slots[0]
+	}
+	baseOff := int32(jitTblInlineSlots)
+	if bufElems > 0 {
+		baseOff = 0
+	}
+	for j := 0; j < nFields; j++ {
+		wp := ops[j]
+		c.loadRegOrConst(wp.K(), wp.C(), arm64.X9, arm64.X10)
+		c.a.STP(arm64.X9, arm64.X10, arm64.X15, baseOff+int32(j)*16)
+	}
+	c.a.B(c.pcLabels[ipc+2+nFields])
 }
 
 // emitNewTblSmallHelper allocates a small inline-slot Table (bufElems == 0).

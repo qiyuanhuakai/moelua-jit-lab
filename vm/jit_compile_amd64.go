@@ -175,6 +175,7 @@ type x64Baseline struct {
 	optLoops    []*x64OptLoopRef
 	optByEntry  map[int]*x64OptLoopRef
 	optByEnd    map[int]*x64OptLoopRef
+	jumpTargets []bool
 	algFlags    ir.AlgFlags
 	algSink     *ir.AlgReport
 }
@@ -190,9 +191,10 @@ func compileBaselineNativeWithBudget(bp *boundProto, fb *ir.Feedback, canPublish
 		return nil, fmt.Errorf("jit/amd64: empty proto")
 	}
 	c := &x64Baseline{
-		a:         amd64.New(max(256, n*32)),
-		bp:        bp,
-		code:      code,
+		a:           amd64.New(max(256, n*32)),
+		bp:          bp,
+		code:        code,
+		jumpTargets: buildJumpTargets(code),
 		callHints: scanStaticCallHints(bp.proto, fb),
 		pcLabels:  make([]amd64.Label, n+1),
 		pcOffsets: make([]int, n),
@@ -3187,6 +3189,11 @@ func (c *x64Baseline) emitNewTable(ipc int, w bytecode.Instruction) {
 	}
 
 	if bufElems == 0 {
+		if nFields, icSlots, ops, ok := matchPreShapedNewTable(c.bp, c.jumpTargets, ipc, 0); ok {
+			lNormal := c.a.NewLabel()
+			c.emitPreShapedNewTable(ipc, w.A(), 0, nFields, icSlots, ops, lNormal)
+			c.a.Bind(lNormal)
+		}
 		c.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxHelperNewTblSmall))
 		c.a.CALLReg(amd64.RCX)
 		c.a.TESTL(amd64.RAX, amd64.RAX)
@@ -3200,6 +3207,13 @@ func (c *x64Baseline) emitNewTable(ipc int, w bytecode.Instruction) {
 	if bufSize > arena.MaxSmallSize {
 		c.a.JMP(c.cold(ipc))
 		return
+	}
+	if isArr == 0 {
+		if nFields, icSlots, ops, ok := matchPreShapedNewTable(c.bp, c.jumpTargets, ipc, bufElems); ok {
+			lNormal := c.a.NewLabel()
+			c.emitPreShapedNewTable(ipc, w.A(), bufElems, nFields, icSlots, ops, lNormal)
+			c.a.Bind(lNormal)
+		}
 	}
 	bufCls, bufNeed, bufWords, bufWordsInv := arena.ClassInfo(bufSize)
 	packed := uint64(bufCls) | (uint64(isArr) << 8) | (uint64(bufWords) << 16) | (uint64(bufElems) << 32)
@@ -3217,6 +3231,80 @@ func (c *x64Baseline) emitNewTable(ipc int, w bytecode.Instruction) {
 	c.a.ADDQImm(amd64.RDX, int32(w.A()+1))
 	c.a.MOVQStore(amd64.BaseDisp(amd64.RCX, jitThTop), amd64.RDX)
 	c.a.JMP(c.pcLabels[ipc+2])
+}
+
+// emitPreShapedNewTable guards the consecutive icAddSlot chain starting from rootShapeRef
+// and verifies non-constant values are non-nil. On hit it allocates the Table directly,
+// stamps finalShapeRef + slotsLen, writes all field slots inline (no write barrier needed
+// because the fresh Table is white), and skips straight to ipc+2+nFields.
+func (c *x64Baseline) emitPreShapedNewTable(ipc, dstReg, bufElems, nFields int, icSlots [4]int32, ops [4]bytecode.Instruction, lNormal amd64.Label) {
+	c.a.MOVQLoad(amd64.R8, amd64.BaseDisp(x64Ctx, jitCtxIC))
+	c.a.TESTQ(amd64.R8, amd64.R8)
+	c.a.JCC(amd64.E, lNormal)
+	c.a.MOVLLoad(amd64.R9, amd64.BaseDisp(x64Ctx, jitCtxRootShapeRef))
+	for j := 0; j < nFields; j++ {
+		off := icSlots[j] * jitICSize
+		c.a.CMPBMemImm(amd64.BaseDisp(amd64.R8, off+jitICKind), uint8(icAddSlot))
+		c.a.JCC(amd64.NE, lNormal)
+		c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.R8, off+jitICShapeRef))
+		c.a.CMPL(amd64.R9, amd64.RCX)
+		c.a.JCC(amd64.NE, lNormal)
+		c.a.CMPLMemImm(amd64.BaseDisp(amd64.R8, off+jitICSlot), int32(j))
+		c.a.JCC(amd64.NE, lNormal)
+		c.a.MOVLLoad(amd64.R9, amd64.BaseDisp(amd64.R8, off+jitICTargetShape))
+		c.a.TESTL(amd64.R9, amd64.R9)
+		c.a.JCC(amd64.E, lNormal)
+	}
+	for j := 0; j < nFields; j++ {
+		wp := ops[j]
+		if !wp.K() {
+			c.a.CMPQMemImm(c.regTag(wp.C()), int32(tagNil))
+			c.a.JCC(amd64.E, lNormal)
+		}
+	}
+	// Save finalShapeRef across the allocator helper call (helper uses optSpill+0..16).
+	c.a.MOVLStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+40), amd64.R9)
+	if bufElems == 0 {
+		c.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxHelperNewTblSmall))
+		c.a.CALLReg(amd64.RCX)
+		c.a.TESTL(amd64.RAX, amd64.RAX)
+		c.a.JCC(amd64.E, c.cold(ipc))
+		c.a.MOVQ(amd64.RSI, amd64.R10) // *Table
+	} else {
+		bufCls, bufNeed, bufWords, bufWordsInv := arena.ClassInfo(bufElems * int(jitValSize))
+		packed := uint64(bufCls) | (uint64(bufWords) << 16) | (uint64(bufElems) << 32)
+		c.a.MOVImm64(amd64.RCX, packed)
+		c.a.MOVImm32(amd64.RDX, uint32(bufNeed))
+		c.a.MOVImm32(amd64.R8, bufWordsInv)
+		c.a.MOVQLoad(amd64.R11, amd64.BaseDisp(x64Ctx, jitCtxHelperNewTblBuf))
+		c.a.CALLReg(amd64.R11)
+		c.a.TESTL(amd64.RAX, amd64.RAX)
+		c.a.JCC(amd64.E, c.cold(ipc))
+		c.a.MOVQ(amd64.RSI, amd64.R9) // *Table
+	}
+	c.a.MOVLLoad(amd64.R9, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+40))
+	c.a.MOVLStore(amd64.BaseDisp(amd64.RSI, jitTblShapeRef), amd64.R9)
+	c.a.MOVBStoreImm8(amd64.BaseDisp(amd64.RSI, jitTblSlotsLen), uint8(nFields))
+	c.storeRegTagImm(dstReg, amd64.RAX, int32(tagTable))
+	if bufElems > 0 {
+		c.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxTh))
+		c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxBase))
+		c.a.ADDQImm(amd64.RDX, int32(dstReg+1))
+		c.a.MOVQStore(amd64.BaseDisp(amd64.RCX, jitThTop), amd64.RDX)
+		c.a.MOVLLoad(amd64.R9, amd64.BaseDisp(amd64.RSI, jitTblStorageRef))
+		c.emitResolveSmall(amd64.R9, amd64.RSI, amd64.RCX) // RSI = *slots[0]
+	}
+	baseOff := int32(jitTblInlineSlots)
+	if bufElems > 0 {
+		baseOff = 0
+	}
+	for j := 0; j < nFields; j++ {
+		wp := ops[j]
+		c.loadRegOrConst(wp.K(), wp.C(), amd64.RAX, amd64.RDX, amd64.RCX)
+		c.a.MOVQStore(amd64.BaseDisp(amd64.RSI, baseOff+int32(j)*16), amd64.RAX)
+		c.a.MOVQStore(amd64.BaseDisp(amd64.RSI, baseOff+int32(j)*16+8), amd64.RDX)
+	}
+	c.a.JMP(c.pcLabels[ipc+2+nFields])
 }
 
 // emitNewTblSmallHelper allocates a small inline-slot Table (bufElems == 0).
