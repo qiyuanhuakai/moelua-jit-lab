@@ -150,6 +150,9 @@ func (f *jitFunc) arrKindDrifted(s *State, cl *Closure, bp *boundProto, regs *[2
 				continue
 			}
 			if t := s.asTable(v); t != nil && t.arrKind != arrEmpty && t.arrKind != dep.kind {
+				if dep.kind == arrFloat && t.arrKind == arrGeneric && s.tryCompactGenericArrToFloat(t) {
+					continue
+				}
 				return true
 			}
 		} else {
@@ -165,6 +168,9 @@ func (f *jitFunc) arrKindDrifted(s *State, cl *Closure, bp *boundProto, regs *[2
 				continue
 			}
 			if t := s.asTable(v); t != nil && t.arrKind != arrEmpty && t.arrKind != dep.kind {
+				if dep.kind == arrFloat && t.arrKind == arrGeneric && s.tryCompactGenericArrToFloat(t) {
+					continue
+				}
 				return true
 			}
 		}

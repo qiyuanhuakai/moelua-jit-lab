@@ -151,8 +151,8 @@ func (s *State) maybeUpgradeTier2(cl *Closure, bp *boundProto, regs *[256]Value)
 	}
 	var depArrs [4]arrKindDep
 	var depArrCount uint8
-	if hasOptLoops && (len(fb.ArrKinds) > 0 || len(fb.UpvalArrs) > 0) {
-		arrList := make([]arrKindDep, 0, len(fb.ArrKinds)+len(fb.UpvalArrs))
+	if hasOptLoops && (len(fb.ArrKinds) > 0 || len(fb.UpvalArrs) > 0 || len(fb.EmptyArrSlots) > 0) {
+		arrList := make([]arrKindDep, 0, len(fb.ArrKinds)+len(fb.UpvalArrs)+len(fb.EmptyArrSlots))
 		for slot, ak := range fb.ArrKinds {
 			arrList = append(arrList, arrKindDep{idx: slot, kind: arrKind(ak)})
 		}
@@ -176,6 +176,18 @@ func (s *State) maybeUpgradeTier2(cl *Closure, bp *boundProto, regs *[256]Value)
 			}
 			return 0
 		})
+		if len(fb.EmptyArrSlots) > 0 {
+			emptySlots := make([]uint8, 0, len(fb.EmptyArrSlots))
+			for slot := range fb.EmptyArrSlots {
+				if _, exists := fb.ArrKinds[slot]; !exists {
+					emptySlots = append(emptySlots, slot)
+				}
+			}
+			slices.Sort(emptySlots)
+			for _, slot := range emptySlots {
+				arrList = append(arrList, arrKindDep{idx: slot, kind: arrEmpty})
+			}
+		}
 		for i := range min(len(arrList), len(depArrs)) {
 			depArrs[i] = arrList[i]
 			depArrCount++

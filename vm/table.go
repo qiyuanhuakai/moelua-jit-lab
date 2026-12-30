@@ -224,6 +224,39 @@ func (s *State) allocArrBufInTx(tx *arena.ReserveTx, elemSize, capElems int) (ar
 	return ref, nil
 }
 
+// tryCompactGenericArrToFloat compacts a dense all-float arrGeneric table
+// (no metatable, no hash part, 1 <= arrLen <= 4096) into an arrFloat slice
+// using exact IEEE-754 bits (preserving -0.0, NaN, Inf, subnormals).
+func (s *State) tryCompactGenericArrToFloat(t *Table) bool {
+	if t == nil || t.arrKind != arrGeneric || t.metaRef != arena.NullRef || t.hasHash() ||
+		t.arrLen == 0 || t.arrLen > 4096 || t.arrCap < t.arrLen || t.arrRef == arena.NullRef ||
+		s.memLimit > 0 || s.allocCanFail() {
+		return false
+	}
+	vals := arena.SliceFast[Value](s.arena, t.arrRef, 0, int(t.arrLen))
+	for i := range vals {
+		if !vals[i].IsFloat() {
+			return false
+		}
+	}
+	var tx arena.ReserveTx
+	newRef, err := s.allocArrBufInTx(&tx, 8, int(t.arrCap))
+	if err != nil {
+		tx.Release(&s.mem)
+		return false
+	}
+	defer tx.Release(&s.mem)
+	dst := arena.SliceFast[float64](s.arena, newRef, 0, int(t.arrCap))
+	for i := range vals {
+		dst[i] = math.Float64frombits(vals[i].bits)
+	}
+	s.arena.Free(t.arrRef)
+	t.arrRef = newRef
+	t.arrKind = arrFloat
+	t.hdr.Flags &^= tblFlagMayHaveNil
+	return true
+}
+
 // hashSizeFor returns the exact power-of-two hash node capacity for nrec entries
 // (mirroring PUC-Rio Lua 5.5.1 ltable.c:setnodevector: 0 if nrec <= 0, else 1 << ceilLog2(nrec)).
 func hashSizeFor(nrec int64) int {

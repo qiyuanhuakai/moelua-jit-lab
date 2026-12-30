@@ -82,7 +82,7 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 			}
 		}
 		for bi := hb; bi <= maxBack; bi++ {
-			if reg.Blocks[bi].Term.Kind != TermExit {
+			if reg.Blocks[bi].Term.Kind != TermExit && reg.Blocks[bi].Term.Kind != TermBackedge {
 				isInnerBlk[bi] = true
 			}
 		}
@@ -262,7 +262,9 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 	// Allocate pinned registers/spills for preheader values needed inside the body or loop control.
 	// Always keep free GPRs and FP regs for body temporaries & emitter scratch!
 	minBodyGPR := 3
-	if innerBlk != nil {
+	if reg.HasInnerWhile {
+		minBodyGPR = 2
+	} else if innerBlk != nil {
 		minBodyGPR = 1
 	}
 	const minBodyFP = 3

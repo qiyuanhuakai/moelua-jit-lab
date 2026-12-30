@@ -269,6 +269,9 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 				if t == nil {
 					continue
 				}
+				if t.arrKind == arrGeneric {
+					s.tryCompactGenericArrToFloat(t)
+				}
 				if t.arrKind == arrEmpty || t.arrLen == 0 {
 					if fb.EmptyArrSlots == nil {
 						fb.EmptyArrSlots = make(map[uint8]bool, 4)
