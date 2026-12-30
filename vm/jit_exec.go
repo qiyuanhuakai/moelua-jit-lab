@@ -91,7 +91,11 @@ func (s *State) maybeUpgradeTier2(cl *Closure, bp *boundProto, regs *[256]Value)
 		}
 		// Defer initial Tier-2 upgrade briefly when an OP_SELF IC inside a loop is still empty
 		// (e.g. poll fired during a setup loop before the method-call loop ran once).
-		if old.tier2Recompiles < 16 && bp.proto != nil {
+		// Do not block a loop-free proto that already hit jitNativeHintThreshold for a hot
+		// runtime-resolved static builtin (e.g. an untaken branch holding an empty OP_SELF IC).
+		hasHotLoopFreeNative := bp.proto != nil && !protoHasLoop(bp.proto) &&
+			bp.nativeCallHits >= jitNativeHintThreshold && bp.observedNatives != 0
+		if old.tier2Recompiles < 16 && bp.proto != nil && !hasHotLoopFreeNative {
 			for pc, slot := range bp.icSlots {
 				if slot >= 0 && int(slot) < len(bp.ic) && pc < len(bp.proto.Code) &&
 					bp.proto.Code[pc].Op() == bytecode.OP_SELF && bp.ic[slot].kind == icEmpty {
@@ -685,6 +689,39 @@ reloadFrame:
 				ctx.entryPC = jf.pcEntries[ipc+1]
 				goto reenter
 			}
+			// Fast-reenter string.sub(s, i, j) for general slices (i != j), negative indices,
+			// and cold singleByteRefs misses without rebuilding ctx or entering stepAsmCold.
+			if w.B() == 4 && (w.C() == 2 || w.C() == 0) && !w.K() &&
+				ipc+1 < len(jf.pcEntries) && w.A() < len(regs)-3 &&
+				th.hookMask == 0 && !th.inHook && !th.suppressHook &&
+				s.memLimit == 0 && !s.allocCanFail() && !s.gcNeedsStep() &&
+				s.natives.strSubIdx != 0 && fn == staticNativeValue(s.natives.strSubIdx) &&
+				s.tryFastStringSub(th, &ev, w, regs) {
+				pagesPtr := uintptr(unsafe.Pointer(unsafe.SliceData(s.arena.PagePtrs())))
+				ctx.pagePtrs = pagesPtr
+				ctx.pageMeta = s.arena.PageMetaPtr()
+				if pagesPtr != cachedUpvalPages {
+					cachedUpvalPages = pagesPtr
+					cachedUpvalCl = ev.cl
+					if ev.cl.upvalsRef != arena.NullRef {
+						ctx.clUpvals = uintptr(s.arena.PtrSmall(ev.cl.upvalsRef))
+					} else {
+						ctx.clUpvals = 0
+					}
+				}
+				if s.collector.CanFastJITAlloc() {
+					ctx.arenaPtr = uintptr(unsafe.Pointer(s.arena))
+					if s.jit.singleByteRefs != nil {
+						ctx.byteStrsPtr = uintptr(unsafe.Pointer(&s.jit.singleByteRefs[0]))
+					}
+				} else {
+					ctx.arenaPtr = 0
+					ctx.byteStrsPtr = 0
+				}
+				ctx.pc = int64(ipc + 1)
+				ctx.entryPC = jf.pcEntries[ipc+1]
+				goto reenter
+			}
 			// Pure 1-arg/1-result intrinsic calls avoid rebuilding ctx and stepping through stepAsmCold.
 			if w.B() == 2 && w.C() == 2 && !w.K() &&
 				ipc+1 < len(jf.pcEntries) && w.A() < len(regs)-1 &&
@@ -805,6 +842,68 @@ reloadFrame:
 
 // tryFastSetFieldBlack executes an own-slot OP_SETFIELD on a black non-proto table
 // (primary or polymorphic IC) without going through stepAsmCold or rebuilding ctx.
+func (s *State) tryFastStringSub(th *Thread, ev *frameEnv, w bytecode.Instruction, regs *[256]Value) bool {
+	a := int(w.A())
+	sv, iv, jv := regs[a+1], regs[a+2], regs[a+3]
+	if !sv.IsString() || !iv.IsInt() || !jv.IsInt() {
+		return false
+	}
+	origShort := s.asString(sv).IsShort()
+	str := s.strVal(sv)
+	n := int64(len(str))
+	i := iv.Int()
+	if i < 0 {
+		i = n + i + 1
+	}
+	j := jv.Int()
+	if j < 0 {
+		j = n + j + 1
+	}
+	if i < 1 {
+		i = 1
+	}
+	if j > n {
+		j = n
+	}
+	var out Value
+	if i > j {
+		ls, err := s.Intern("")
+		if err != nil {
+			return false
+		}
+		out = StringValue(ls)
+	} else {
+		sub := str[i-1 : j]
+		if len(sub) == len(str) && origShort {
+			s.armGCCheck()
+			if len(sub) == 1 && s.jit != nil && s.jit.enabled && !s.allocCanFail() && s.memLimit == 0 {
+				if s.jit.singleByteRefs == nil {
+					s.jit.singleByteRefs = new([256]arena.ObjRef)
+				}
+				s.jit.singleByteRefs[sub[0]] = arena.ObjRef(sv.bits)
+			}
+			out = sv
+		} else {
+			ls, err := s.Intern(sub)
+			if err != nil {
+				return false
+			}
+			if len(sub) == 1 && s.jit != nil && s.jit.enabled && !s.allocCanFail() && s.memLimit == 0 {
+				if s.jit.singleByteRefs == nil {
+					s.jit.singleByteRefs = new([256]arena.ObjRef)
+				}
+				s.jit.singleByteRefs[sub[0]] = ls.self
+			}
+			out = StringValue(ls)
+		}
+	}
+	regs[a] = out
+	if w.C() == 0 {
+		th.top = ev.base + a + 1
+	}
+	return true
+}
+
 func (s *State) tryFastSetFieldBlack(bp *boundProto, ipc int, w bytecode.Instruction, regs *[256]Value) bool {
 	if ipc >= len(bp.icSlots) {
 		return false
