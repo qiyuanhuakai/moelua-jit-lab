@@ -7386,7 +7386,8 @@ func (c *a64Baseline) emitReturn0() {
 	c.a.LDR(arm64.X10, a64Ctx, jitCtxEntryDepth)
 	c.a.CMP(arm64.X9, arm64.X10)
 	c.a.BCond(arm64.LE, c.doneLabel())
-	c.a.B(c.retRestoreLabel())
+	c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperRetRestore)
+	c.a.BR(arm64.X16)
 }
 
 // emitPureBinRecEntry emits a fast explicit-stack native loop for verified
@@ -7715,7 +7716,8 @@ func (c *a64Baseline) emitReturn1(a int) {
 	c.a.LDR(arm64.X10, a64Ctx, jitCtxEntryDepth)
 	c.a.CMP(arm64.X9, arm64.X10)
 	c.a.BCond(arm64.LE, c.doneLabel())
-	c.a.B(c.retRestoreLabel())
+	c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperRetRestore)
+	c.a.BR(arm64.X16)
 	c.deferred = append(c.deferred, func() {
 		c.a.Bind(lNotOne)
 		c.a.CBZ(arm64.X6, lSetTop) // nres == 0 -> top = funcIdx
@@ -7786,12 +7788,12 @@ func (c *a64Baseline) emitReturnRestoreCallerBody() {
 	c.a.BCond(arm64.NE, lDiffCl)
 	c.a.STR(arm64.X2, a64Ctx, jitCtxCI)
 	c.a.STR(arm64.X4, a64Ctx, jitCtxCurCF)
-	c.a.LDR(arm64.X7, arm64.X4, jitCFBase)
-	c.a.STR(arm64.X7, a64Ctx, jitCtxBase)
-	c.a.ADDShift(a64Regs, a64Stack, arm64.X7, arm64.ShiftLSL, 4)
 	c.a.LDR(arm64.X16, a64Ctx, jitCtxCurPCTable)
 	c.a.LDR(arm64.X14, arm64.X4, jitCFPC)
+	c.a.LDR(arm64.X7, arm64.X4, jitCFBase)
 	c.a.LDRReg(arm64.X16, arm64.X16, arm64.X14, true)
+	c.a.STR(arm64.X7, a64Ctx, jitCtxBase)
+	c.a.ADDShift(a64Regs, a64Stack, arm64.X7, arm64.ShiftLSL, 4)
 	c.a.BR(arm64.X16)
 
 	c.a.Bind(lDiffCl)
@@ -7803,6 +7805,10 @@ func (c *a64Baseline) emitReturnRestoreCallerBody() {
 	c.a.LDR(arm64.X12, a64Ctx, jitCtxJITPCTables)
 	c.a.LDRReg(arm64.X16, arm64.X12, arm64.X11, true) // X16 = caller pcEntries slice base
 	c.a.CBZ(arm64.X16, c.reloadLabel())
+
+	// Hoist return target load ahead of ctx/upval/bp updates to hide load-to-use latency.
+	c.a.LDR(arm64.X14, arm64.X4, jitCFPC)
+	c.a.LDRReg(arm64.X15, arm64.X16, arm64.X14, true)
 
 	// Caller is compiled: update ctx & pinned regs and jump directly to pcEntries[callerPC]!
 	c.a.STR(arm64.X2, a64Ctx, jitCtxCI)
@@ -7834,9 +7840,7 @@ func (c *a64Baseline) emitReturnRestoreCallerBody() {
 	c.a.LDR(a64IC, arm64.X13, jitBPIC)
 	c.a.Bind(lSameBP)
 
-	c.a.LDR(arm64.X14, arm64.X4, jitCFPC)
-	c.a.LDRReg(arm64.X16, arm64.X16, arm64.X14, true)
-	c.a.BR(arm64.X16)
+	c.a.BR(arm64.X15)
 
 	// Fast return through unhooked framePCall (nresults 0..2) into Lua grandparent.
 	c.a.Bind(lCheckPCallRet)

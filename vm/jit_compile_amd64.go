@@ -7703,7 +7703,8 @@ func (c *x64Baseline) emitReturn0() {
 	c.a.MOVQStore(amd64.BaseDisp(amd64.R8, jitThTop), amd64.RDX)
 	c.a.CMPQMem(amd64.R9, amd64.BaseDisp(x64Ctx, jitCtxEntryDepth))
 	c.a.JCC(amd64.LE, c.doneLabel())
-	c.a.JMP(c.retRestoreLabel())
+	c.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxHelperRetRestore))
+	c.a.JMPReg(amd64.RCX)
 }
 
 // emitPureBinRecEntry emits a fast explicit-stack native loop for verified
@@ -8052,7 +8053,8 @@ func (c *x64Baseline) emitReturn1(a int) {
 	c.a.MOVQStore(amd64.BaseDisp(amd64.R8, jitThTop), amd64.RDX)
 	c.a.CMPQMem(amd64.R9, amd64.BaseDisp(x64Ctx, jitCtxEntryDepth))
 	c.a.JCC(amd64.LE, c.doneLabel())
-	c.a.JMP(c.retRestoreLabel())
+	c.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxHelperRetRestore))
+	c.a.JMPReg(amd64.RCX)
 	c.deferred = append(c.deferred, func() {
 		c.a.Bind(lNotOne)
 		c.a.TESTQ(amd64.RCX, amd64.RCX)
@@ -8127,14 +8129,14 @@ func (c *x64Baseline) emitReturnRestoreCallerBody() {
 	c.a.JCC(amd64.NE, lDiffCl)
 	c.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxCI), amd64.RAX)
 	c.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxCurCF), amd64.RCX)
+	c.a.MOVQLoad(amd64.R11, amd64.BaseDisp(x64Ctx, jitCtxCurPCTable))
+	c.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(amd64.RCX, jitCFPC))
 	c.a.MOVQLoad(amd64.RDI, amd64.BaseDisp(amd64.RCX, jitCFBase))
+	c.a.MOVQLoad(amd64.R11, amd64.Indexed(amd64.R11, amd64.RAX, 8, 0))
 	c.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxBase), amd64.RDI)
 	c.a.MOVQ(x64Regs, amd64.RDI)
 	c.a.SHLQImm(x64Regs, 4)
 	c.a.ADDQMem(x64Regs, amd64.BaseDisp(x64Ctx, jitCtxStack))
-	c.a.MOVQLoad(amd64.R11, amd64.BaseDisp(x64Ctx, jitCtxCurPCTable))
-	c.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(amd64.RCX, jitCFPC))
-	c.a.MOVQLoad(amd64.R11, amd64.Indexed(amd64.R11, amd64.RAX, 8, 0))
 	c.a.JMPReg(amd64.R11)
 
 	c.a.Bind(lDiffCl)
@@ -8146,6 +8148,10 @@ func (c *x64Baseline) emitReturnRestoreCallerBody() {
 	c.a.MOVQLoad(amd64.R11, amd64.Indexed(amd64.R9, amd64.R8, 8, 0)) // R11 = caller pcEntries base
 	c.a.TESTQ(amd64.R11, amd64.R11)
 	c.a.JCC(amd64.E, c.reloadLabel())
+
+	// Hoist return target load ahead of ctx/upval/bp updates to hide load-to-use latency.
+	c.a.MOVQLoad(amd64.RDI, amd64.BaseDisp(amd64.RCX, jitCFPC))
+	c.a.MOVQLoad(amd64.R10, amd64.Indexed(amd64.R11, amd64.RDI, 8, 0))
 
 	// Caller is compiled: update ctx & pinned regs and tail-jump!
 	c.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxCI), amd64.RAX)
@@ -8182,9 +8188,7 @@ func (c *x64Baseline) emitReturnRestoreCallerBody() {
 	c.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxIC), amd64.RDX)
 	c.a.Bind(lSameBP)
 
-	c.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(amd64.RCX, jitCFPC))
-	c.a.MOVQLoad(amd64.R11, amd64.Indexed(amd64.R11, amd64.RAX, 8, 0))
-	c.a.JMPReg(amd64.R11)
+	c.a.JMPReg(amd64.R10)
 
 	// Fast return through unhooked framePCall (nresults 0..2) into Lua grandparent.
 	c.a.Bind(lCheckPCallRet)
