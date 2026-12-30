@@ -413,6 +413,170 @@ func genDiffFuzzCases(seed int64) []diffCase {
 		}
 	}
 
+	cases = append(cases, genR6DiffCases(rand.New(rand.NewSource(seed^0x5236)))...)
+	return cases
+}
+
+// genR6DiffCases generates deterministic differential fuzz cases exercising R6
+// periodic dead-overwrite ring-store prefix skipping across power-of-two and
+// non-power-of-two periods, forward/reverse steps, signed 64-bit wraparound
+// offsets, boundary trip counts, scalar/table stores, and negative counterexamples.
+func genR6DiffCases(rng *rand.Rand) []diffCase {
+	cases := make([]diffCase, 0, 44)
+	add := func(name, src string) {
+		cases = append(cases, diffCase{name: "r6_" + name, src: src})
+	}
+	pow2 := []int{1, 2, 4, 8, 16, 64, 256}
+	nonPow2 := []int{3, 5, 7, 11, 31, 63, 127, 251, 257}
+
+	// Power-of-two and non-power-of-two periods (fwd + rev, scalar int & float).
+	for _, p := range pow2 {
+		n := 70000 + rng.Intn(4000)
+		add(fmt.Sprintf("pow2_fwd_P%d", p), fmt.Sprintf(`
+			local a = {}
+			for j = 1, %d do a[j] = 0 end
+			for i = 1, %d do a[(i %% %d) + 1] = i * 3 + 1 end
+			return table.concat(a, ",")
+		`, p, n, p))
+	}
+	for _, p := range nonPow2 {
+		n := 70000 + rng.Intn(4000)
+		if p%2 == 0 {
+			add(fmt.Sprintf("nonp2_fwd_P%d", p), fmt.Sprintf(`
+				local a = {}
+				for j = 1, %d do a[j] = 0 end
+				for i = 1, %d do a[(i %% %d) + 1] = i + 7 end
+				return table.concat(a, ",")
+			`, p, n, p))
+		} else {
+			add(fmt.Sprintf("nonp2_rev_P%d", p), fmt.Sprintf(`
+				local a = {}
+				for j = 1, %d do a[j] = 0 end
+				for i = %d, 1, -1 do a[((i - 1) %% %d) + 1] = i * 2 - 3 end
+				return table.concat(a, ",")
+			`, p, n, p))
+		}
+	}
+
+	// Signed 64-bit wraparound offsets near math.maxinteger / math.mininteger.
+	for _, p := range []int{3, 5, 7, 11, 16, 31} {
+		add(fmt.Sprintf("wrap_max_add_P%d", p), fmt.Sprintf(`
+			local a = {}
+			for j = 1, %d do a[j] = 0 end
+			local off = math.maxinteger - 9998
+			for i = 1, 10000 do a[(i + off) %% %d + 1] = i end
+			return table.concat(a, ",")
+		`, p, p))
+		add(fmt.Sprintf("wrap_min_sub_P%d", p), fmt.Sprintf(`
+			local a = {}
+			for j = 1, %d do a[j] = 0 end
+			local off = math.mininteger + 9998
+			for i = -1, -10000, -1 do a[(i + off) %% %d + 1] = i end
+			return table.concat(a, ",")
+		`, p, p))
+	}
+
+	// Boundary trip counts: N < P, N == P, N == 2P-1, N == 2P, N > 65536.
+	for _, tc := range []struct{ tag string; p, n int }{
+		{"lt_P", 7, 6},
+		{"eq_P", 7, 7},
+		{"eq_2Pm1", 7, 13},
+		{"eq_2P", 7, 14},
+		{"gt_64k", 11, 70013},
+		{"wrap_sub_2P", 7, 14},
+	} {
+		offExpr := "0"
+		if tc.tag == "wrap_sub_2P" {
+			offExpr = "-(math.mininteger + 5)"
+		}
+		add("bound_"+tc.tag, fmt.Sprintf(`
+			local a = {}
+			for j = 1, %d do a[j] = 0 end
+			local off = %s
+			for i = 1, %d do a[(i - off) %% %d + 1] = i end
+			return table.concat(a, ",")
+		`, tc.p, offExpr, tc.n, tc.p))
+	}
+
+	// Non-escaping small record stores {x = i} (both pre-allocated and empty).
+	add("rec_empty_P16", `
+		local a = {}
+		for i = 1, 70000 do
+			local o = {x = i}
+			a[(i % 16) + 1] = o
+		end
+		local s = 0
+		for j = 1, 16 do s = s + a[j].x * j end
+		return s`)
+	add("rec_pre_P7_wrap", `
+		local a = {}
+		for j = 1, 7 do a[j] = {x = 0} end
+		local off = math.maxinteger - 9998
+		for i = 1, 10000 do
+			local o = {x = i}
+			a[(i + off) % 7 + 1] = o
+		end
+		local s = 0
+		for j = 1, 7 do s = s + a[j].x * j end
+		return s`)
+	add("rec_pre_P256_rev", `
+		local a = {}
+		for j = 1, 256 do a[j] = {x = 0} end
+		for i = 80000, 1, -1 do
+			local o = {x = i}
+			a[(i % 256) + 1] = o
+		end
+		local s = 0
+		for j = 1, 256 do s = s + a[j].x end
+		return s`)
+
+	// Negative counterexamples: must stay bit-exact and never mis-skip.
+	add("neg_rmw", `
+		local a = {}
+		for j = 1, 7 do a[j] = 0 end
+		for i = 1, 20000 do
+			local idx = (i % 7) + 1
+			a[idx] = a[idx] + i
+		end
+		return table.concat(a, ",")`)
+	add("neg_newindex", `
+		local calls = 0
+		local mt = {__newindex = function(t, k, v) calls = calls + 1; rawset(t, k, v) end}
+		local a = setmetatable({}, mt)
+		for i = 1, 10000 do a[(i % 16) + 1] = i end
+		local s = calls
+		for j = 1, 16 do s = s + a[j] end
+		return s`)
+	add("neg_hash_keys", `
+		local a = {[999999] = 42}
+		for j = 1, 16 do a[j] = 0 end
+		for i = 1, 70000 do a[(i % 16) + 1] = i end
+		local s = a[999999]
+		for j = 1, 16 do s = s + a[j] end
+		return s`)
+	add("neg_escape", `
+		local a = {}
+		for j = 1, 16 do a[j] = {x = 0} end
+		local last
+		for i = 1, 70000 do
+			local o = {x = i}
+			a[(i % 16) + 1] = o
+			last = o
+		end
+		local s = last.x
+		for j = 1, 16 do s = s + a[j].x end
+		return s`)
+	add("neg_step2", `
+		local a = {}
+		for j = 1, 8 do a[j] = 0 end
+		for i = 1, 70000, 2 do a[(i % 8) + 1] = i end
+		return table.concat(a, ",")`)
+	add("neg_step_neg2", `
+		local a = {}
+		for j = 1, 8 do a[j] = 0 end
+		for i = 70000, 1, -2 do a[(i % 8) + 1] = i end
+		return table.concat(a, ",")`)
+
 	return cases
 }
 
@@ -622,9 +786,25 @@ func TestJITDifferentialFuzzAndMissedOpts(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s interp error: %v", tc.name, err)
 		}
-		jitOff, _, _, err := runMoeLuaDiffCase(tc.src, true, 0, nil, false, false)
+		jitOff, offRep, _, err := runMoeLuaDiffCase(tc.src, true, 0, nil, true, false)
 		if err != nil {
 			t.Fatalf("%s jit(alg=off) error: %v", tc.name, err)
+		}
+		if offRep.R6.Emitted != 0 || offRep.R6.Executed != 0 {
+			t.Fatalf("%s jit(alg=off) unexpectedly emitted/executed R6: %+v", tc.name, offRep.R6)
+		}
+		if strings.HasPrefix(tc.name, "r6_") {
+			jitDry, dryRep, _, derr := runMoeLuaDiffCase(tc.src, true, ir.AlgDefault|ir.AlgDryRun|ir.AlgTrace, nil, true, false)
+			if derr != nil {
+				t.Fatalf("%s jit(alg=dry) error: %v", tc.name, derr)
+			}
+			if dryRep.R6.Emitted != 0 || dryRep.R6.Executed != 0 {
+				t.Fatalf("%s jit(alg=dry) unexpectedly emitted/executed R6: %+v", tc.name, dryRep.R6)
+			}
+			if jitDry != interp {
+				t.Errorf("MISMATCH %s jit_dry=%+v vs interp=%+v", tc.name, jitDry, interp)
+				mismatches++
+			}
 		}
 		jitAll, rep, pgoProf, err := runMoeLuaDiffCase(tc.src, true, ir.AlgDefault|ir.AlgTrace, nil, true, true)
 		if err != nil {
@@ -661,7 +841,7 @@ func TestJITDifferentialFuzzAndMissedOpts(t *testing.T) {
 			name string
 			st   ir.AlgRuleStats
 		}{
-			{"R1", rep.R1}, {"R2", rep.R2}, {"R3", rep.R3}, {"R4", rep.R4}, {"R5", rep.R5},
+			{"R1", rep.R1}, {"R2", rep.R2}, {"R3", rep.R3}, {"R4", rep.R4}, {"R5", rep.R5}, {"R6", rep.R6},
 		} {
 			emittedByRule[pair.name] += pair.st.Emitted
 			execByRule[pair.name] += pair.st.Executed
@@ -711,4 +891,10 @@ func TestJITDifferentialFuzzAndMissedOpts(t *testing.T) {
 		TopReject: rows[:min(len(rows), 15)],
 	})
 	t.Logf("DIFF_FUZZ_SUMMARY %s", summary)
+	if mismatches != 0 {
+		t.Fatalf("differential fuzz reported %d mismatches", mismatches)
+	}
+	if emittedByRule["R6"] == 0 || execByRule["R6"] == 0 {
+		t.Fatalf("expected R6 emitted>0 and executed>0, got emitted=%d executed=%d", emittedByRule["R6"], execByRule["R6"])
+	}
 }
