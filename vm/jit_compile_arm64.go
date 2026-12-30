@@ -2574,24 +2574,16 @@ func (c *a64Baseline) emitClosure(ipc int, w bytecode.Instruction) {
 		c.a.B(c.cold(ipc))
 		return
 	}
-	nStack := 0
-	for _, ud := range sub.Upvalues {
-		if ud.InStack != 0 {
-			nStack++
-		}
-	}
 	clCls, clNeed, clWords, clWordsInv := arena.ClassInfo(int(jitClSize) + nUpvals*4)
 	uvCls, uvNeed, uvWords, uvWordsInv := arena.ClassInfo(int(jitUvSize))
-	totalNeed := clNeed + nStack*uvNeed
 
 	c.a.LDR(arm64.X2, a64Ctx, jitCtxArenaPtr)
 	c.a.CBZ(arm64.X2, c.cold(ipc))
 	c.a.LDR(arm64.X3, a64Ctx, jitCtxCollectorPtr)
 	c.a.LDR(arm64.X8, arm64.X3, arena.JITOffCollectorDebtThresh)
-	c.a.SUBImm(arm64.X8, arm64.X8, uint32(totalNeed))
 	c.a.LDR(arm64.X9, arm64.X3, arena.JITOffCollectorDebt)
-	c.a.CMP(arm64.X8, arm64.X9)
-	c.a.BCond(arm64.LE, c.cold(ipc))
+	c.a.CMP(arm64.X9, arm64.X8)
+	c.a.BCond(arm64.GE, c.cold(ipc))
 
 	for i, ud := range sub.Upvalues {
 		if ud.InStack == 0 {
@@ -2622,10 +2614,18 @@ func (c *a64Baseline) emitClosure(ipc int, w bytecode.Instruction) {
 		c.a.B(lWalk)
 
 		c.a.Bind(lCreate)
+		// Inline th.linkTwups(s) if th is not yet linked into s.twups (th.twups == th.self).
+		lTwupsOK := c.a.NewLabel()
 		c.a.LDRW(arm64.X8, arm64.X13, jitThTwups)
 		c.a.LDRW(arm64.X9, a64Ctx, jitCtxThSelf)
 		c.a.CMPW(arm64.X8, arm64.X9)
-		c.a.BCond(arm64.EQ, c.cold(ipc))
+		c.a.BCond(arm64.NE, lTwupsOK)
+		c.a.LDR(arm64.X8, a64Ctx, jitCtxTwupsPtr)
+		c.a.CBZ(arm64.X8, c.cold(ipc))
+		c.a.LDRW(arm64.X10, arm64.X8, 0)
+		c.a.STRW(arm64.X10, arm64.X13, jitThTwups)
+		c.a.STRW(arm64.X9, arm64.X8, 0)
+		c.a.Bind(lTwupsOK)
 		c.a.STRW(arm64.X15, a64Ctx, jitCtxOptSpill+8*8)
 		c.a.STRW(arm64.X16, a64Ctx, jitCtxOptSpill+9*8)
 		c.a.STRW(arm64.X12, a64Ctx, jitCtxOptSpill+10*8)
@@ -2754,8 +2754,6 @@ func (c *a64Baseline) emitNewTblSmallHelper() {
 	c.a.CBZ(arm64.X2, lFail)
 	c.a.LDR(arm64.X3, a64Ctx, jitCtxCollectorPtr)
 	c.a.LDR(arm64.X0, arm64.X3, arena.JITOffCollectorDebtThresh)
-	c.a.MOVImm64(arm64.X1, uint64(tblNeed))
-	c.a.SUB(arm64.X0, arm64.X0, arm64.X1)
 	c.a.LDR(arm64.X1, arm64.X3, arena.JITOffCollectorDebt)
 	c.a.CMP(arm64.X1, arm64.X0)
 	c.a.BCond(arm64.GE, lFail)
@@ -2879,9 +2877,6 @@ func (c *a64Baseline) emitNewTblBufHelper() {
 	c.a.CBZ(arm64.X2, lFail)
 	c.a.LDR(arm64.X3, a64Ctx, jitCtxCollectorPtr)
 	c.a.LDR(arm64.X0, arm64.X3, arena.JITOffCollectorDebtThresh)
-	c.a.LDR(arm64.X1, a64Ctx, jitCtxOptSpill+8)
-	c.a.ADDImm(arm64.X1, arm64.X1, uint32(tblNeed))
-	c.a.SUB(arm64.X0, arm64.X0, arm64.X1)
 	c.a.LDR(arm64.X1, arm64.X3, arena.JITOffCollectorDebt)
 	c.a.CMP(arm64.X1, arm64.X0)
 	c.a.BCond(arm64.GE, lFail)
