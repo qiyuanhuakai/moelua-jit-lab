@@ -466,10 +466,10 @@ reloadFrame:
 		ctx.largeSpans = uintptr(unsafe.Pointer(unsafe.SliceData(s.arena.LargeSpans())))
 		ctx.stack = uintptr(unsafe.Pointer(unsafe.SliceData(ev.stack)))
 		ctx.frames = uintptr(unsafe.Pointer(unsafe.SliceData(ev.frames)))
+		ctx.collectorPtr = uintptr(unsafe.Pointer(s.collector))
 		if !s.allocCanFail() && s.memLimit == 0 && s.intrFlag == nil && !s.closeSelfPending &&
 			!s.needsHookedRun(th) && s.collector.CanFastJITAlloc() {
 			ctx.arenaPtr = uintptr(unsafe.Pointer(s.arena))
-			ctx.collectorPtr = uintptr(unsafe.Pointer(s.collector))
 			ctx.ledgerPtr = uintptr(unsafe.Pointer(&s.mem))
 			ctx.pageMeta = s.arena.PageMetaPtr()
 			ctx.rootShapeRef = uint32(s.shapes.rootRef)
@@ -1175,10 +1175,10 @@ func (s *State) callSortCompJIT(th *Thread, c *sortJITCache, fn, a, b Value) (bo
 		c.ctx.frames = uintptr(unsafe.Pointer(unsafe.SliceData(frames)))
 	}
 	if c.dirty || pagesChanged || c.ctx.arenaPtr == 0 {
+		c.ctx.collectorPtr = uintptr(unsafe.Pointer(s.collector))
 		if !s.allocCanFail() && s.memLimit == 0 && s.intrFlag == nil && !s.closeSelfPending &&
 			!s.needsHookedRun(th) && s.collector.CanFastJITAlloc() {
 			c.ctx.arenaPtr = uintptr(unsafe.Pointer(s.arena))
-			c.ctx.collectorPtr = uintptr(unsafe.Pointer(s.collector))
 			c.ctx.ledgerPtr = uintptr(unsafe.Pointer(&s.mem))
 			c.ctx.rootShapeRef = uint32(s.shapes.rootRef)
 			if s.jit.singleByteRefs != nil {
