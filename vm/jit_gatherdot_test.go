@@ -13,6 +13,36 @@ func TestJITInnerGatherDotParityAndDeopt(t *testing.T) {
 		name string
 		src  string
 	}{
+		{"lengths_0_to_17_and_ieee754_order", `
+local function spmv(n, vy, val, row, col, vx)
+  for r = 1, n do
+    local sum = 0.0
+    for i = row[r], row[r+1] - 1 do
+      sum = sum + vx[col[i]] * val[i]
+    end
+    vy[r] = sum
+  end
+end
+local n = 18
+local vx, val, col, row, vy = {}, {}, {}, {}, {}
+for i = 1, 64 do vx[i] = (i - 17) * 0.1 + 1e-12 * (i % 7) end
+local pos = 1
+row[1] = 1
+for r = 1, n do
+  local nr = r - 1
+  for k = 0, nr - 1 do
+    col[pos] = ((r * 7 + k * 5) % 64) + 1
+    val[pos] = (k % 2 == 0) and (1e16 + k) or (-1e16 + 0.3 * k)
+    pos = pos + 1
+  end
+  row[r+1] = pos
+end
+for p = 1, 100 do
+  spmv(n, vy, val, row, col, vx)
+end
+local out = {}
+for r = 1, n do out[r] = string.format("%.17g", vy[r]) end
+return table.concat(out, ",")`},
 		{"oob_col_deopt_to_nil_error", `
 local function spmv(n, vy, val, row, col, vx)
   for r = 1, n do

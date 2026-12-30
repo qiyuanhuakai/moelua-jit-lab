@@ -4535,6 +4535,7 @@ func (e *x64OptEmit) emitInnerGatherDot(gd *ir.InnerGatherDotPlan, lDone amd64.L
 		e.a.MOVQ(amd64.RCX, valB)
 	}
 	e.a.ADDQ(amd64.RCX, amd64.RAX)
+	// Load colB into a scratch reg via RDX? Keep count in optSpill[31] only if colB is spilled.
 	if colLoc.Phys >= 0 {
 		e.a.ADDQ(amd64.RAX, x64OptGPRs[colLoc.Phys])
 	} else {
@@ -4545,7 +4546,7 @@ func (e *x64OptEmit) emitInnerGatherDot(gd *ir.InnerGatherDotPlan, lDone amd64.L
 	}
 
 	// Keep vxBase/vxLen in their allocated GPRs when resident; otherwise allocate from free x64OptGPRs.
-	var saved [3]amd64.Reg
+	var saved [4]amd64.Reg
 	nSaved := 0
 	used := [6]bool{}
 	var vxReg, vxLenReg amd64.Reg
@@ -4580,13 +4581,44 @@ func (e *x64OptEmit) emitInnerGatherDot(gd *ir.InnerGatherDotPlan, lDone amd64.L
 	}
 	k0 := pickFree()
 	e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+int32((28+nSaved-1)*8)), k0)
+	k1 := pickFree()
+	e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+int32((28+nSaved-1)*8)), k1)
 
 	sumF := x64OptFPs[e.alloc.VarLoc[gd.SumVar].Phys]
-	lLoop1 := e.a.NewLabel()
+	lLoop2 := e.a.NewLabel()
+	lTail := e.a.NewLabel()
 	lRestoreExit := e.a.NewLabel()
 	lDotDeopt := e.a.NewLabel()
 
-	e.a.Bind(lLoop1)
+	// 2x unrolled gather-dot loop preserving exact left-to-right IEEE-754 addition order.
+	e.a.CMPQImm(amd64.RDX, 2)
+	e.a.JCC(amd64.B, lTail)
+	e.a.Bind(lLoop2)
+	e.a.MOVQLoad(k0, amd64.BaseDisp(amd64.RAX, 0))
+	e.a.MOVQLoad(k1, amd64.BaseDisp(amd64.RAX, 8))
+	e.a.SUBQImm(k0, 1)
+	e.a.SUBQImm(k1, 1)
+	e.a.CMPQ(k0, vxLenReg)
+	e.a.JCC(amd64.AE, lDotDeopt)
+	e.a.CMPQ(k1, vxLenReg)
+	e.a.JCC(amd64.AE, lDotDeopt)
+	e.a.MOVSDLoad(amd64.XMM12, amd64.Indexed(vxReg, k0, 8, 0))
+	e.a.MOVSDLoad(amd64.XMM14, amd64.BaseDisp(amd64.RCX, 0))
+	e.a.MULSD(amd64.XMM12, amd64.XMM14)
+	e.a.MOVSDLoad(amd64.XMM13, amd64.Indexed(vxReg, k1, 8, 0))
+	e.a.MOVSDLoad(amd64.XMM14, amd64.BaseDisp(amd64.RCX, 8))
+	e.a.MULSD(amd64.XMM13, amd64.XMM14)
+	e.a.ADDSD(sumF, amd64.XMM12)
+	e.a.ADDSD(sumF, amd64.XMM13)
+	e.a.ADDQImm(amd64.RAX, 16)
+	e.a.ADDQImm(amd64.RCX, 16)
+	e.a.SUBQImm(amd64.RDX, 2)
+	e.a.CMPQImm(amd64.RDX, 2)
+	e.a.JCC(amd64.AE, lLoop2)
+
+	e.a.Bind(lTail)
+	e.a.TESTQ(amd64.RDX, amd64.RDX)
+	e.a.JCC(amd64.E, lRestoreExit)
 	e.a.MOVQLoad(k0, amd64.BaseDisp(amd64.RAX, 0))
 	e.a.SUBQImm(k0, 1)
 	e.a.CMPQ(k0, vxLenReg)
@@ -4595,11 +4627,6 @@ func (e *x64OptEmit) emitInnerGatherDot(gd *ir.InnerGatherDotPlan, lDone amd64.L
 	e.a.MOVSDLoad(amd64.XMM14, amd64.BaseDisp(amd64.RCX, 0))
 	e.a.MULSD(amd64.XMM12, amd64.XMM14)
 	e.a.ADDSD(sumF, amd64.XMM12)
-	e.a.SUBQImm(amd64.RDX, 1)
-	e.a.JCC(amd64.E, lRestoreExit)
-	e.a.ADDQImm(amd64.RAX, 8)
-	e.a.ADDQImm(amd64.RCX, 8)
-	e.a.JMP(lLoop1)
 
 	e.a.Bind(lRestoreExit)
 	for i := 0; i < nSaved; i++ {
