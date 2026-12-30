@@ -381,7 +381,8 @@ func (e *x64OptEmit) emitForIntLoop() {
 			e.c.algSink.RecordEmit(kind, e.a.Len()-startLen, ir.AlgRejectNone)
 		}
 	} else if ps := e.reg.PeriodicSeq; ps != nil {
-		lenOK := ps.SrcKind == ir.PeriodicSrcStrByte || e.alloc.LenLoc[ps.SrcVal].Phys >= 0 || e.alloc.LenLoc[ps.SrcVal].Spill >= 0
+		lenOK := (ps.SrcKind == ir.PeriodicSrcStrByte || e.alloc.LenLoc[ps.SrcVal].Phys >= 0 || e.alloc.LenLoc[ps.SrcVal].Spill >= 0) &&
+			(!ps.HasLut || e.alloc.LenLoc[ps.LutVal].Phys >= 0 || e.alloc.LenLoc[ps.LutVal].Spill >= 0)
 		if e.alloc.UsedSpills <= 24 && lenOK {
 			startLen := e.a.Len()
 			e.emitPeriodicSeq(ps, lScalarLoop, lChunkDone)
@@ -7230,12 +7231,24 @@ func (e *x64OptEmit) emitPeriodicSeq(ps *ir.PeriodicSeqPlan, lScalarLoop, lChunk
 	e.a.MOVQStoreImm32(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+30*8), 0)
 	e.a.MOVQStoreImm32(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+31*8), 0)
 	e.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+26*8)) // k = P
+	isFltElem := ps.SrcKind == ir.PeriodicSrcArrFloat || (ps.HasLut && ps.LutIsFlt)
+	mayBeNeg := ps.SrcKind == ir.PeriodicSrcArrInt || (ps.HasLut && !ps.LutIsFlt)
 	loadElem := func(dst amd64.Reg) {
 		e.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+29*8))
 		if ps.SrcKind == ir.PeriodicSrcStrByte {
 			e.a.MOVZXBL(dst, amd64.Indexed(amd64.RDX, amd64.R11, 1, 0))
 		} else {
 			e.a.MOVQLoad(dst, amd64.Indexed(amd64.RDX, amd64.R11, 8, 0))
+		}
+		if ps.HasLut {
+			e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+24*8), amd64.RCX)
+			e.a.LEAQ(amd64.RDX, amd64.BaseDisp(dst, -1))
+			lutLenR := e.loadG(e.alloc.LenLoc[ps.LutVal], amd64.RCX)
+			e.a.CMPQ(amd64.RDX, lutLenR)
+			e.a.JCC(amd64.AE, lSkip)
+			lutBaseR := e.loadG(e.alloc.ValLoc[ps.LutVal], amd64.RCX)
+			e.a.MOVQLoad(dst, amd64.Indexed(lutBaseR, amd64.RDX, 8, 0))
+			e.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+24*8))
 		}
 	}
 	advanceR := func() {
@@ -7306,7 +7319,7 @@ func (e *x64OptEmit) emitPeriodicSeq(ps *ir.PeriodicSeqPlan, lScalarLoop, lChunk
 		e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+30*8), amd64.RAX)
 		e.a.Bind(lKeep)
 	case ir.PeriodicOpFloatSum:
-		if ps.SrcKind == ir.PeriodicSrcArrFloat {
+		if isFltElem {
 			// Save remaining counter RCX in optSpill[24] while validating float64 element bits.
 			e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+24*8), amd64.RCX)
 			// Require element is an exact non-(-0.0) finite integer with |v| <= 2^53.
@@ -7337,7 +7350,7 @@ func (e *x64OptEmit) emitPeriodicSeq(ps *ir.PeriodicSeqPlan, lScalarLoop, lChunk
 		e.a.MOVQ(amd64.RDX, amd64.RAX)
 		e.a.ADDQMem(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+30*8))
 		e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+30*8), amd64.RAX)
-		if ps.SrcKind == ir.PeriodicSrcArrInt {
+		if mayBeNeg {
 			e.a.MOVQ(amd64.RAX, amd64.RDX)
 			e.a.NEGQ(amd64.RAX)
 			e.a.TESTQ(amd64.RDX, amd64.RDX)

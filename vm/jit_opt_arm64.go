@@ -389,7 +389,8 @@ func (e *a64OptEmit) emitForIntLoop() {
 			e.c.algSink.RecordEmit(kind, e.a.Len()-startLen, ir.AlgRejectNone)
 		}
 	} else if ps := e.reg.PeriodicSeq; ps != nil {
-		lenOK := ps.SrcKind == ir.PeriodicSrcStrByte || e.alloc.LenLoc[ps.SrcVal].Phys >= 0 || e.alloc.LenLoc[ps.SrcVal].Spill >= 0
+		lenOK := (ps.SrcKind == ir.PeriodicSrcStrByte || e.alloc.LenLoc[ps.SrcVal].Phys >= 0 || e.alloc.LenLoc[ps.SrcVal].Spill >= 0) &&
+			(!ps.HasLut || e.alloc.LenLoc[ps.LutVal].Phys >= 0 || e.alloc.LenLoc[ps.LutVal].Spill >= 0)
 		if e.alloc.UsedSpills <= 25 && lenOK {
 			startLen := e.a.Len()
 			e.emitPeriodicSeq(ps, lScalarLoop, lChunkDone)
@@ -6536,12 +6537,22 @@ func (e *a64OptEmit) emitPeriodicSeq(ps *ir.PeriodicSeqPlan, lScalarLoop, lChunk
 	e.a.STR(arm64.XZR, a64Ctx, jitCtxOptSpill+30*8)
 	e.a.STR(arm64.XZR, a64Ctx, jitCtxOptSpill+31*8)
 	e.a.LDR(arm64.X14, a64Ctx, jitCtxOptSpill+26*8) // k = P
+	isFltElem := ps.SrcKind == ir.PeriodicSrcArrFloat || (ps.HasLut && ps.LutIsFlt)
+	mayBeNeg := ps.SrcKind == ir.PeriodicSrcArrInt || (ps.HasLut && !ps.LutIsFlt)
 	loadElem := func(dst arm64.Reg) {
 		e.a.LDR(arm64.X12, a64Ctx, jitCtxOptSpill+29*8)
 		if ps.SrcKind == ir.PeriodicSrcStrByte {
 			e.a.LDRBReg(dst, arm64.X12, arm64.X17)
 		} else {
 			e.a.LDRReg(dst, arm64.X12, arm64.X17, true)
+		}
+		if ps.HasLut {
+			e.a.SUBImm(arm64.X12, dst, 1)
+			lutLenR := e.loadG(e.alloc.LenLoc[ps.LutVal], arm64.X13)
+			e.a.CMP(arm64.X12, lutLenR)
+			e.a.BCond(arm64.HS, lSkip)
+			lutBaseR := e.loadG(e.alloc.ValLoc[ps.LutVal], arm64.X13)
+			e.a.LDRReg(dst, lutBaseR, arm64.X12, true)
 		}
 	}
 	advanceR := func() {
@@ -6613,7 +6624,7 @@ func (e *a64OptEmit) emitPeriodicSeq(ps *ir.PeriodicSeqPlan, lScalarLoop, lChunk
 		e.a.STR(arm64.X15, a64Ctx, jitCtxOptSpill+30*8)
 		e.a.Bind(lKeep)
 	case ir.PeriodicOpFloatSum:
-		if ps.SrcKind == ir.PeriodicSrcArrFloat {
+		if isFltElem {
 			e.a.FMOVToF(arm64.D24, arm64.X15)
 			e.a.FCVTZS(arm64.X12, arm64.D24)
 			e.a.SCVTF(arm64.D25, arm64.X12)
@@ -6637,7 +6648,7 @@ func (e *a64OptEmit) emitPeriodicSeq(ps *ir.PeriodicSeqPlan, lScalarLoop, lChunk
 			e.a.LDR(arm64.X16, a64Ctx, jitCtxOptSpill+30*8)
 			e.a.ADD(arm64.X16, arm64.X16, arm64.X15)
 			e.a.STR(arm64.X16, a64Ctx, jitCtxOptSpill+30*8)
-			if ps.SrcKind == ir.PeriodicSrcArrInt {
+			if mayBeNeg {
 				e.a.SUB(arm64.X12, arm64.XZR, arm64.X15)
 				e.a.CMPImm(arm64.X15, 0)
 				e.a.CSEL(arm64.X15, arm64.X12, arm64.X15, arm64.LT)

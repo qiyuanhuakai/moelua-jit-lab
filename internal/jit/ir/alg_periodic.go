@@ -56,6 +56,9 @@ type PeriodicSeqPlan struct {
 	PeriodVal ValID // loop-invariant preheader TInt ValID when !HasConstP
 	IsPow2    bool  // true when HasConstP && Period&(Period-1)==0
 	IsMask    bool  // true when index expression used & (P-1)
+	HasLut    bool  // true when body computes lut[src[base + floorMod(idx + off, P)]]
+	LutIsFlt  bool  // true when lut is TArrFloat (false = TArrInt)
+	LutVal    ValID // preheader OpGuardTableArr (TArrInt or TArrFloat) for lut
 	Trace     bool
 }
 
@@ -201,7 +204,7 @@ func matchPeriodicSeqSingleBlock(
 ) *PeriodicSeqPlan {
 	blk := reg.Blocks[0]
 	defs := make(map[ValID]*Inst, len(blk.Insts))
-	var loadInst *Inst
+	var loads []*Inst
 	var setAcc *Inst
 	for i := range blk.Insts {
 		in := &blk.Insts[i]
@@ -216,20 +219,20 @@ func matchPeriodicSeqSingleBlock(
 			consts[in.ID] = in.ImmI
 		case OpGetVar, OpAddIImm, OpAddI, OpSubI, OpAndI, OpModI, OpXorI, OpIntToFloat, OpAddF, OpCmpI, OpCmpF, OpNotB, OpSelectI, OpSelectF:
 		case OpLoadStrByte:
-			if loadInst != nil || !preStr[in.Args[0]] {
+			if !preStr[in.Args[0]] || len(loads) >= 2 {
 				return nil
 			}
-			loadInst = in
+			loads = append(loads, in)
 		case OpLoadArrInt:
-			if loadInst != nil || !preArrInt[in.Args[0]] {
+			if !preArrInt[in.Args[0]] || len(loads) >= 2 {
 				return nil
 			}
-			loadInst = in
+			loads = append(loads, in)
 		case OpLoadArrFloat:
-			if loadInst != nil || !preArrFloat[in.Args[0]] {
+			if !preArrFloat[in.Args[0]] || len(loads) >= 2 {
 				return nil
 			}
-			loadInst = in
+			loads = append(loads, in)
 		case OpSetVar:
 			if setAcc != nil || int(in.AuxIdx) != accVar {
 				return nil
@@ -239,21 +242,52 @@ func matchPeriodicSeqSingleBlock(
 			return nil
 		}
 	}
-	if loadInst == nil || setAcc == nil {
+	if len(loads) == 0 || setAcc == nil {
 		return nil
 	}
-	isFltLoad := loadInst.Op == OpLoadArrFloat
-	opKind, ok := matchPeriodicOp(setAcc.Args[0], loadInst.ID, isFltLoad, accVar, accType, defs)
+	srcLoad, lutLoad, ok := splitPeriodicLoads(loads)
+	if !ok {
+		return nil
+	}
+	valLoad := srcLoad
+	if lutLoad != nil {
+		valLoad = lutLoad
+	}
+	isFltLoad := valLoad.Op == OpLoadArrFloat
+	opKind, ok := matchPeriodicOp(setAcc.Args[0], valLoad.ID, isFltLoad, accVar, accType, defs)
 	if !ok {
 		return nil
 	}
 	srcKind := PeriodicSrcStrByte
-	if loadInst.Op == OpLoadArrInt {
+	if srcLoad.Op == OpLoadArrInt {
 		srcKind = PeriodicSrcArrInt
-	} else if loadInst.Op == OpLoadArrFloat {
+	} else if srcLoad.Op == OpLoadArrFloat {
 		srcKind = PeriodicSrcArrFloat
 	}
-	return buildPeriodicSeqPlan(reg, srcKind, opKind, loadInst.Args[0], loadInst.Args[1], idxVar, accVar, preDefs, defs, consts)
+	ps := buildPeriodicSeqPlan(reg, srcKind, opKind, srcLoad.Args[0], srcLoad.Args[1], idxVar, accVar, preDefs, defs, consts)
+	if ps != nil && lutLoad != nil {
+		ps.HasLut = true
+		ps.LutIsFlt = lutLoad.Op == OpLoadArrFloat
+		ps.LutVal = lutLoad.Args[0]
+	}
+	return ps
+}
+
+func splitPeriodicLoads(loads []*Inst) (srcLoad, lutLoad *Inst, ok bool) {
+	if len(loads) == 1 {
+		return loads[0], nil, true
+	}
+	if len(loads) != 2 {
+		return nil, nil, false
+	}
+	l0, l1 := loads[0], loads[1]
+	if l1.Op != OpLoadStrByte && l1.Args[1] == l0.ID && (l0.Op == OpLoadStrByte || l0.Op == OpLoadArrInt) {
+		return l0, l1, true
+	}
+	if l0.Op != OpLoadStrByte && l0.Args[1] == l1.ID && (l1.Op == OpLoadStrByte || l1.Op == OpLoadArrInt) {
+		return l1, l0, true
+	}
+	return nil, nil, false
 }
 
 func matchPeriodicSeqDiamondMinMax(
@@ -325,7 +359,7 @@ func matchPeriodicSeqDiamondMinMax(
 
 	defs := make(map[ValID]*Inst, len(b0.Insts))
 	lastVarVal := make(map[int]ValID, 4)
-	var loadInst *Inst
+	var loads []*Inst
 	for i := range b0.Insts {
 		in := &b0.Insts[i]
 		if in.Dead {
@@ -345,33 +379,41 @@ func matchPeriodicSeqDiamondMinMax(
 			}
 			lastVarVal[vi] = in.Args[0]
 		case OpLoadStrByte:
-			if loadInst != nil || !preStr[in.Args[0]] {
+			if !preStr[in.Args[0]] || len(loads) >= 2 {
 				return nil
 			}
-			loadInst = in
+			loads = append(loads, in)
 		case OpLoadArrInt:
-			if loadInst != nil || !preArrInt[in.Args[0]] {
+			if !preArrInt[in.Args[0]] || len(loads) >= 2 {
 				return nil
 			}
-			loadInst = in
+			loads = append(loads, in)
 		case OpLoadArrFloat:
-			if loadInst != nil || !preArrFloat[in.Args[0]] {
+			if !preArrFloat[in.Args[0]] || len(loads) >= 2 {
 				return nil
 			}
-			loadInst = in
+			loads = append(loads, in)
 		default:
 			return nil
 		}
 	}
-	if loadInst == nil {
+	if len(loads) == 0 {
 		return nil
 	}
-	// Verify thenBlk writes loadInst.ID directly or via a scratch var holding loadInst.ID.
+	srcLoad, lutLoad, ok := splitPeriodicLoads(loads)
+	if !ok {
+		return nil
+	}
+	valLoad := srcLoad
+	if lutLoad != nil {
+		valLoad = lutLoad
+	}
+	// Verify thenBlk writes valLoad.ID directly or via a scratch var holding valLoad.ID.
 	if thenGet != nil {
-		if setAcc.Args[0] != thenGet.ID || lastVarVal[int(thenGet.AuxIdx)] != loadInst.ID {
+		if setAcc.Args[0] != thenGet.ID || lastVarVal[int(thenGet.AuxIdx)] != valLoad.ID {
 			return nil
 		}
-	} else if setAcc.Args[0] != loadInst.ID {
+	} else if setAcc.Args[0] != valLoad.ID {
 		return nil
 	}
 	cmp := defs[b0.Term.CondVal]
@@ -381,28 +423,33 @@ func matchPeriodicSeqDiamondMinMax(
 		cmp = defs[cmp.Args[0]]
 	}
 	var opKind PeriodicOpKind
-	var ok bool
 	if accType == TFloat {
-		if loadInst.Op != OpLoadArrFloat {
+		if valLoad.Op != OpLoadArrFloat {
 			return nil
 		}
-		opKind, ok = matchMinMaxCmpF(cmp, loadInst.ID, accVar, negated, defs)
+		opKind, ok = matchMinMaxCmpF(cmp, valLoad.ID, accVar, negated, defs)
 	} else {
-		if loadInst.Op == OpLoadArrFloat {
+		if valLoad.Op == OpLoadArrFloat {
 			return nil
 		}
-		opKind, ok = matchMinMaxCmp(cmp, loadInst.ID, accVar, negated, defs)
+		opKind, ok = matchMinMaxCmp(cmp, valLoad.ID, accVar, negated, defs)
 	}
 	if !ok {
 		return nil
 	}
 	srcKind := PeriodicSrcStrByte
-	if loadInst.Op == OpLoadArrInt {
+	if srcLoad.Op == OpLoadArrInt {
 		srcKind = PeriodicSrcArrInt
-	} else if loadInst.Op == OpLoadArrFloat {
+	} else if srcLoad.Op == OpLoadArrFloat {
 		srcKind = PeriodicSrcArrFloat
 	}
-	return buildPeriodicSeqPlan(reg, srcKind, opKind, loadInst.Args[0], loadInst.Args[1], idxVar, accVar, preDefs, defs, consts)
+	ps := buildPeriodicSeqPlan(reg, srcKind, opKind, srcLoad.Args[0], srcLoad.Args[1], idxVar, accVar, preDefs, defs, consts)
+	if ps != nil && lutLoad != nil {
+		ps.HasLut = true
+		ps.LutIsFlt = lutLoad.Op == OpLoadArrFloat
+		ps.LutVal = lutLoad.Args[0]
+	}
+	return ps
 }
 
 func isAccGetVar(id ValID, accVar int, defs map[ValID]*Inst) bool {
