@@ -194,9 +194,14 @@ type a64Baseline struct {
 	optLoops    []*a64OptLoopRef
 	optByEntry  map[int]*a64OptLoopRef
 	optByEnd    map[int]*a64OptLoopRef
-	jumpTargets []bool
-	algFlags    ir.AlgFlags
-	algSink     *ir.AlgReport
+	jumpTargets    []bool
+	inReuseValid   bool
+	inReuseNoProto bool
+	inReuseLbl     arm64.Label
+	hasOutReuse    bool
+	outReuseLbl    arm64.Label
+	algFlags       ir.AlgFlags
+	algSink        *ir.AlgReport
 }
 
 func compileBaselineNative(bp *boundProto, fb *ir.Feedback) (*jitFunc, error) {
@@ -270,7 +275,18 @@ func compileBaselineNativeWithBudget(bp *boundProto, fb *ir.Feedback, canPublish
 			c.a.B(ref.entryLbl)
 			c.a.Bind(ref.baseLbl)
 		}
+		c.hasOutReuse = false
+		outNoProto := false
+		if c.canReuseTblNext(ipc) {
+			c.hasOutReuse = true
+			c.outReuseLbl = c.a.NewLabel()
+			outNoProto = code[ipc].Op() == bytecode.OP_SETFIELD && code[ipc+1].Op() == bytecode.OP_SETFIELD
+		}
 		c.emitOp(ipc, code[ipc])
+		c.inReuseValid = c.hasOutReuse
+		c.inReuseNoProto = outNoProto
+		c.inReuseLbl = c.outReuseLbl
+		c.hasOutReuse = false
 	}
 	c.a.Bind(c.pcLabels[n])
 
@@ -3789,15 +3805,55 @@ func (c *a64Baseline) loadICPtr(ipc int, dst arm64.Reg) bool {
 	return true
 }
 
+func (c *a64Baseline) canReuseTblNext(ipc int) bool {
+	if ipc+1 >= len(c.code) || ipc+1 >= len(c.bp.icSlots) || ipc >= len(c.bp.icSlots) {
+		return false
+	}
+	if c.bp.icSlots[ipc] < 0 || c.bp.icSlots[ipc+1] < 0 {
+		return false
+	}
+	if c.optByEntry[ipc+1] != nil {
+		return false
+	}
+	w := c.code[ipc]
+	wn := c.code[ipc+1]
+	var objReg int
+	switch w.Op() {
+	case bytecode.OP_GETFIELD:
+		objReg = w.B()
+		if w.A() == objReg {
+			return false
+		}
+	case bytecode.OP_SETFIELD:
+		objReg = w.A()
+	default:
+		return false
+	}
+	switch wn.Op() {
+	case bytecode.OP_GETFIELD:
+		return wn.B() == objReg
+	case bytecode.OP_SETFIELD:
+		return wn.A() == objReg
+	default:
+		return false
+	}
+}
+
 func (c *a64Baseline) emitGetField(ipc int, w bytecode.Instruction, isSelf bool) {
 	a := w.A()
+	reuseIn := c.inReuseValid && !isSelf
+	reuseOut := c.hasOutReuse && !isSelf
+	if !reuseIn && !c.loadICPtr(ipc, arm64.X4) {
+		c.a.B(c.cold(ipc))
+		return
+	}
 	c.loadReg(w.B(), arm64.X0, arm64.X1)
 	if isSelf {
 		c.storeReg(a+1, arm64.X0, arm64.X1)
-	}
-	if !c.loadICPtr(ipc, arm64.X4) {
-		c.a.B(c.cold(ipc))
-		return
+		if !c.loadICPtr(ipc, arm64.X4) {
+			c.a.B(c.cold(ipc))
+			return
+		}
 	}
 	lProtoHit := c.a.NewLabel()
 	c.a.CMPImm(arm64.X1, uint32(tagTable))
@@ -3819,12 +3875,20 @@ func (c *a64Baseline) emitGetField(ipc int, w bytecode.Instruction, isSelf bool)
 		c.a.BCond(arm64.NE, c.cold(ipc))
 	}
 	c.emitResolveSmall(arm64.X0, arm64.X2, arm64.X3) // X2 = *Table
+	if reuseIn {
+		c.a.Bind(c.inReuseLbl)
+		c.loadICPtr(ipc, arm64.X4)
+	}
 	c.a.LDRW(arm64.X3, arm64.X2, jitTblShapeRef)     // X3 = t.shapeRef
 	c.a.LDRW(arm64.X5, arm64.X4, jitICShapeRef)      // X5 = ic.shapeRef
 
 	lPoly := c.a.NewLabel()
 	lProto := c.a.NewLabel()
 	lStore := c.a.NewLabel()
+	lStoreNoReuse := lStore
+	if reuseOut {
+		lStoreNoReuse = c.a.NewLabel()
+	}
 
 	c.a.CMPW(arm64.X3, arm64.X5)
 	c.a.BCond(arm64.NE, lPoly)
@@ -3920,7 +3984,7 @@ func (c *a64Baseline) emitGetField(ipc int, w bytecode.Instruction, isSelf bool)
 		c.a.MOVImm32(arm64.X3, uint32(w.C()))
 		c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperGetFieldDict)
 		c.a.BLR(arm64.X16)
-		c.a.CBNZ(arm64.X9, lStore)
+		c.a.CBNZ(arm64.X9, lStoreNoReuse)
 		c.a.B(c.cold(ipc))
 	})
 	c.a.LDRW(arm64.X5, arm64.X4, jitICPolyRef)
@@ -3966,7 +4030,7 @@ func (c *a64Baseline) emitGetField(ipc int, w bytecode.Instruction, isSelf bool)
 		c.a.MOVImm32(arm64.X3, uint32(w.C()))
 		c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperGetFieldDict)
 		c.a.BLR(arm64.X16)
-		c.a.CBNZ(arm64.X9, lStore)
+		c.a.CBNZ(arm64.X9, lStoreNoReuse)
 		c.a.B(c.cold(ipc))
 	})
 
@@ -4040,10 +4104,22 @@ func (c *a64Baseline) emitGetField(ipc int, w bytecode.Instruction, isSelf bool)
 
 	c.a.Bind(lStore)
 	c.storeReg(a, arm64.X0, arm64.X1)
+	if reuseOut {
+		outLbl := c.outReuseLbl
+		c.a.B(outLbl)
+		c.deferred = append(c.deferred, func() {
+			c.a.Bind(lStoreNoReuse)
+			c.storeReg(a, arm64.X0, arm64.X1)
+			c.a.B(c.pcLabels[ipc+1])
+		})
+	}
 }
 
 func (c *a64Baseline) emitSetField(ipc int, w bytecode.Instruction) {
-	if !c.loadICPtr(ipc, arm64.X4) {
+	reuseIn := c.inReuseValid
+	reuseNoProto := c.inReuseNoProto
+	reuseOut := c.hasOutReuse
+	if !reuseIn && !c.loadICPtr(ipc, arm64.X4) {
 		c.a.B(c.cold(ipc))
 		return
 	}
@@ -4051,8 +4127,16 @@ func (c *a64Baseline) emitSetField(ipc int, w bytecode.Instruction) {
 	c.a.CMPImm(arm64.X9, uint32(tagTable))
 	c.a.BCond(arm64.NE, c.cold(ipc))
 	c.emitResolveSmall(arm64.X8, arm64.X2, arm64.X3) // X2 = *Table
+	if reuseIn && !reuseNoProto {
+		c.a.Bind(c.inReuseLbl)
+		c.loadICPtr(ipc, arm64.X4)
+	}
 	c.a.LDRB(arm64.X3, arm64.X2, jitTblFlags)
 	c.branchBitSet(arm64.X3, jitTblFlagIsProtoBit, c.cold(ipc)) // reject isProto
+	if reuseIn && reuseNoProto {
+		c.a.Bind(c.inReuseLbl)
+		c.loadICPtr(ipc, arm64.X4)
+	}
 
 	c.a.LDRW(arm64.X3, arm64.X2, jitTblShapeRef)
 	c.a.LDRW(arm64.X5, arm64.X4, jitICShapeRef)
@@ -4173,6 +4257,11 @@ func (c *a64Baseline) emitSetField(ipc int, w bytecode.Instruction) {
 	c.a.STP(arm64.X0, arm64.X1, arm64.X7, 0)
 	c.a.STRW(arm64.X9, arm64.X2, jitTblShapeRef)
 	c.a.Bind(lDone)
+	doneNoReuse := lDone
+	if reuseOut {
+		c.a.B(c.outReuseLbl)
+		doneNoReuse = c.pcLabels[ipc+1]
+	}
 	c.deferred = append(c.deferred, func() {
 		c.a.Bind(lAddDoBar)
 		c.a.STR(arm64.X6, a64Ctx, jitCtxOptSpill+56)
@@ -4193,7 +4282,7 @@ func (c *a64Baseline) emitSetField(ipc int, w bytecode.Instruction) {
 		c.a.CBNZ(arm64.X5, c.cold(ipc))
 		c.loadRegOrConst(w.K(), w.C(), arm64.X0, arm64.X1)
 		c.a.CMPImm(arm64.X1, uint32(tagNil))
-		c.a.BCond(arm64.EQ, lDone)
+		c.a.BCond(arm64.EQ, doneNoReuse)
 		c.a.B(c.cold(ipc))
 		c.a.Bind(lSWNHaveShape)
 		// Only bypass Go cold on nil-absent when IC is already populated (matches interp_cold.go:1369).
@@ -4209,7 +4298,7 @@ func (c *a64Baseline) emitSetField(ipc int, w bytecode.Instruction) {
 		c.a.MOVImm32(arm64.X3, uint32(w.B())|jitDictOpSetFieldWalk)
 		c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperGetFieldDict)
 		c.a.BLR(arm64.X16)
-		c.a.CBNZ(arm64.X9, lDone)
+		c.a.CBNZ(arm64.X9, doneNoReuse)
 		c.a.B(c.cold(ipc))
 
 		c.a.Bind(lSetWalk)
@@ -4218,14 +4307,14 @@ func (c *a64Baseline) emitSetField(ipc int, w bytecode.Instruction) {
 		c.a.MOVImm32(arm64.X3, uint32(w.B())|jitDictOpSetFieldWalk)
 		c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperGetFieldDict)
 		c.a.BLR(arm64.X16)
-		c.a.CBNZ(arm64.X9, lDone)
+		c.a.CBNZ(arm64.X9, doneNoReuse)
 		c.a.B(c.cold(ipc))
 
 		c.a.Bind(lGrowSlots)
 		c.a.MOVImm32(arm64.X3, jitDictOpGrowSlots2To4)
 		c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperGetFieldDict)
 		c.a.BLR(arm64.X16)
-		c.a.CBNZ(arm64.X9, lDone)
+		c.a.CBNZ(arm64.X9, doneNoReuse)
 		c.a.B(c.cold(ipc))
 
 		c.a.Bind(lCheckMetaNew)

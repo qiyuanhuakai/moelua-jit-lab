@@ -175,9 +175,14 @@ type x64Baseline struct {
 	optLoops    []*x64OptLoopRef
 	optByEntry  map[int]*x64OptLoopRef
 	optByEnd    map[int]*x64OptLoopRef
-	jumpTargets []bool
-	algFlags    ir.AlgFlags
-	algSink     *ir.AlgReport
+	jumpTargets    []bool
+	inReuseValid   bool
+	inReuseNoProto bool
+	inReuseLbl     amd64.Label
+	hasOutReuse    bool
+	outReuseLbl    amd64.Label
+	algFlags       ir.AlgFlags
+	algSink        *ir.AlgReport
 }
 
 func compileBaselineNative(bp *boundProto, fb *ir.Feedback) (*jitFunc, error) {
@@ -251,7 +256,18 @@ func compileBaselineNativeWithBudget(bp *boundProto, fb *ir.Feedback, canPublish
 			c.a.JMP(ref.entryLbl)
 			c.a.Bind(ref.baseLbl)
 		}
+		c.hasOutReuse = false
+		outNoProto := false
+		if c.canReuseTblNext(ipc) {
+			c.hasOutReuse = true
+			c.outReuseLbl = c.a.NewLabel()
+			outNoProto = code[ipc].Op() == bytecode.OP_SETFIELD && code[ipc+1].Op() == bytecode.OP_SETFIELD
+		}
 		c.emitOp(ipc, code[ipc])
+		c.inReuseValid = c.hasOutReuse
+		c.inReuseNoProto = outNoProto
+		c.inReuseLbl = c.outReuseLbl
+		c.hasOutReuse = false
 	}
 	c.a.Bind(c.pcLabels[n])
 
@@ -3943,15 +3959,55 @@ func (c *x64Baseline) loadICPtr(ipc int, dst amd64.Reg) bool {
 	return true
 }
 
+func (c *x64Baseline) canReuseTblNext(ipc int) bool {
+	if ipc+1 >= len(c.code) || ipc+1 >= len(c.bp.icSlots) || ipc >= len(c.bp.icSlots) {
+		return false
+	}
+	if c.bp.icSlots[ipc] < 0 || c.bp.icSlots[ipc+1] < 0 {
+		return false
+	}
+	if c.optByEntry[ipc+1] != nil {
+		return false
+	}
+	w := c.code[ipc]
+	wn := c.code[ipc+1]
+	var objReg int
+	switch w.Op() {
+	case bytecode.OP_GETFIELD:
+		objReg = w.B()
+		if w.A() == objReg {
+			return false
+		}
+	case bytecode.OP_SETFIELD:
+		objReg = w.A()
+	default:
+		return false
+	}
+	switch wn.Op() {
+	case bytecode.OP_GETFIELD:
+		return wn.B() == objReg
+	case bytecode.OP_SETFIELD:
+		return wn.A() == objReg
+	default:
+		return false
+	}
+}
+
 func (c *x64Baseline) emitGetField(ipc int, w bytecode.Instruction, isSelf bool) {
 	a := w.A()
+	reuseIn := c.inReuseValid && !isSelf
+	reuseOut := c.hasOutReuse && !isSelf
+	if !reuseIn && !c.loadICPtr(ipc, amd64.R8) {
+		c.a.JMP(c.cold(ipc))
+		return
+	}
 	c.loadReg(w.B(), amd64.RAX, amd64.RDX)
 	if isSelf {
 		c.storeReg(a+1, amd64.RAX, amd64.RDX)
-	}
-	if !c.loadICPtr(ipc, amd64.R8) {
-		c.a.JMP(c.cold(ipc))
-		return
+		if !c.loadICPtr(ipc, amd64.R8) {
+			c.a.JMP(c.cold(ipc))
+			return
+		}
 	}
 	lProtoHit := c.a.NewLabel()
 	c.a.CMPQImm(amd64.RDX, int32(tagTable))
@@ -3971,12 +4027,20 @@ func (c *x64Baseline) emitGetField(ipc int, w bytecode.Instruction, isSelf bool)
 		c.a.JCC(amd64.NE, c.cold(ipc))
 	}
 	c.emitResolveSmall(amd64.RAX, amd64.RSI, amd64.RCX) // RSI = *Table
+	if reuseIn {
+		c.a.Bind(c.inReuseLbl)
+		c.loadICPtr(ipc, amd64.R8)
+	}
 	c.a.MOVLLoad(amd64.R9, amd64.BaseDisp(amd64.RSI, jitTblShapeRef))
 	c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.R8, jitICShapeRef))
 
 	lPoly := c.a.NewLabel()
 	lProto := c.a.NewLabel()
 	lStore := c.a.NewLabel()
+	lStoreNoReuse := lStore
+	if reuseOut {
+		lStoreNoReuse = c.a.NewLabel()
+	}
 
 	c.a.CMPL(amd64.R9, amd64.RCX)
 	c.a.JCC(amd64.NE, lPoly)
@@ -4072,7 +4136,7 @@ func (c *x64Baseline) emitGetField(ipc int, w bytecode.Instruction, isSelf bool)
 		c.a.MOVQLoad(amd64.R11, amd64.BaseDisp(x64Ctx, jitCtxHelperGetFieldDict))
 		c.a.CALLReg(amd64.R11)
 		c.a.TESTL(amd64.RCX, amd64.RCX)
-		c.a.JCC(amd64.NE, lStore)
+		c.a.JCC(amd64.NE, lStoreNoReuse)
 		c.a.JMP(c.cold(ipc))
 	})
 	c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.R8, jitICPolyRef))
@@ -4120,7 +4184,7 @@ func (c *x64Baseline) emitGetField(ipc int, w bytecode.Instruction, isSelf bool)
 		c.a.MOVQLoad(amd64.R11, amd64.BaseDisp(x64Ctx, jitCtxHelperGetFieldDict))
 		c.a.CALLReg(amd64.R11)
 		c.a.TESTL(amd64.RCX, amd64.RCX)
-		c.a.JCC(amd64.NE, lStore)
+		c.a.JCC(amd64.NE, lStoreNoReuse)
 		c.a.JMP(c.cold(ipc))
 	})
 
@@ -4194,10 +4258,22 @@ func (c *x64Baseline) emitGetField(ipc int, w bytecode.Instruction, isSelf bool)
 
 	c.a.Bind(lStore)
 	c.storeReg(a, amd64.RAX, amd64.RDX)
+	if reuseOut {
+		outLbl := c.outReuseLbl
+		c.a.JMP(outLbl)
+		c.deferred = append(c.deferred, func() {
+			c.a.Bind(lStoreNoReuse)
+			c.storeReg(a, amd64.RAX, amd64.RDX)
+			c.a.JMP(c.pcLabels[ipc+1])
+		})
+	}
 }
 
 func (c *x64Baseline) emitSetField(ipc int, w bytecode.Instruction) {
-	if !c.loadICPtr(ipc, amd64.R8) {
+	reuseIn := c.inReuseValid
+	reuseNoProto := c.inReuseNoProto
+	reuseOut := c.hasOutReuse
+	if !reuseIn && !c.loadICPtr(ipc, amd64.R8) {
 		c.a.JMP(c.cold(ipc))
 		return
 	}
@@ -4205,9 +4281,17 @@ func (c *x64Baseline) emitSetField(ipc int, w bytecode.Instruction) {
 	c.a.CMPQImm(amd64.RDX, int32(tagTable))
 	c.a.JCC(amd64.NE, c.cold(ipc))
 	c.emitResolveSmall(amd64.RAX, amd64.RSI, amd64.RCX) // RSI = *Table
+	if reuseIn && !reuseNoProto {
+		c.a.Bind(c.inReuseLbl)
+		c.loadICPtr(ipc, amd64.R8)
+	}
 	c.a.MOVZXBL(amd64.RCX, amd64.BaseDisp(amd64.RSI, jitTblFlags))
 	c.a.TESTQImm(amd64.RCX, 1<<jitTblFlagIsProtoBit)
 	c.a.JCC(amd64.NE, c.cold(ipc))
+	if reuseIn && reuseNoProto {
+		c.a.Bind(c.inReuseLbl)
+		c.loadICPtr(ipc, amd64.R8)
+	}
 
 	c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.RSI, jitTblShapeRef))
 	c.a.MOVLLoad(amd64.R9, amd64.BaseDisp(amd64.R8, jitICShapeRef))
@@ -4332,6 +4416,11 @@ func (c *x64Baseline) emitSetField(ipc int, w bytecode.Instruction) {
 	c.a.MOVQStore(amd64.BaseDisp(amd64.R10, 8), amd64.RDX)
 	c.a.MOVLStore(amd64.BaseDisp(amd64.RSI, jitTblShapeRef), amd64.R9)
 	c.a.Bind(lDone)
+	doneNoReuse := lDone
+	if reuseOut {
+		c.a.JMP(c.outReuseLbl)
+		doneNoReuse = c.pcLabels[ipc+1]
+	}
 	c.deferred = append(c.deferred, func() {
 		c.a.Bind(lAddDoBar)
 		c.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+56), amd64.RDI)
@@ -4354,7 +4443,7 @@ func (c *x64Baseline) emitSetField(ipc int, w bytecode.Instruction) {
 		c.a.JCC(amd64.NE, c.cold(ipc))
 		c.loadRegOrConst(w.K(), w.C(), amd64.RAX, amd64.RDX, amd64.RCX)
 		c.a.CMPQImm(amd64.RDX, int32(tagNil))
-		c.a.JCC(amd64.E, lDone)
+		c.a.JCC(amd64.E, doneNoReuse)
 		c.a.JMP(c.cold(ipc))
 		c.a.Bind(lSWNHaveShape)
 		// Only bypass Go cold on nil-absent when IC is already populated (matches interp_cold.go:1369).
@@ -4370,7 +4459,7 @@ func (c *x64Baseline) emitSetField(ipc int, w bytecode.Instruction) {
 		c.a.MOVQLoad(amd64.R11, amd64.BaseDisp(x64Ctx, jitCtxHelperGetFieldDict))
 		c.a.CALLReg(amd64.R11)
 		c.a.TESTL(amd64.RCX, amd64.RCX)
-		c.a.JCC(amd64.NE, lDone)
+		c.a.JCC(amd64.NE, doneNoReuse)
 		c.a.JMP(c.cold(ipc))
 
 		c.a.Bind(lSetWalk)
@@ -4381,7 +4470,7 @@ func (c *x64Baseline) emitSetField(ipc int, w bytecode.Instruction) {
 		c.a.MOVQLoad(amd64.R11, amd64.BaseDisp(x64Ctx, jitCtxHelperGetFieldDict))
 		c.a.CALLReg(amd64.R11)
 		c.a.TESTL(amd64.RCX, amd64.RCX)
-		c.a.JCC(amd64.NE, lDone)
+		c.a.JCC(amd64.NE, doneNoReuse)
 		c.a.JMP(c.cold(ipc))
 
 		c.a.Bind(lGrowSlots)
@@ -4389,7 +4478,7 @@ func (c *x64Baseline) emitSetField(ipc int, w bytecode.Instruction) {
 		c.a.MOVQLoad(amd64.R11, amd64.BaseDisp(x64Ctx, jitCtxHelperGetFieldDict))
 		c.a.CALLReg(amd64.R11)
 		c.a.TESTL(amd64.RCX, amd64.RCX)
-		c.a.JCC(amd64.NE, lDone)
+		c.a.JCC(amd64.NE, doneNoReuse)
 		c.a.JMP(c.cold(ipc))
 
 		c.a.Bind(lCheckMetaNew)
