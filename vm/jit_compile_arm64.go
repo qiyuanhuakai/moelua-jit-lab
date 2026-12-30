@@ -4153,11 +4153,57 @@ func (c *a64Baseline) emitSetTabUp(ipc int, w bytecode.Instruction) {
 
 // --- Calls, TailCalls & Returns (Flat Tail-Jump Native-to-Native Dispatch!) ---
 
-func (c *a64Baseline) emitFastPCall(ipc, a, b, cArg int, lNotPCall arm64.Label) {
+func (c *a64Baseline) emitFastPCall(ipc, a, b, cArg int, lNotPCall, lDone arm64.Label) {
 	c.a.LDRW(arm64.X8, a64Ctx, jitCtxPCallIdx)
 	c.a.CBZ(arm64.X8, lNotPCall)
 	c.a.CMPW(arm64.X5, arm64.X8)
 	c.a.BCond(arm64.NE, lNotPCall)
+
+	// Fast native pcall(error, ...) path (0 Go exits, 0 allocs for cArg 1/2 and nil/non-string cArg 3).
+	if (b == 2 || b == 3) && cArg >= 1 && cArg <= 3 {
+		lNotErr := c.a.NewLabel()
+		c.a.LDRW(arm64.X8, a64Ctx, jitCtxErrorIdx)
+		c.a.CBZ(arm64.X8, lNotErr)
+		c.loadReg(a+1, arm64.X5, arm64.X6)
+		c.a.CMPImm(arm64.X6, uint32(tagStaticNative))
+		c.a.BCond(arm64.NE, lNotErr)
+		c.a.CMPW(arm64.X5, arm64.X8)
+		c.a.BCond(arm64.NE, lNotErr)
+		c.a.LDR(arm64.X7, a64Ctx, jitCtxStateNCCalls)
+		c.a.LDR(arm64.X8, arm64.X7, 0)
+		c.a.CMPImm(arm64.X8, jitMaxCCalls-1)
+		c.a.BCond(arm64.GE, c.cold(ipc))
+		if cArg == 1 {
+			c.a.B(lDone)
+		} else if cArg == 2 {
+			c.a.MOVZ(arm64.X6, uint16(tagFalse), 0)
+			c.storeReg(a, arm64.XZR, arm64.X6)
+			c.a.B(lDone)
+		} else if b == 2 {
+			c.a.LDP(arm64.X5, arm64.X6, a64Ctx, jitCtxNoErrStrVal)
+			c.a.CBZ(arm64.X5, c.cold(ipc))
+			c.a.MOVZ(arm64.X7, uint16(tagFalse), 0)
+			c.storeReg(a, arm64.XZR, arm64.X7)
+			c.storeReg(a+1, arm64.X5, arm64.X6)
+			c.a.B(lDone)
+		} else {
+			c.loadReg(a+2, arm64.X5, arm64.X6)
+			c.a.SUBImm(arm64.X7, arm64.X6, uint32(tagFrozenString))
+			c.a.CMPImm(arm64.X7, 1)
+			c.a.BCond(arm64.LS, c.cold(ipc)) // string arg: exact errorWhere(1) + memErr check in tryFastPCallError
+			lNotNil := c.a.NewLabel()
+			c.a.CMPImm(arm64.X6, uint32(tagNil))
+			c.a.BCond(arm64.NE, lNotNil)
+			c.a.LDP(arm64.X5, arm64.X6, a64Ctx, jitCtxNoErrStrVal)
+			c.a.CBZ(arm64.X5, c.cold(ipc))
+			c.a.Bind(lNotNil)
+			c.a.MOVZ(arm64.X7, uint16(tagFalse), 0)
+			c.storeReg(a, arm64.XZR, arm64.X7)
+			c.storeReg(a+1, arm64.X5, arm64.X6)
+			c.a.B(lDone)
+		}
+		c.a.Bind(lNotErr)
+	}
 
 	// Guard callee is a compiled non-vararg Lua closure.
 	c.loadReg(a+1, arm64.X5, arm64.X6)
@@ -4963,7 +5009,7 @@ func (c *a64Baseline) emitCall(ipc int, w bytecode.Instruction) {
 		c.emitCallSetMeta(ipc, a, cArg, lDone)
 	}
 	if c.callHints&hintPCall != 0 {
-		c.emitFastPCall(ipc, a, b, cArg, c.cold(ipc))
+		c.emitFastPCall(ipc, a, b, cArg, c.cold(ipc), lDone)
 	} else {
 		c.a.B(c.cold(ipc))
 	}

@@ -503,3 +503,58 @@ local r1 = run(f, 5000, 2500)
 local r2 = run(function(x) return x * 2 end, 2000, 1000)
 return r1 .. "|" .. r2`, false)
 }
+
+func TestJITNativePCallErrorFastPathParity(t *testing.T) {
+	assertStrPCallAllModesParity(t, "pcall_error_c1_c2_c3_all_types", `
+local pcall, error = pcall, error
+local tbl = {}
+local a, b, c, d, e, f, g, h, k, l
+local n1, n2, n3, n4, n5, n6, n7, n8, n9 = 0,0,0,0,0,0,0,0,0
+local o1, o2, ok2 = 0, 0, false
+for i = 1, 5000 do
+  pcall(error, "x")
+  pcall(error)
+  ok2 = pcall(error, "y")
+  if not ok2 then o1 = o1 + 1 end
+  ok2 = pcall(error, nil)
+  if not ok2 then o2 = o2 + 1 end
+  a, b = pcall(error)
+  c, d = pcall(error, nil)
+  e, f = pcall(error, 42)
+  g, h = pcall(error, false)
+  k, l = pcall(error, tbl)
+  local m1, m2 = pcall(error, "msg")
+  local z1, z2 = pcall(error, "")
+  if a == false and b == "<no error object>" then n1 = n1 + 1 end
+  if c == false and d == "<no error object>" then n2 = n2 + 1 end
+  if e == false and f == 42 then n3 = n3 + 1 end
+  if g == false and h == false then n4 = n4 + 1 end
+  if k == false and l == tbl then n5 = n5 + 1 end
+  if m1 == false and type(m2) == "string" and m2:sub(-3) == "msg" then n6 = n6 + 1 end
+  if z1 == false and type(z2) == "string" then n7 = n7 + 1 end
+  local okIn, vIn = pcall(function() pcall(error, "inner") return 9 end)
+  if okIn and vIn == 9 then n8 = n8 + 1 end
+  local s303 = string.rep("a", 303)
+  if i % 100 == 0 then
+    local lo, lv = pcall(error, s303)
+    if lo == false and lv == s303 then n9 = n9 + 1 end
+  end
+end
+return string.format("%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d", o1, o2, n1, n2, n3, n4, n5, n6, n7, n8, n9)`, false)
+
+	assertStrPCallAllModesParity(t, "pcall_error_replaced", `
+local function run(p, e, n)
+  local fails = 0
+  local last = ""
+  for i = 1, n do
+    p(e, "boom")
+    local ok, msg = p(e, nil)
+    if not ok then fails = fails + 1; last = tostring(msg) end
+  end
+  return fails .. ":" .. last
+end
+local r1 = run(pcall, error, 1000)
+local r2 = run(pcall, function(x) return "noterr:" .. tostring(x) end, 100)
+local r3 = run(function(fn, x) return false, "custom:" .. tostring(x) end, error, 100)
+return r1 .. "|" .. r2 .. "|" .. r3`, false)
+}

@@ -329,6 +329,12 @@ func (s *State) runJIT(th *Thread, entryDepth int) error {
 	ctx.assertIdx = s.natives.assertIdx
 	ctx.setMetaIdx = s.natives.setMetaIdx
 	ctx.pcallIdx = s.natives.pcallIdx
+	ctx.errorIdx = uint32(s.natives.errorIdx)
+	if noErr := s.intern.fixedErrorString("<no error object>"); noErr != nil {
+		nv := StringValue(noErr)
+		ctx.noErrStrBits = nv.bits
+		ctx.noErrStrTag = nv.tag
+	}
 	ctx.strByteIdx = s.natives.strByteIdx
 	ctx.strSubIdx = s.natives.strSubIdx
 	ctx.selectIdx = s.nativeSelectIdx()
@@ -994,6 +1000,12 @@ func (s *State) callSortCompJIT(th *Thread, c *sortJITCache, fn, a, b Value) (bo
 		c.ctx.assertIdx = s.natives.assertIdx
 		c.ctx.setMetaIdx = s.natives.setMetaIdx
 		c.ctx.pcallIdx = s.natives.pcallIdx
+		c.ctx.errorIdx = uint32(s.natives.errorIdx)
+		if noErr := s.intern.fixedErrorString("<no error object>"); noErr != nil {
+			nv := StringValue(noErr)
+			c.ctx.noErrStrBits = nv.bits
+			c.ctx.noErrStrTag = nv.tag
+		}
 		c.ctx.strByteIdx = s.natives.strByteIdx
 		c.ctx.strSubIdx = s.natives.strSubIdx
 		c.ctx.selectIdx = s.nativeSelectIdx()

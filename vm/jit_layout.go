@@ -85,6 +85,9 @@ type jitExecCtx struct {
 	assertIdx   uint32     // State-local descriptor for the original base assert
 	setMetaIdx  uint32     // State-local descriptor for the original base setmetatable
 	pcallIdx    uint32     // State-local descriptor for the original base pcall
+	errorIdx     uint32     // State-local descriptor for the original base error
+	noErrStrBits uint64     // fixed "<no error object>" StringValue.bits
+	noErrStrTag  uint64     // fixed "<no error object>" StringValue.tag
 	strByteIdx  uint32     // State-local descriptor for the original string.byte
 	strSubIdx   uint32     // State-local descriptor for the original string.sub
 	selectIdx   uint32     // State-local descriptor for the original base select
@@ -157,6 +160,8 @@ const (
 	jitCtxAssertIdx   = int32(unsafe.Offsetof(jitExecCtx{}.assertIdx))
 	jitCtxSetMetaIdx  = int32(unsafe.Offsetof(jitExecCtx{}.setMetaIdx))
 	jitCtxPCallIdx    = int32(unsafe.Offsetof(jitExecCtx{}.pcallIdx))
+	jitCtxErrorIdx    = int32(unsafe.Offsetof(jitExecCtx{}.errorIdx))
+	jitCtxNoErrStrVal = int32(unsafe.Offsetof(jitExecCtx{}.noErrStrBits))
 	jitCtxStrByteIdx     = int32(unsafe.Offsetof(jitExecCtx{}.strByteIdx))
 	jitCtxStrSubIdx      = int32(unsafe.Offsetof(jitExecCtx{}.strSubIdx))
 	jitCtxSelectIdx      = int32(unsafe.Offsetof(jitExecCtx{}.selectIdx))

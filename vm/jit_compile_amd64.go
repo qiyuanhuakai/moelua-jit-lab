@@ -4327,12 +4327,64 @@ func (c *x64Baseline) emitSetTabUp(ipc int, w bytecode.Instruction) {
 
 // --- Calls, TailCalls & Returns ---
 
-func (c *x64Baseline) emitFastPCall(ipc, a, b, cArg int, lNotPCall amd64.Label) {
+func (c *x64Baseline) emitFastPCall(ipc, a, b, cArg int, lNotPCall, lDone amd64.Label) {
 	c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxPCallIdx))
 	c.a.TESTL(amd64.RCX, amd64.RCX)
 	c.a.JCC(amd64.E, lNotPCall)
 	c.a.CMPL(amd64.RAX, amd64.RCX)
 	c.a.JCC(amd64.NE, lNotPCall)
+
+	// Fast native pcall(error, ...) path (0 Go exits, 0 allocs for cArg 1/2 and nil/non-string cArg 3).
+	if (b == 2 || b == 3) && cArg >= 1 && cArg <= 3 {
+		lNotErr := c.a.NewLabel()
+		c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxErrorIdx))
+		c.a.TESTL(amd64.RCX, amd64.RCX)
+		c.a.JCC(amd64.E, lNotErr)
+		c.loadReg(a+1, amd64.RAX, amd64.RDX)
+		c.a.CMPQImm(amd64.RDX, int32(tagStaticNative))
+		c.a.JCC(amd64.NE, lNotErr)
+		c.a.CMPL(amd64.RAX, amd64.RCX)
+		c.a.JCC(amd64.NE, lNotErr)
+		c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxStateNCCalls))
+		c.a.CMPQMemImm(amd64.BaseDisp(amd64.RDX, 0), jitMaxCCalls-1)
+		c.a.JCC(amd64.GE, c.cold(ipc))
+		if cArg == 1 {
+			c.a.JMP(lDone)
+		} else if cArg == 2 {
+			c.a.MOVQStoreImm32(c.regBits(a), 0)
+			c.a.MOVQStoreImm32(c.regTag(a), int32(tagFalse))
+			c.a.JMP(lDone)
+		} else if b == 2 {
+			c.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxNoErrStrVal))
+			c.a.TESTQ(amd64.RAX, amd64.RAX)
+			c.a.JCC(amd64.E, c.cold(ipc))
+			c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxNoErrStrVal+8))
+			c.a.MOVQStoreImm32(c.regBits(a), 0)
+			c.a.MOVQStoreImm32(c.regTag(a), int32(tagFalse))
+			c.a.MOVQStore(c.regBits(a+1), amd64.RAX)
+			c.a.MOVQStore(c.regTag(a+1), amd64.RDX)
+			c.a.JMP(lDone)
+		} else {
+			c.loadReg(a+2, amd64.RAX, amd64.RDX)
+			c.a.LEAQ(amd64.RCX, amd64.BaseDisp(amd64.RDX, -int32(tagFrozenString)))
+			c.a.CMPQImm(amd64.RCX, 1)
+			c.a.JCC(amd64.BE, c.cold(ipc)) // string arg: exact errorWhere(1) + memErr check in tryFastPCallError
+			lNotNil := c.a.NewLabel()
+			c.a.CMPQImm(amd64.RDX, int32(tagNil))
+			c.a.JCC(amd64.NE, lNotNil)
+			c.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxNoErrStrVal))
+			c.a.TESTQ(amd64.RAX, amd64.RAX)
+			c.a.JCC(amd64.E, c.cold(ipc))
+			c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxNoErrStrVal+8))
+			c.a.Bind(lNotNil)
+			c.a.MOVQStoreImm32(c.regBits(a), 0)
+			c.a.MOVQStoreImm32(c.regTag(a), int32(tagFalse))
+			c.a.MOVQStore(c.regBits(a+1), amd64.RAX)
+			c.a.MOVQStore(c.regTag(a+1), amd64.RDX)
+			c.a.JMP(lDone)
+		}
+		c.a.Bind(lNotErr)
+	}
 
 	// Guard callee is a compiled non-vararg Lua closure.
 	c.loadReg(a+1, amd64.RAX, amd64.RDX)
@@ -5150,7 +5202,7 @@ func (c *x64Baseline) emitCall(ipc int, w bytecode.Instruction) {
 		c.emitCallSetMeta(ipc, a, cArg, lDone)
 	}
 	if c.callHints&hintPCall != 0 {
-		c.emitFastPCall(ipc, a, b, cArg, c.cold(ipc))
+		c.emitFastPCall(ipc, a, b, cArg, c.cold(ipc), lDone)
 	} else {
 		c.a.JMP(c.cold(ipc))
 	}
