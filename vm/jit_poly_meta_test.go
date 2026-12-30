@@ -179,6 +179,51 @@ func TestJITPolyShapeAndNumFloatPUCParity(t *testing.T) {
 			debug.sethook()
 			return tostring(c) .. "|" .. (hooks > 0 and "1" or "0")
 		`},
+		{"meta_newindex_wrong_shape_with_meta_no_corrupt", `
+			local function f(o, v, n)
+				for i = 1, n do o.x = v end
+			end
+			local hits = 0
+			local mt = {__newindex = function(t, k, v) hits = hits + 1 end}
+			-- Shape A: x at slot 0 (nil) with metatable
+			local a = setmetatable({x = 1.0}, mt)
+			a.x = nil
+			f(a, 5.5, 2000)
+			-- Shape B: different key y at slot 0 (non-nil!) with metatable; x is absent!
+			-- Must NOT overwrite b.y and MUST invoke __newindex for b.x!
+			local b = setmetatable({y = 42.0}, mt)
+			f(b, 99.0, 200)
+			return string.format("%d|%.17g|%s", hits, b.y, tostring(rawget(b, "x")))
+		`},
+		{"numfloat_self_add_preserves_int_type", `
+			local function f(t)
+				local r = nil
+				for i = 1, 200 do
+					local v = t.x
+					r = v + v
+				end
+				return math.type(r) .. ":" .. tostring(r)
+			end
+			local t = {x = 1.5}
+			local a = f(t)
+			t.x = 3
+			local b = f(t)
+			return a .. "|" .. b
+		`},
+		{"numfloat_accept_int_init_preserves_int_type", `
+			local function f(t, drift)
+				local s = 0
+				if drift == 1 then s = 0.5 end
+				for i = 1, 200 do s = s + t.x end
+				return math.type(s) .. ":" .. tostring(s)
+			end
+			local t = {x = 1.5}
+			local a = f(t, 0)
+			t.x = 3
+			local b = f(t, 0)
+			local c = f(t, 1)
+			return a .. "|" .. b .. "|" .. c
+		`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

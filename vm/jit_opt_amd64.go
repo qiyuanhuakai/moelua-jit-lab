@@ -3762,6 +3762,13 @@ func (e *x64OptEmit) emitMetaNewIndexIncStep(tblVal, valVal ir.ValID, valIsFloat
 		if valVal == ir.NoVal {
 			e.a.JMP(fail)
 		} else {
+			e.a.MOVLLoad(amd64.RDX, amd64.BaseDisp(tblR, jitTblShapeRef))
+			lMetaShapeOK := e.a.NewLabel()
+			e.a.MOVImm64(amd64.RAX, uint64(shapeRef))
+			e.a.CMPL(amd64.RDX, amd64.RAX)
+			e.a.JCC(amd64.E, lMetaShapeOK)
+			e.a.JMP(fail)
+			e.a.Bind(lMetaShapeOK)
 			e.a.Bind(lOwnStore)
 			if valIsFloat {
 				valF := e.loadF(e.alloc.ValLoc[valVal], amd64.XMM12)

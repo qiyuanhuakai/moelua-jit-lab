@@ -3521,6 +3521,10 @@ func (e *a64OptEmit) emitMetaNewIndexIncStep(tblVal, valVal ir.ValID, valIsFloat
 		if valVal == ir.NoVal {
 			e.a.B(fail)
 		} else {
+			e.a.LDRW(arm64.X13, tblR, jitTblShapeRef)
+			e.a.MOVImm32(arm64.X14, shapeRef)
+			e.a.CMP(arm64.X13, arm64.X14)
+			e.a.BCond(arm64.NE, fail)
 			storeOff := slot * 16
 			if storeOff > 504 {
 				storeOff = 0

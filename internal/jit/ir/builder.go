@@ -3351,6 +3351,64 @@ func (b *loopBuilder) fieldReceiver(blk *Block, slot uint8, pc int) (ValID, bool
 	return v, true
 }
 
+// isDefinitelyFloatBeforeLoop reports whether slot is unconditionally assigned a float
+// constant in the straight-line basic block immediately preceding the loop entry.
+func (b *loopBuilder) isDefinitelyFloatBeforeLoop(slot uint8) bool {
+	if b.cand.EntryPC <= 0 || b.cand.EntryPC > len(b.code) {
+		return false
+	}
+	limit := b.cand.EntryPC - 16
+	if limit < 0 {
+		limit = 0
+	}
+	for pc := b.cand.EntryPC - 1; pc >= limit; pc-- {
+		for j, jw := range b.code {
+			if jw.Op() == bytecode.OP_JMP {
+				tgt := j + 1 + jw.SJ()
+				if tgt > pc && tgt <= b.cand.EntryPC {
+					return false
+				}
+			}
+		}
+		w := b.code[pc]
+		op := w.Op()
+		if isMMBinOp(op) {
+			continue
+		}
+		switch op {
+		case bytecode.OP_JMP, bytecode.OP_FORLOOP, bytecode.OP_TFORLOOP,
+			bytecode.OP_EQ, bytecode.OP_LT, bytecode.OP_LE,
+			bytecode.OP_EQK, bytecode.OP_EQI, bytecode.OP_LTI, bytecode.OP_LEI,
+			bytecode.OP_GTI, bytecode.OP_GEI, bytecode.OP_TEST, bytecode.OP_TESTSET,
+			bytecode.OP_CALL, bytecode.OP_TAILCALL, bytecode.OP_RETURN, bytecode.OP_RETURN0, bytecode.OP_RETURN1:
+			return false
+		case bytecode.OP_LOADF:
+			if uint8(w.A()) == slot {
+				return true
+			}
+		case bytecode.OP_LOADK:
+			if uint8(w.A()) == slot {
+				bx := w.Bx()
+				return bx < len(b.p.Consts) && b.p.Consts[bx].Kind == bytecode.ConstFloat
+			}
+		case bytecode.OP_LOADI, bytecode.OP_LOADKX, bytecode.OP_LOADFALSE, bytecode.OP_LOADTRUE,
+			bytecode.OP_LFALSESKIP, bytecode.OP_MOVE, bytecode.OP_GETUPVAL, bytecode.OP_GETTABUP,
+			bytecode.OP_GETTABLE, bytecode.OP_GETI, bytecode.OP_GETFIELD, bytecode.OP_ADD,
+			bytecode.OP_SUB, bytecode.OP_MUL, bytecode.OP_DIV, bytecode.OP_ADDK, bytecode.OP_SUBK,
+			bytecode.OP_MULK, bytecode.OP_DIVK, bytecode.OP_ADDI, bytecode.OP_NEWTABLE:
+			if uint8(w.A()) == slot {
+				return false
+			}
+		case bytecode.OP_LOADNIL:
+			a := uint8(w.A())
+			if slot >= a && slot <= a+uint8(w.B()) {
+				return false
+			}
+		}
+	}
+	return false
+}
+
 // isFloatConsumedOnly reports whether slot reg written by OP_GETFIELD at getPC is read
 // strictly by float64 arithmetic (never copied/returned/stored raw or live-out after exit).
 func (b *loopBuilder) isFloatConsumedOnly(getPC int, reg uint8, endPC int) bool {
@@ -3375,8 +3433,13 @@ func (b *loopBuilder) isFloatConsumedOnly(getPC int, reg uint8, endPC int) bool 
 				if other == reg {
 					other = cReg
 				}
-				if other != reg && b.slotType[other] != TFloat {
-					return false
+				if op != bytecode.OP_DIV {
+					if other == reg || b.slotType[other] != TFloat {
+						return false
+					}
+					if vi, isOtherVar := b.varIdx[other]; isOtherVar && b.reg.Vars[vi].AcceptIntInit && !b.isDefinitelyFloatBeforeLoop(other) {
+						return false
+					}
 				}
 				sawFloatUse = true
 			}
