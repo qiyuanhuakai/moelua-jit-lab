@@ -630,14 +630,12 @@ func (c *Collector) MarkRefFast(ref ObjRef, pagePtrs []unsafe.Pointer) bool {
 	if ref == NullRef {
 		return false
 	}
-	var ptr unsafe.Pointer
-	if !ref.IsLarge() {
-		ptr = PtrInPages(pagePtrs, ref)
-	} else {
-		ptr = c.arena.PtrFast(ref)
+	if ref.IsLarge() {
+		return c.MarkObject(ref)
 	}
+	ptr := PtrInPages(pagePtrs, ref)
 	hdr := (*GCHeader)(ptr)
-	if !hdr.IsWhite() {
+	if hdr.Mark&MarkWhiteBits == 0 {
 		return false
 	}
 	c.reallyMarkObjectPtr(ref, ptr, hdr)

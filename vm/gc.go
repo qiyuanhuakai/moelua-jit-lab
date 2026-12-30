@@ -536,12 +536,24 @@ func clearDeadKey(nd *hashNode) {
 func (s *State) gcTraverseTable(c *arena.Collector, t *Table) int64 {
 	a := s.arena
 	pagePtrs := a.PagePtrs()
-	if t.shapeRef != arena.NullRef {
-		c.MarkRefFast(t.shapeRef, pagePtrs)
+	if ref := t.shapeRef; ref != arena.NullRef {
+		if !ref.IsLarge() {
+			if (*arena.GCHeader)(arena.PtrInPages(pagePtrs, ref)).Mark&arena.MarkWhiteBits != 0 {
+				c.MarkRefFast(ref, pagePtrs)
+			}
+		} else {
+			c.MarkObject(ref)
+		}
 	}
 	var weakK, weakV bool
-	if t.metaRef != arena.NullRef {
-		c.MarkRefFast(t.metaRef, pagePtrs)
+	if ref := t.metaRef; ref != arena.NullRef {
+		if !ref.IsLarge() {
+			if (*arena.GCHeader)(arena.PtrInPages(pagePtrs, ref)).Mark&arena.MarkWhiteBits != 0 {
+				c.MarkRefFast(ref, pagePtrs)
+			}
+		} else {
+			c.MarkObject(ref)
+		}
 		weakK, weakV = s.weakModeOf(t)
 	}
 	var work int64 = 1
@@ -550,7 +562,14 @@ func (s *State) gcTraverseTable(c *arena.Collector, t *Table) int64 {
 			arr := t.arrValSlice(a)
 			for i := range arr {
 				if arr[i].IsGCObject() {
-					c.MarkRefFast(arr[i].Ref(), pagePtrs)
+					ref := arr[i].Ref()
+					if !ref.IsLarge() {
+						if (*arena.GCHeader)(arena.PtrInPages(pagePtrs, ref)).Mark&arena.MarkWhiteBits != 0 {
+							c.MarkRefFast(ref, pagePtrs)
+						}
+					} else {
+						c.MarkObject(ref)
+					}
 				}
 			}
 			work += int64(len(arr))
@@ -558,7 +577,14 @@ func (s *State) gcTraverseTable(c *arena.Collector, t *Table) int64 {
 		if slots := t.slotsSlice(a); len(slots) > 0 {
 			for i := range slots {
 				if slots[i].IsGCObject() {
-					c.MarkRefFast(slots[i].Ref(), pagePtrs)
+					ref := slots[i].Ref()
+					if !ref.IsLarge() {
+						if (*arena.GCHeader)(arena.PtrInPages(pagePtrs, ref)).Mark&arena.MarkWhiteBits != 0 {
+							c.MarkRefFast(ref, pagePtrs)
+						}
+					} else {
+						c.MarkObject(ref)
+					}
 				}
 			}
 			work += int64(len(slots))
@@ -571,10 +597,24 @@ func (s *State) gcTraverseTable(c *arena.Collector, t *Table) int64 {
 					clearDeadKey(nd)
 				} else {
 					if nd.key.IsGCObject() {
-						c.MarkRefFast(nd.key.Ref(), pagePtrs)
+						ref := nd.key.Ref()
+						if !ref.IsLarge() {
+							if (*arena.GCHeader)(arena.PtrInPages(pagePtrs, ref)).Mark&arena.MarkWhiteBits != 0 {
+								c.MarkRefFast(ref, pagePtrs)
+							}
+						} else {
+							c.MarkObject(ref)
+						}
 					}
 					if nd.val.IsGCObject() {
-						c.MarkRefFast(nd.val.Ref(), pagePtrs)
+						ref := nd.val.Ref()
+						if !ref.IsLarge() {
+							if (*arena.GCHeader)(arena.PtrInPages(pagePtrs, ref)).Mark&arena.MarkWhiteBits != 0 {
+								c.MarkRefFast(ref, pagePtrs)
+							}
+						} else {
+							c.MarkObject(ref)
+						}
 					}
 				}
 			}
