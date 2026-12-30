@@ -171,7 +171,8 @@ const (
 
 	// Shape-guarded object field access (e.g. NBody bj.x / bj.vx with CSE across all 7 fields!).
 	OpGuardShape     // Args[0] = TTable (*Table); AuxU32 = expected shapeRef; yields slotsBase pointer (TShapeObj)
-	OpLoadSlotFloat  // Args[0] = TShapeObj (slotsBase); AuxIdx = slotIdx; guard tagFloat (or int->float)
+	OpLoadSlotFloat    // Args[0] = TShapeObj (slotsBase); AuxIdx = slotIdx; guard tagFloat
+	OpLoadSlotNumFloat // Args[0] = TShapeObj (slotsBase), opt Args[1] = TTable (poly fallback); AuxIdx = slotIdx; ImmI2 = keyConstIdx+1; widen tagInt->float64
 	OpLoadSlotInt    // Args[0] = TShapeObj (slotsBase); AuxIdx = slotIdx; guard tagInt
 	OpLoadSlotTable  // Args[0] = TShapeObj (slotsBase); AuxIdx = slotIdx; guard tagTable -> *Table
 	OpGuardValArr    // Args[0] = TTable (*Table); Type = TArrInt/Float/Bool/Generic; yields arrBase (Len in LenLoc)
@@ -534,14 +535,15 @@ const (
 
 // FieldFeedback captures a warmed monomorphic Shape IC for one GETFIELD/SETFIELD PC.
 type FieldFeedback struct {
-	ShapeRef    uint32
-	Slot        uint16
-	ValKind     uint8
-	ArrKind     uint8
-	NilShapeRef uint32 // optional secondary shape whose icProtoVal caches nil for this field
-	ProtoEpoch  uint64
-	NoMeta      bool
-	OwnNilSafe  bool // true when icOwnSlot had noMeta || (protoAbsent && epoch == protoEpoch)
+	ShapeRef      uint32
+	Slot          uint16
+	ValKind       uint8
+	ArrKind       uint8
+	ConstIdxPlus1 uint16 // OP_GETFIELD/SETFIELD key constant index + 1 (0 = unset)
+	NilShapeRef   uint32 // optional secondary shape whose icProtoVal caches nil for this field
+	ProtoEpoch    uint64
+	NoMeta        bool
+	OwnNilSafe    bool // true when icOwnSlot had noMeta || (protoAbsent && epoch == protoEpoch)
 }
 
 // IntrinsicKind identifies a recognized pure math intrinsic call.

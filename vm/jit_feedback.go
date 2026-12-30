@@ -86,8 +86,9 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 				fb.FieldICs = make(map[int]ir.FieldFeedback, 8)
 			}
 			ff := ir.FieldFeedback{
-				ShapeRef: uint32(ic.shapeRef),
-				Slot:     uint16(ic.slot),
+				ShapeRef:      uint32(ic.shapeRef),
+				Slot:          uint16(ic.slot),
+				ConstIdxPlus1: uint16(p.Code[pc].C() + 1),
 			}
 			if op == bytecode.OP_GETFIELD && regs != nil {
 				bSlot := p.Code[pc].B()

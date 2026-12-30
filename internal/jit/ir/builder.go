@@ -2208,7 +2208,7 @@ func (b *loopBuilder) buildDefFloatAnalysis(blocks ...*Block) (map[ValID]*Inst, 
 				switch in.Op {
 				case OpConstFloat:
 					res = !b.intConstFloat[cur]
-				case OpUnboxFloat, OpGuardUpvalFlt, OpLoadArrFloat, OpLoadArrGenericFloat, OpLoadSlotFloat, OpDivF, OpSqrtF:
+				case OpUnboxFloat, OpGuardUpvalFlt, OpLoadArrFloat, OpLoadArrGenericFloat, OpLoadSlotFloat, OpLoadSlotNumFloat, OpDivF, OpSqrtF:
 					res = true
 				case OpNegF, OpAbsF:
 					res = dfs(in.Args[0])
@@ -3351,6 +3351,91 @@ func (b *loopBuilder) fieldReceiver(blk *Block, slot uint8, pc int) (ValID, bool
 	return v, true
 }
 
+// isFloatConsumedOnly reports whether slot reg written by OP_GETFIELD at getPC is read
+// strictly by float64 arithmetic (never copied/returned/stored raw or live-out after exit).
+func (b *loopBuilder) isFloatConsumedOnly(getPC int, reg uint8, endPC int) bool {
+	if b.cand.Kind != LoopForInt || len(b.reg.Blocks) != 1 || b.reg.HasInnerFor || b.reg.HasInnerWhile {
+		return false
+	}
+	if _, isVar := b.varIdx[reg]; isVar {
+		return false
+	}
+	sawFloatUse := false
+	for pc := getPC + 1; pc < endPC; pc++ {
+		w := b.code[pc]
+		op := w.Op()
+		if isMMBinOp(op) || op == bytecode.OP_FORLOOP {
+			continue
+		}
+		switch op {
+		case bytecode.OP_ADD, bytecode.OP_SUB, bytecode.OP_MUL, bytecode.OP_DIV:
+			bReg, cReg := uint8(w.B()), uint8(w.C())
+			if bReg == reg || cReg == reg {
+				other := bReg
+				if other == reg {
+					other = cReg
+				}
+				if other != reg && b.slotType[other] != TFloat {
+					return false
+				}
+				sawFloatUse = true
+			}
+			if uint8(w.A()) == reg {
+				return sawFloatUse
+			}
+		case bytecode.OP_ADDK, bytecode.OP_SUBK, bytecode.OP_MULK, bytecode.OP_DIVK:
+			if uint8(w.B()) == reg {
+				if w.C() < len(b.p.Consts) && b.p.Consts[w.C()].Kind == bytecode.ConstFloat {
+					sawFloatUse = true
+				} else {
+					return false
+				}
+			}
+			if uint8(w.A()) == reg {
+				return sawFloatUse
+			}
+		default:
+			return false
+		}
+	}
+	if !sawFloatUse {
+		return false
+	}
+	// Ensure reg is not read before write after loop exit (e.g. a compiler temp).
+	for pc := b.cand.ExitPC; pc < len(b.code); pc++ {
+		w := b.code[pc]
+		op := w.Op()
+		if isMMBinOp(op) {
+			continue
+		}
+		switch op {
+		case bytecode.OP_RETURN0:
+			return true
+		case bytecode.OP_RETURN1:
+			return uint8(w.A()) != reg
+		case bytecode.OP_RETURN:
+			a, bCnt := uint8(w.A()), w.B()
+			if bCnt == 0 {
+				return reg < a
+			}
+			return reg < a || reg >= a+uint8(bCnt-1)
+		case bytecode.OP_LOADI, bytecode.OP_LOADF, bytecode.OP_LOADK,
+			bytecode.OP_LOADFALSE, bytecode.OP_LOADTRUE, bytecode.OP_LFALSESKIP, bytecode.OP_LOADNIL:
+			if op == bytecode.OP_LOADNIL {
+				a, bCnt := uint8(w.A()), uint8(w.B())
+				if reg >= a && reg <= a+bCnt {
+					return true
+				}
+			} else if uint8(w.A()) == reg {
+				return true
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func (b *loopBuilder) lowerGetField(blk *Block, a, tblSlot uint8, pc int) bool {
 	if b.fb == nil {
 		return false
@@ -3372,6 +3457,19 @@ func (b *loopBuilder) lowerGetField(blk *Block, a, tblSlot uint8, pc int) bool {
 		return true
 	}
 	if ic.ValKind == FieldFloat {
+		if ic.ConstIdxPlus1 > 0 && b.isFloatConsumedOnly(pc, a, b.cand.EndPC) {
+			res := b.emitBody(blk, Inst{
+				Op:      OpLoadSlotNumFloat,
+				Type:    TFloat,
+				Args:    [3]ValID{objV, tblV, NoVal},
+				NumArgs: 2,
+				AuxIdx:  int32(ic.Slot),
+				ImmI2:   int64(ic.ConstIdxPlus1),
+				DeoptPC: pc,
+			})
+			b.writeSlot(blk, a, res, pc)
+			return true
+		}
 		res := b.emitBody(blk, Inst{Op: OpLoadSlotFloat, Type: TFloat, Args: [3]ValID{objV, NoVal, NoVal}, NumArgs: 1, AuxIdx: int32(ic.Slot), DeoptPC: pc})
 		b.writeSlot(blk, a, res, pc)
 		return true

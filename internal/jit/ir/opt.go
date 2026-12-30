@@ -1238,7 +1238,7 @@ func markWrittenShapes(reg *LoopRegion) {
 				break
 			}
 			switch in.Op {
-			case OpLoadSlotFloat, OpLoadSlotInt, OpLoadSlotTable, OpGuardSlotTag:
+			case OpLoadSlotFloat, OpLoadSlotNumFloat, OpLoadSlotInt, OpLoadSlotTable, OpGuardSlotTag:
 				nonNil[[2]int32{int32(in.Args[0]), in.AuxIdx}] = true
 			}
 		}
@@ -1275,7 +1275,7 @@ func canDeoptMidLoop(in *Inst) bool {
 		return in.ImmI != 0
 	case OpIDivI, OpModI:
 		return !in.BCE
-	case OpLoadSlotFloat, OpLoadSlotInt:
+	case OpLoadSlotFloat, OpLoadSlotNumFloat, OpLoadSlotInt:
 		return !in.BCE
 	case OpLoadArrInt, OpLoadArrFloat, OpLoadArrGenericFloat, OpLoadArrBool, OpStoreArrInt, OpStoreArrFlt, OpStoreArrGenericFlt, OpStoreArrBool:
 		return !in.BCE
@@ -1389,7 +1389,7 @@ func verifyOrHoistDeoptSafety(reg *LoopRegion) bool {
 						}
 					}
 				}
-				if in.Op == OpLoadSlotFloat || in.Op == OpLoadSlotInt || in.Op == OpLoadSlotTable {
+				if in.Op == OpLoadSlotFloat || in.Op == OpLoadSlotNumFloat || in.Op == OpLoadSlotInt || in.Op == OpLoadSlotTable {
 					obj := in.Args[0]
 					if di, ok := defIdx[obj]; ok && di < firstMut {
 						if !storedSlots[in.AuxIdx] {
@@ -1561,7 +1561,7 @@ func runBlockCSE(reg *LoopRegion) {
 				// because two Lua registers may alias the same backing Table at runtime.
 				clear(memSeen)
 			case OpLoadArrInt, OpLoadArrFloat, OpLoadArrGenericFloat, OpLoadArrBool, OpLoadArrTable,
-				OpLoadSlotFloat, OpLoadSlotInt, OpLoadSlotTable, OpGuardValArr:
+				OpLoadSlotFloat, OpLoadSlotNumFloat, OpLoadSlotInt, OpLoadSlotTable, OpGuardValArr:
 				k := cseKey{op: in.Op, typ: in.Type, a0: in.Args[0], a1: in.Args[1], auxIdx: in.AuxIdx}
 				if prev, ok := memSeen[k]; ok {
 					remap[in.ID] = prev
@@ -2187,7 +2187,7 @@ func runLICM(reg *LoopRegion) {
 						in.Dead = true
 						changed = true
 					}
-				case OpLoadArrTable, OpGuardShape, OpLoadSlotTable, OpLoadSlotFloat, OpLoadSlotInt, OpGuardValArr,
+				case OpLoadArrTable, OpGuardShape, OpLoadSlotTable, OpLoadSlotFloat, OpLoadSlotNumFloat, OpLoadSlotInt, OpGuardValArr,
 					OpGuardSlotCalleePro, OpGuardSlotTag, OpGuardProtoEpoch, OpGuardICCalleeAbs:
 					if !hoistReadOnly {
 						continue
@@ -2198,6 +2198,55 @@ func runLICM(reg *LoopRegion) {
 						in.Dead = true
 						changed = true
 					}
+				}
+			}
+		}
+	}
+	// Mark hoisted read-only OpGuardShape instructions as poly-capable (ImmI2 = 1)
+	// when every use of the shape pointer in the region is a preheader OpLoadSlotNumFloat
+	// carrying a valid key constant index (ImmI2 > 0).
+	if hoistReadOnly {
+		shapeUses := make(map[ValID]int, 4)
+		shapeAllPoly := make(map[ValID]bool, 4)
+		for i := range reg.Preheader {
+			pi := &reg.Preheader[i]
+			if !pi.Dead && pi.Op == OpGuardShape && pi.ImmI == 0 {
+				shapeAllPoly[pi.ID] = true
+			}
+		}
+		if len(shapeAllPoly) > 0 {
+			for i := range reg.Preheader {
+				pi := &reg.Preheader[i]
+				if pi.Dead {
+					continue
+				}
+				for k := uint8(0); k < pi.NumArgs; k++ {
+					a := pi.Args[k]
+					if _, ok := shapeAllPoly[a]; ok {
+						shapeUses[a]++
+						if pi.Op != OpLoadSlotNumFloat || pi.ImmI2 <= 0 || k != 0 {
+							shapeAllPoly[a] = false
+						}
+					}
+				}
+			}
+			for _, blk := range reg.Blocks {
+				for i := range blk.Insts {
+					in := &blk.Insts[i]
+					if in.Dead {
+						continue
+					}
+					for k := uint8(0); k < in.NumArgs; k++ {
+						if _, ok := shapeAllPoly[in.Args[k]]; ok {
+							shapeAllPoly[in.Args[k]] = false
+						}
+					}
+				}
+			}
+			for i := range reg.Preheader {
+				pi := &reg.Preheader[i]
+				if !pi.Dead && pi.Op == OpGuardShape && shapeAllPoly[pi.ID] && shapeUses[pi.ID] > 0 {
+					pi.ImmI2 = 1
 				}
 			}
 		}
