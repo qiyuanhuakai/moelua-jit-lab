@@ -3266,7 +3266,7 @@ func (c *a64Baseline) emitNewTable(ipc int, w bytecode.Instruction) {
 // and verifies non-constant values are non-nil. On hit it allocates the Table directly,
 // stamps finalShapeRef + slotsLen, writes all field slots inline (no write barrier needed
 // because the fresh Table is white), and skips straight to ipc+2+nFields.
-func (c *a64Baseline) emitPreShapedNewTable(ipc, dstReg, bufElems, nFields int, icSlots [4]int32, ops [4]bytecode.Instruction, lNormal arm64.Label) {
+func (c *a64Baseline) emitPreShapedNewTable(ipc, dstReg, bufElems, nFields int, icSlots [8]int32, ops [8]bytecode.Instruction, lNormal arm64.Label) {
 	c.a.LDR(arm64.X8, a64Ctx, jitCtxIC)
 	c.a.CBZ(arm64.X8, lNormal)
 	c.a.LDRW(arm64.X9, a64Ctx, jitCtxRootShapeRef)

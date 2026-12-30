@@ -38,7 +38,7 @@ func buildJumpTargets(code []bytecode.Instruction) []bool {
 // At runtime the emitted code guards the exact icAddSlot chain starting from
 // rootShapeRef, checks non-constant tags != tagNil, and falls back to ordinary
 // NEWTABLE + SETFIELD on any mismatch (GC sweep, unwarmed IC, nil value, etc.).
-func matchPreShapedNewTable(bp *boundProto, jumpTargets []bool, ipc, bufElems int) (nFields int, icSlots [4]int32, ops [4]bytecode.Instruction, ok bool) {
+func matchPreShapedNewTable(bp *boundProto, jumpTargets []bool, ipc, bufElems int) (nFields int, icSlots [8]int32, ops [8]bytecode.Instruction, ok bool) {
 	if bp == nil || bp.proto == nil || len(bp.icSlots) == 0 {
 		return
 	}
@@ -52,7 +52,7 @@ func matchPreShapedNewTable(bp *boundProto, jumpTargets []bool, ipc, bufElems in
 	a := code[ipc].A()
 	maxFields := 2
 	if bufElems > 0 {
-		maxFields = 4
+		maxFields = 8
 		if bufElems < maxFields {
 			maxFields = bufElems
 		}
