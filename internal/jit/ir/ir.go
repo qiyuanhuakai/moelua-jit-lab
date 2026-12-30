@@ -579,6 +579,8 @@ type InlineTarget struct {
 	NumParams  int
 	FromLocal  bool
 	LocalSlot  uint8
+	FromUpval  bool
+	UpvalIdx   uint8
 	IsPCall    bool // true when Feedback observed pcall(pureLeaf, ...) at this PC
 	UpvalKinds []CalleeUpvalKind
 }

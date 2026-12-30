@@ -540,7 +540,7 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 					}
 					break
 				}
-				if bop == bytecode.OP_GETTABUP && uint8(bw.A()) == cur && (w.C() == 3 || w.C() == 2) && w.B() >= 2 {
+				if bop == bytecode.OP_GETTABUP && uint8(bw.A()) == cur && (w.C() == 3 || w.C() == 2 || w.C() == 1) && w.B() >= 2 {
 					uv := bw.B()
 					if uv < len(upvalVals) && back < len(bp.icSlots) {
 						if slot := bp.icSlots[back]; slot >= 0 && int(slot) < len(bp.ic) {
@@ -628,14 +628,27 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 					}
 					continue
 				}
-				if w.C() == 3 || (w.C() == 2 && w.B() >= 2) {
-					if nIdx != 0 && nIdx == s.natives.pcallIdx && regs != nil && int(a+1) < int(bp.maxStack) {
-						// Trace a+1 back through OP_MOVE chains to the invariant pre-loop slot holding f
-						// (since OP_CALL overwrites a+1 with the second return value `v`).
+				if (w.C() == 3 || w.C() == 2 || w.C() == 1) && w.B() >= 2 {
+					if nIdx != 0 && nIdx == s.natives.pcallIdx && int(a+1) < int(bp.maxStack) {
+						// Trace a+1 back through OP_MOVE chains to either an invariant upvalue
+						// or an invariant pre-loop local slot holding f (since OP_CALL overwrites
+						// a+1 with the second return value `v`).
 						fCur := a + 1
+						fFromUV := false
+						fUVIdx := -1
 						fAborted := false
 						for back := pc - 1; back >= cand.BodyPC; back-- {
 							bw := p.Code[back]
+							if bw.Op() == bytecode.OP_GETUPVAL && uint8(bw.A()) == fCur {
+								uv := bw.B()
+								if uv < len(upvalVals) {
+									fFromUV = true
+									fUVIdx = uv
+								} else {
+									fAborted = true
+								}
+								break
+							}
 							if bw.Op() == bytecode.OP_MOVE && uint8(bw.A()) == fCur {
 								fCur = uint8(bw.B())
 								continue
@@ -652,14 +665,23 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 								}
 							}
 						}
-						if !fAborted && int(fCur) < int(bp.maxStack) {
-							target := regs[fCur]
-							if target.IsClosure() {
+						if !fAborted {
+							var target Value
+							hasTarget := false
+							if fFromUV && fUVIdx >= 0 && fUVIdx < len(upvalVals) {
+								target = upvalVals[fUVIdx]
+								hasTarget = true
+							} else if !fFromUV && regs != nil && int(fCur) < int(bp.maxStack) {
+								target = regs[fCur]
+								hasTarget = true
+							}
+							if hasTarget && target.IsClosure() {
 								tcl := s.asClosure(target)
 								if tcl != nil {
 									tbp := s.boundProtoOf(tcl)
 									if tbp != nil && tbp.proto != nil && !tbp.isVararg &&
-										w.B()-2 == int(tbp.numParams) && ir.CanInlinePurePCallLeaf(tbp.proto) {
+										int(tbp.numParams) <= 3 && w.B()-2 >= int(tbp.numParams) && w.B()-2 <= 3 &&
+										ir.CanInlinePurePCallLeafForCall(tbp.proto, w.C()) {
 										if fb.IntrinsicCalls == nil {
 											fb.IntrinsicCalls = make(map[int]ir.IntrinsicCall, 4)
 										}
@@ -677,14 +699,20 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 										if fb.InlineCalls == nil {
 											fb.InlineCalls = make(map[int]*ir.InlineTarget, 4)
 										}
-										fb.InlineCalls[pc] = &ir.InlineTarget{
+										it := &ir.InlineTarget{
 											ProtoIdx:  tcl.protoIdx,
 											Proto:     tbp.proto,
 											NumParams: int(tbp.numParams),
-											FromLocal: true,
-											LocalSlot: fCur,
 											IsPCall:   true,
 										}
+										if fFromUV {
+											it.FromUpval = true
+											it.UpvalIdx = uint8(fUVIdx)
+										} else {
+											it.FromLocal = true
+											it.LocalSlot = fCur
+										}
+										fb.InlineCalls[pc] = it
 										continue
 									}
 								}

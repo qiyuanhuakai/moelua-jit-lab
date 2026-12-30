@@ -24,10 +24,13 @@ type PeriodicStrBytePlan struct {
 }
 
 // CanInlinePurePCallLeaf reports whether p is a small, zero-upvalue, non-vararg,
-// single-return Lua function containing only pure non-throwing scalar ops.
+// empty or single-return Lua function containing only pure non-throwing scalar ops.
 // Guarded caller argument unboxing still deopts safely to baseline pcall on
 // non-numeric inputs so error paths remain 100% PUC Lua 5.5.1 exact.
 func CanInlinePurePCallLeaf(p *bytecode.Proto) bool {
+	if canInlineEmptyLeafProto(p) {
+		return true
+	}
 	if p == nil || p.IsVararg() || len(p.Upvalues) > 0 || len(p.Code) > 28 {
 		return false
 	}
@@ -54,6 +57,18 @@ func CanInlinePurePCallLeaf(p *bytecode.Proto) bool {
 		}
 	}
 	return true
+}
+
+// CanInlinePurePCallLeafForCall reports whether a pure leaf pcall(p, ...) can be
+// inlined for caller result count cArg (1=0 results, 2=ok only, 3=ok+val1).
+func CanInlinePurePCallLeafForCall(p *bytecode.Proto, cArg int) bool {
+	if cArg < 1 || cArg > 3 {
+		return false
+	}
+	if canInlineEmptyLeafProto(p) {
+		return cArg <= 2
+	}
+	return CanInlinePurePCallLeaf(p)
 }
 
 // extractPeriodicStrIdx recognizes `((src + off) % M) + 1` or `((src + off) & (M-1)) + 1`

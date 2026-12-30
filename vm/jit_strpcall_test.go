@@ -440,3 +440,66 @@ for i=1,65536 do
 end
 return string.format("%d:%.17g", s, sf)`, false)
 }
+
+func TestJITPCallPureLeafGeneralized(t *testing.T) {
+	assertStrPCallAllModesParity(t, "empty_local_c1_c2", `
+local pcall = pcall
+local function f() end
+local oks = 0
+for i = 1, 20000 do
+  pcall(f)
+  if pcall(f) then oks = oks + 1 end
+end
+return oks`, false)
+
+	assertStrPCallAllModesParity(t, "empty_global_and_upval", `
+local function empty() end
+local function run(n)
+  local oks = 0
+  for i = 1, n do
+    pcall(empty)
+    if pcall(empty) then oks = oks + 1 end
+  end
+  return oks
+end
+local r1 = run(10000)
+local saved = pcall
+pcall = function(fn) return false end
+local r2 = run(200)
+pcall = saved
+return r1 .. ":" .. r2`, false)
+
+	assertStrPCallAllModesParity(t, "zero_to_three_args_and_extra", `
+local function f0() return 7 end
+local function f1(a) return a + 3 end
+local function f2(a, b) return a * 2 + b end
+local function f3(a, b, c) return a + b * 3 - c end
+local s = 0
+for i = 1, 8000 do
+  local o0, v0 = pcall(f0)
+  local o1, v1 = pcall(f1, i)
+  local o2, v2 = pcall(f2, i, i % 5)
+  local o3, v3 = pcall(f3, i, i % 7, i % 3)
+  local oe, ve = pcall(f1, i, "ignored")
+  if o0 and o1 and o2 and o3 and oe then
+    s = s + v0 + v1 + v2 + v3 + ve
+  end
+end
+return s`, false)
+
+	assertStrPCallAllModesParity(t, "bad_arg_c2_c3_and_replaced_callee", `
+local function f(x) return x + 1 end
+local function run(fn, n, badAt)
+  local s, bad2, bad3 = 0, 0, 0
+  for i = 1, n do
+    local arg = (i == badAt) and "nope" or i
+    if not pcall(fn, arg) then bad2 = bad2 + 1 end
+    local ok, v = pcall(fn, arg)
+    if ok then s = s + v else bad3 = bad3 + 1 end
+  end
+  return s .. ":" .. bad2 .. ":" .. bad3
+end
+local r1 = run(f, 5000, 2500)
+local r2 = run(function(x) return x * 2 end, 2000, 1000)
+return r1 .. "|" .. r2`, false)
+}
