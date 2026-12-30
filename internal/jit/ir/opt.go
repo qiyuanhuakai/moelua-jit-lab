@@ -41,6 +41,9 @@ func OptimizeRegionWithConfig(reg *LoopRegion, algFlags AlgFlags, algSink *AlgRe
 	}
 	runStrByteBCE(reg)
 	runDCE(reg)
+	if runNewTableSmallSRA(reg) {
+		runDCE(reg)
+	}
 	elimDeadLoopVars(reg)
 	foldExitOnlyBoolFlag(reg)
 	runDCE(reg)
@@ -5305,6 +5308,245 @@ func runCyclicIntervalBCE(reg *LoopRegion, defs map[ValID]*Inst, constInt map[Va
 		}
 		p.BCE = true
 	}
+}
+
+// runNewTableSmallSRA scalar-replaces any non-escaping OpNewTableSmall (zero
+// metatable, 1..2 scalar fields of type TInt/TFloat/TBool) whose produced ValID
+// is used solely by same-block OpLoadSlot{Int,Float} and OpStoreSlot{Int,Float}
+// instructions on constant field slots in [0, nFields) with matching types.
+// Any table referenced by OpGuardShape, OpStoreArr*, OpSetVar, terminators,
+// comparisons, calls, or any cross-block instruction is left untouched.
+func runNewTableSmallSRA(reg *LoopRegion) bool {
+	if reg == nil {
+		return false
+	}
+	// Fast exit when no live OpNewTableSmall exists in the region.
+	hasNew := false
+	for _, blk := range reg.Blocks {
+		for i := range blk.Insts {
+			if !blk.Insts[i].Dead && blk.Insts[i].Op == OpNewTableSmall {
+				hasNew = true
+				break
+			}
+		}
+		if hasNew {
+			break
+		}
+	}
+	if !hasNew {
+		return false
+	}
+
+	subst := make(map[ValID]ValID, 8)
+	resolve := func(v ValID) ValID {
+		for {
+			next, ok := subst[v]
+			if !ok || next == v {
+				return v
+			}
+			v = next
+		}
+	}
+
+	changed := false
+	for bi, blk := range reg.Blocks {
+		for i := range blk.Insts {
+			ni := &blk.Insts[i]
+			if ni.Dead || ni.Op != OpNewTableSmall {
+				continue
+			}
+			tblID := ni.ID
+			nFields := int(ni.AuxIdx & 0xf)
+			if nFields < 1 || nFields > 2 || int(ni.NumArgs) != 1+nFields {
+				continue
+			}
+			var fieldTypes [2]Type
+			var curVal [2]ValID
+			valid := true
+			for j := 0; j < nFields; j++ {
+				ft := Type((ni.AuxIdx >> (4 + 4*j)) & 0xf)
+				if ft != TInt && ft != TFloat && ft != TBool {
+					valid = false
+					break
+				}
+				v := resolve(ni.Args[1+j])
+				if v == NoVal || v == tblID {
+					valid = false
+					break
+				}
+				fieldTypes[j] = ft
+				curVal[j] = v
+			}
+			if !valid {
+				continue
+			}
+
+			// Verify tblID never appears in any preheader, other block, or terminator.
+			escapes := false
+			for p := range reg.Preheader {
+				in := &reg.Preheader[p]
+				if in.Dead {
+					continue
+				}
+				for a := 0; a < int(in.NumArgs); a++ {
+					if in.Args[a] == tblID {
+						escapes = true
+						break
+					}
+				}
+				if escapes {
+					break
+				}
+			}
+			if !escapes {
+				for bj, ob := range reg.Blocks {
+					if ob.Term.CondVal == tblID || ob.Term.BatchPollCnt == tblID || ob.Term.BatchPollLo == tblID {
+						escapes = true
+						break
+					}
+					if bj == bi {
+						continue
+					}
+					for j := range ob.Insts {
+						in := &ob.Insts[j]
+						if in.Dead {
+							continue
+						}
+						for a := 0; a < int(in.NumArgs); a++ {
+							if in.Args[a] == tblID {
+								escapes = true
+								break
+							}
+						}
+						if escapes {
+							break
+						}
+					}
+					if escapes {
+						break
+					}
+				}
+			}
+			if escapes {
+				continue
+			}
+
+			// Verify no instruction before i in blk references tblID, and every use
+			// after i is a type-matching OpLoadSlot{Int,Float} or OpStoreSlot{Int,Float}
+			// on a valid constant slot [0, nFields).
+			for j := 0; j < i; j++ {
+				in := &blk.Insts[j]
+				if in.Dead {
+					continue
+				}
+				for a := 0; a < int(in.NumArgs); a++ {
+					if in.Args[a] == tblID {
+						escapes = true
+						break
+					}
+				}
+				if escapes {
+					break
+				}
+			}
+			if escapes {
+				continue
+			}
+			for j := i + 1; j < len(blk.Insts); j++ {
+				in := &blk.Insts[j]
+				if in.Dead {
+					continue
+				}
+				usesTbl := false
+				for a := 0; a < int(in.NumArgs); a++ {
+					if in.Args[a] == tblID {
+						usesTbl = true
+						break
+					}
+				}
+				if !usesTbl {
+					continue
+				}
+				slot := int(in.AuxIdx)
+				if slot < 0 || slot >= nFields || in.Args[0] != tblID {
+					escapes = true
+					break
+				}
+				switch in.Op {
+				case OpLoadSlotInt:
+					if in.NumArgs != 1 || fieldTypes[slot] != TInt {
+						escapes = true
+					}
+				case OpLoadSlotFloat:
+					if in.NumArgs != 1 || fieldTypes[slot] != TFloat {
+						escapes = true
+					}
+				case OpStoreSlotInt:
+					if in.NumArgs != 2 || fieldTypes[slot] != TInt || in.Args[1] == tblID || in.Args[1] == NoVal {
+						escapes = true
+					}
+				case OpStoreSlotFloat:
+					if in.NumArgs != 2 || fieldTypes[slot] != TFloat || in.Args[1] == tblID || in.Args[1] == NoVal {
+						escapes = true
+					}
+				default:
+					escapes = true
+				}
+				if escapes {
+					break
+				}
+			}
+			if escapes {
+				continue
+			}
+
+			// All uses are provably safe same-block scalar slot loads/stores.
+			// Forward loads to current SSA values and kill stores + OpNewTableSmall.
+			for j := i + 1; j < len(blk.Insts); j++ {
+				in := &blk.Insts[j]
+				if in.Dead || in.NumArgs == 0 || in.Args[0] != tblID {
+					continue
+				}
+				slot := int(in.AuxIdx)
+				switch in.Op {
+				case OpLoadSlotInt, OpLoadSlotFloat:
+					subst[in.ID] = curVal[slot]
+					in.Dead = true
+				case OpStoreSlotInt, OpStoreSlotFloat:
+					curVal[slot] = resolve(in.Args[1])
+					in.Dead = true
+				}
+			}
+			ni.Dead = true
+			changed = true
+		}
+	}
+
+	if changed && len(subst) > 0 {
+		for _, blk := range reg.Blocks {
+			for i := range blk.Insts {
+				in := &blk.Insts[i]
+				if in.Dead {
+					continue
+				}
+				for a := 0; a < int(in.NumArgs); a++ {
+					if r := resolve(in.Args[a]); r != in.Args[a] {
+						in.Args[a] = r
+					}
+				}
+			}
+			if r := resolve(blk.Term.CondVal); r != blk.Term.CondVal {
+				blk.Term.CondVal = r
+			}
+			if r := resolve(blk.Term.BatchPollCnt); r != blk.Term.BatchPollCnt {
+				blk.Term.BatchPollCnt = r
+			}
+			if r := resolve(blk.Term.BatchPollLo); r != blk.Term.BatchPollLo {
+				blk.Term.BatchPollLo = r
+			}
+		}
+	}
+	return changed
 }
 
 func runDCE(reg *LoopRegion) {
