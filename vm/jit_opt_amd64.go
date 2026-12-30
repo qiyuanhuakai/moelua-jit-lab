@@ -349,27 +349,51 @@ func (e *x64OptEmit) emitForIntLoop() {
 	} else if e.reg.Vec != nil {
 		e.emitSSE2VecLoop(lScalarLoop, lChunkDone)
 	} else if e.reg.PeriodicStrByte != nil && e.alloc.ValLoc[e.reg.PeriodicStrByte.StrVal].Phys >= 0 {
+		startLen := e.a.Len()
 		e.emitPeriodicStrByte(e.reg.PeriodicStrByte, lScalarLoop, lChunkDone)
-	} else if pa, ok := ir.MatchPeriodicAddFArr(e.reg); ok && e.alloc.ValLoc[pa.ArrVal].Phys >= 0 && (!pa.IsTableField || e.alloc.UsedSpills <= 31) {
-		e.emitPeriodicAddFArrFast(pa, lChunkDone)
+		if e.c.algSink != nil {
+			kind := ir.AlgR1IntArithRed
+			if e.reg.PeriodicStrByte.IsFloat {
+				kind = ir.AlgR4ExactFloatRed
+			}
+			e.c.algSink.RecordEmit(kind, e.a.Len()-startLen, ir.AlgRejectNone)
+		}
+	} else if pa := e.reg.PeriodicAdd; pa != nil && e.alloc.ValLoc[pa.ArrVal].Phys >= 0 && (!pa.IsTableField || e.alloc.UsedSpills <= 31) {
+		startLen := e.a.Len()
+		e.emitPeriodicAddFArrFast(*pa, lChunkDone)
+		if e.c.algSink != nil {
+			e.c.algSink.RecordEmit(ir.AlgR4ExactFloatRed, e.a.Len()-startLen, ir.AlgRejectNone)
+		}
 		if u := canUnroll(e.reg); u > 0 {
 			e.emitUnrollLoop(u, lScalarLoop, lChunkDone)
 		}
-	} else if isZeroBodyLoop(e.reg) {
+	} else if e.reg.ZeroBody {
+		startLen := e.a.Len()
 		e.emitZeroBodyLoop(lChunkDone)
+		if e.c.algSink != nil {
+			e.c.algSink.RecordEmit(ir.AlgR1IntArithRed, e.a.Len()-startLen, ir.AlgRejectNone)
+		}
 	} else if e.reg.IdempStore != nil {
 		e.emitIdempSlotStore(e.reg.IdempStore, lChunkDone)
 		if u := canUnroll(e.reg); u > 0 {
 			e.emitUnrollLoop(u, lScalarLoop, lChunkDone)
 		}
-	} else if shiftV, addV, ok := matchFibRecurrence(e.reg); ok &&
-		e.alloc.VarLoc[shiftV].Phys >= 0 && e.alloc.VarLoc[addV].Phys >= 0 &&
-		e.alloc.VarLoc[shiftV] != e.alloc.VarLoc[addV] &&
-		e.alloc.ValLoc[e.cntVal] != e.alloc.VarLoc[shiftV] &&
-		e.alloc.ValLoc[e.cntVal] != e.alloc.VarLoc[addV] &&
-		e.alloc.VarLoc[e.idxVar] != e.alloc.VarLoc[shiftV] &&
-		e.alloc.VarLoc[e.idxVar] != e.alloc.VarLoc[addV] {
-		e.emitFib2xLoop(shiftV, addV, lScalarLoop, lChunkDone)
+	} else if e.c.algFlags&ir.AlgEnabled != 0 && e.c.algFlags&ir.AlgR3LinRec2 != 0 && e.c.algFlags&ir.AlgDryRun == 0 {
+		if shiftV, addV, ok := matchFibRecurrence(e.reg); ok &&
+			e.alloc.VarLoc[shiftV].Phys >= 0 && e.alloc.VarLoc[addV].Phys >= 0 &&
+			e.alloc.VarLoc[shiftV] != e.alloc.VarLoc[addV] &&
+			e.alloc.ValLoc[e.cntVal] != e.alloc.VarLoc[shiftV] &&
+			e.alloc.ValLoc[e.cntVal] != e.alloc.VarLoc[addV] &&
+			e.alloc.VarLoc[e.idxVar] != e.alloc.VarLoc[shiftV] &&
+			e.alloc.VarLoc[e.idxVar] != e.alloc.VarLoc[addV] {
+			startLen := e.a.Len()
+			e.emitFib2xLoop(shiftV, addV, lScalarLoop, lChunkDone)
+			if e.c.algSink != nil {
+				e.c.algSink.RecordEmit(ir.AlgR3LinRec2Recur, e.a.Len()-startLen, ir.AlgRejectNone)
+			}
+		} else if u := canUnroll(e.reg); u > 0 {
+			e.emitUnrollLoop(u, lScalarLoop, lChunkDone)
+		}
 	} else if u := canUnroll(e.reg); u > 0 {
 		e.emitUnrollLoop(u, lScalarLoop, lChunkDone)
 	}
@@ -2648,6 +2672,9 @@ func matchFibRecurrence(reg *ir.LoopRegion) (shiftVar, addVar int, ok bool) {
 }
 
 func (e *x64OptEmit) emitZeroBodyLoop(lChunkDone amd64.Label) {
+	if e.reg.ZeroBodyTrace {
+		e.emitAlgBumpStat(0)
+	}
 	remR := e.loadG(e.alloc.ValLoc[e.cntVal], amd64.RDX)
 	if e.reg.Vars[e.idxVar].LiveOut {
 		if e.reg.HasConstStep && (e.reg.ConstStep == 1 || e.reg.ConstStep == -1) {
@@ -3407,6 +3434,9 @@ func (e *x64OptEmit) emitPeriodicAddFArrFast(pa ir.PeriodicAddFArr, lChunkDone a
 	e.a.JCC(amd64.A, lFallback)
 
 	e.a.Bind(lExact)
+	if pa.Trace {
+		e.emitAlgBumpStat(6)
+	}
 	remR = e.loadG(e.alloc.ValLoc[e.cntVal], amd64.RDX)
 	e.a.MOVQ(amd64.RAX, remR)
 	e.a.SHRQImm(amd64.RAX, pa.PeriodShift)
@@ -3426,7 +3456,15 @@ func (e *x64OptEmit) emitPeriodicAddFArrFast(pa ir.PeriodicAddFArr, lChunkDone a
 	e.a.TESTQ(remR, remR)
 	e.a.JCC(amd64.E, lChunkDone)
 
-	e.a.Bind(lFallback)
+	if pa.Trace {
+		lAfterFast := e.a.NewLabel()
+		e.a.JMP(lAfterFast)
+		e.a.Bind(lFallback)
+		e.emitAlgBumpStat(7)
+		e.a.Bind(lAfterFast)
+	} else {
+		e.a.Bind(lFallback)
+	}
 }
 
 func canUnroll(reg *ir.LoopRegion) int {
@@ -5245,6 +5283,13 @@ func (e *x64OptEmit) emitPeriodicStrByte(ps *ir.PeriodicStrBytePlan, lScalarLoop
 	e.a.ADDQ(amd64.RCX, amd64.RAX)
 	e.storeG(idxLoc, amd64.RCX)
 
+	if ps.Trace {
+		execSlot := int32(0)
+		if ps.IsFloat {
+			execSlot = 6
+		}
+		e.emitAlgBumpStat(execSlot)
+	}
 	e.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+31*8))
 	e.storeG(e.alloc.ValLoc[e.cntVal], amd64.RDX)
 	e.a.TESTQ(amd64.RDX, amd64.RDX)
@@ -5252,5 +5297,11 @@ func (e *x64OptEmit) emitPeriodicStrByte(ps *ir.PeriodicStrBytePlan, lScalarLoop
 	e.a.JMP(lScalarLoop)
 
 	e.a.Bind(lSkip)
+	if ps.Trace {
+		fbSlot := int32(1)
+		if ps.IsFloat {
+			fbSlot = 7
+		}
+		e.emitAlgBumpStat(fbSlot)
+	}
 }
-

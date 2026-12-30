@@ -42,9 +42,7 @@ func OptimizeRegionWithConfig(reg *LoopRegion, algFlags AlgFlags, algSink *AlgRe
 	detectInnerRowVec(reg)
 	detectInnerGatherDot(reg)
 	detectInnerRowSOR(reg)
-	detectIdempSlotStore(reg)
 	AnalyzeAlgPlan(reg, algFlags, algSink)
-	detectPeriodicStrByte(reg)
 	return true
 }
 
@@ -888,6 +886,7 @@ type PeriodicAddFArr struct {
 	IsTableField bool
 	ShapeRef     uint32
 	FieldSlot    int32
+	Trace        bool
 }
 
 // MatchPeriodicAddFArr matches a pure periodic float-array summation loop guarded by
@@ -2788,14 +2787,20 @@ func MatchTableSwapAddF(reg *LoopRegion) (TableSwapAddF, bool) {
 // detectIdempSlotStore recognizes a single-block step-±1 counted LoopForInt whose entire
 // live body is `o.x = v` where o is a Preheader OpUnboxTable and v is a Preheader TFloat/TInt.
 func detectIdempSlotStore(reg *LoopRegion) {
+	if plan := matchIdempSlotStore(reg); plan != nil {
+		reg.IdempStore = plan
+	}
+}
+
+func matchIdempSlotStore(reg *LoopRegion) *IdempSlotStorePlan {
 	if reg == nil || reg.Kind != LoopForInt || reg.Vec != nil || reg.HasInnerFor || reg.HasInnerWhile {
-		return
+		return nil
 	}
 	if len(reg.Blocks) != 1 || reg.Blocks[0].Term.Kind != TermBackedge {
-		return
+		return nil
 	}
 	if !reg.HasConstStep || (reg.ConstStep != 1 && reg.ConstStep != -1) || len(reg.Vars) != 1 || !reg.Vars[0].IsForIdx {
-		return
+		return nil
 	}
 	preTbl := make(map[ValID]bool, 4)
 	preType := make(map[ValID]Type, 8)
@@ -2822,29 +2827,29 @@ func detectIdempSlotStore(reg *LoopRegion) {
 		case OpGuardShape:
 		case OpStoreSlotFloat, OpStoreSlotInt:
 			if store != nil {
-				return
+				return nil
 			}
 			store = in
 		default:
-			return
+			return nil
 		}
 	}
 	if store == nil {
-		return
+		return nil
 	}
 	gs := defs[store.Args[0]]
 	if gs == nil || gs.Op != OpGuardShape || !preTbl[gs.Args[0]] {
-		return
+		return nil
 	}
 	valID := store.Args[1]
 	isFloat := store.Op == OpStoreSlotFloat
 	if isFloat && preType[valID] != TFloat {
-		return
+		return nil
 	}
 	if !isFloat && preType[valID] != TInt {
-		return
+		return nil
 	}
-	reg.IdempStore = &IdempSlotStorePlan{
+	return &IdempSlotStorePlan{
 		TblVal:     gs.Args[0],
 		Val:        valID,
 		ValIsFloat: isFloat,

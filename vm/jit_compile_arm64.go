@@ -194,6 +194,7 @@ type a64Baseline struct {
 	optLoops    []*a64OptLoopRef
 	optByEntry  map[int]*a64OptLoopRef
 	optByEnd    map[int]*a64OptLoopRef
+	algFlags    ir.AlgFlags
 	algSink     *ir.AlgReport
 }
 
@@ -217,9 +218,11 @@ func compileBaselineNativeWithBudget(bp *boundProto, fb *ir.Feedback, canPublish
 		coldMap:   make(map[int]arm64.Label, 16),
 		pollMap:   make(map[int]arm64.Label, 8),
 	}
+	c.algFlags = ir.AlgDefault
 	if fb != nil {
 		c.assertCalls = fb.AssertCalls
 		c.baseCallSelf = fb.BaseCallSelf
+		c.algFlags = fb.AlgFlags
 		c.algSink = fb.AlgSink
 	}
 	for i := range n + 1 {

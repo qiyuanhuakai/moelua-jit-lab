@@ -835,6 +835,63 @@ func AnalyzeAlgPlan(reg *LoopRegion, flags AlgFlags, sink *AlgReport) {
 		}
 		return
 	}
+	if reg.Vec == nil && isZeroBodyLoopAlg(reg) {
+		if flags&AlgR1ArithRed != 0 {
+			summary := "R1(ZeroBody): empty counted loop"
+			if sink != nil {
+				sink.R1.Identified++
+			}
+			if flags&AlgDryRun != 0 {
+				dec := &AlgDecision{EntryPC: reg.EntryPC, Kind: AlgR1IntArithRed, Accepted: false, Reason: AlgRejectDryRun, Summary: summary, CompileNs: time.Since(t0).Nanoseconds()}
+				reg.AlgDiag = dec
+				if sink != nil {
+					sink.RecordDecision(*dec)
+					sink.R1.CompileNs += uint64(dec.CompileNs)
+				}
+				return
+			}
+			reg.ZeroBody = true
+			reg.ZeroBodyTrace = flags&AlgTrace != 0
+			dec := &AlgDecision{EntryPC: reg.EntryPC, Kind: AlgR1IntArithRed, Accepted: true, Reason: AlgRejectNone, Summary: summary, CompileNs: time.Since(t0).Nanoseconds()}
+			reg.AlgDiag = dec
+			if sink != nil {
+				sink.RecordDecision(*dec)
+				sink.R1.CompileNs += uint64(dec.CompileNs)
+			}
+		} else if sink != nil {
+			sink.RecordDecision(AlgDecision{EntryPC: reg.EntryPC, Kind: AlgR1IntArithRed, Reason: AlgRejectDisabled})
+		}
+		return
+	}
+	if reg.Vec == nil {
+		if idemp := matchIdempSlotStore(reg); idemp != nil {
+			summary := fmt.Sprintf("IdempSlotStore: slot[%d] (shape=%d)", idemp.SlotIdx, idemp.ShapeRef)
+			if flags&AlgDryRun != 0 {
+				dec := &AlgDecision{EntryPC: reg.EntryPC, Kind: AlgNone, Accepted: false, Reason: AlgRejectDryRun, Summary: summary, CompileNs: time.Since(t0).Nanoseconds()}
+				reg.AlgDiag = dec
+				if sink != nil {
+					sink.RecordDecision(*dec)
+				}
+				return
+			}
+			idemp.Trace = flags&AlgTrace != 0
+			reg.IdempStore = idemp
+			dec := &AlgDecision{EntryPC: reg.EntryPC, Kind: AlgNone, Accepted: true, Reason: AlgRejectNone, Summary: summary, CompileNs: time.Since(t0).Nanoseconds()}
+			reg.AlgDiag = dec
+			if sink != nil {
+				sink.RecordDecision(*dec)
+			}
+			return
+		}
+	}
+	if reg.Vec == nil && len(reg.Vars) == 2 {
+		if tryAnalyzePeriodicStrByte(reg, flags, sink, t0) {
+			return
+		}
+		if flags&AlgR4FloatExact != 0 && tryAnalyzePeriodicAddFArr(reg, flags, sink, t0) {
+			return
+		}
+	}
 	if flags&AlgR4FloatExact != 0 && reg.Vec == nil {
 		if tryAnalyzeR4(reg, flags, sink, t0) {
 			return
@@ -1014,6 +1071,126 @@ func AnalyzeAlgPlan(reg *LoopRegion, flags AlgFlags, sink *AlgReport) {
 		}
 	}
 	_ = ctx
+}
+
+func isZeroBodyLoopAlg(reg *LoopRegion) bool {
+	if reg == nil || reg.Kind != LoopForInt || reg.Vec != nil || len(reg.Blocks) != 1 || reg.Blocks[0].Term.Kind != TermBackedge {
+		return false
+	}
+	for i := range reg.Blocks[0].Insts {
+		if !reg.Blocks[0].Insts[i].Dead {
+			return false
+		}
+	}
+	return true
+}
+
+func tryAnalyzePeriodicStrByte(reg *LoopRegion, flags AlgFlags, sink *AlgReport, t0 time.Time) bool {
+	ps := matchPeriodicStrByte(reg)
+	if ps == nil {
+		return false
+	}
+	var kind AlgKind
+	var rule *AlgRuleStats
+	var enabled bool
+	if ps.IsFloat {
+		kind = AlgR4ExactFloatRed
+		enabled = flags&AlgR4FloatExact != 0
+		if sink != nil {
+			rule = &sink.R4
+		}
+	} else {
+		kind = AlgR1IntArithRed
+		enabled = flags&AlgR1ArithRed != 0
+		if sink != nil {
+			rule = &sink.R1
+		}
+	}
+	if !enabled {
+		if sink != nil {
+			sink.RecordDecision(AlgDecision{EntryPC: reg.EntryPC, Kind: kind, Reason: AlgRejectDisabled})
+		}
+		return true
+	}
+	summary := fmt.Sprintf("PeriodicStrByte(period=%d, float=%v)", ps.Period, ps.IsFloat)
+	if rule != nil {
+		rule.Identified++
+	}
+	if flags&AlgDryRun != 0 {
+		dec := &AlgDecision{
+			EntryPC:   reg.EntryPC,
+			Kind:      kind,
+			Accepted:  false,
+			Reason:    AlgRejectDryRun,
+			Summary:   summary,
+			CompileNs: time.Since(t0).Nanoseconds(),
+		}
+		reg.AlgDiag = dec
+		if sink != nil {
+			sink.RecordDecision(*dec)
+			rule.CompileNs += uint64(dec.CompileNs)
+		}
+		return true
+	}
+	ps.Trace = flags&AlgTrace != 0
+	reg.PeriodicStrByte = ps
+	dec := &AlgDecision{
+		EntryPC:   reg.EntryPC,
+		Kind:      kind,
+		Accepted:  true,
+		Reason:    AlgRejectNone,
+		Summary:   summary,
+		CompileNs: time.Since(t0).Nanoseconds(),
+	}
+	reg.AlgDiag = dec
+	if sink != nil {
+		sink.RecordDecision(*dec)
+		rule.CompileNs += uint64(dec.CompileNs)
+	}
+	return true
+}
+
+func tryAnalyzePeriodicAddFArr(reg *LoopRegion, flags AlgFlags, sink *AlgReport, t0 time.Time) bool {
+	pa, ok := MatchPeriodicAddFArr(reg)
+	if !ok {
+		return false
+	}
+	summary := fmt.Sprintf("R4(PeriodicAddFArr): period=%d, tblField=%v", pa.Period, pa.IsTableField)
+	if sink != nil {
+		sink.R4.Identified++
+	}
+	if flags&AlgDryRun != 0 {
+		dec := &AlgDecision{
+			EntryPC:   reg.EntryPC,
+			Kind:      AlgR4ExactFloatRed,
+			Accepted:  false,
+			Reason:    AlgRejectDryRun,
+			Summary:   summary,
+			CompileNs: time.Since(t0).Nanoseconds(),
+		}
+		reg.AlgDiag = dec
+		if sink != nil {
+			sink.RecordDecision(*dec)
+			sink.R4.CompileNs += uint64(dec.CompileNs)
+		}
+		return true
+	}
+	pa.Trace = flags&AlgTrace != 0
+	reg.PeriodicAdd = &pa
+	dec := &AlgDecision{
+		EntryPC:   reg.EntryPC,
+		Kind:      AlgR4ExactFloatRed,
+		Accepted:  true,
+		Reason:    AlgRejectNone,
+		Summary:   summary,
+		CompileNs: time.Since(t0).Nanoseconds(),
+	}
+	reg.AlgDiag = dec
+	if sink != nil {
+		sink.RecordDecision(*dec)
+		sink.R4.CompileNs += uint64(dec.CompileNs)
+	}
+	return true
 }
 
 func tryAnalyzeR1(ctx *algCtx, setInst *Inst, stepVal ValID, flags AlgFlags, sink *AlgReport, t0 time.Time) bool {

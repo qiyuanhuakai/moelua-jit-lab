@@ -471,6 +471,7 @@ type IdempSlotStorePlan struct {
 	ValIsFloat bool
 	ShapeRef   uint32
 	SlotIdx    int32
+	Trace      bool
 }
 
 // LoopRegion is the complete optimized IR for one natural loop inside a *bytecode.Proto.
@@ -491,6 +492,9 @@ type LoopRegion struct {
 	InnerRowSOR          *InnerRowSORPlan
 	IdempStore           *IdempSlotStorePlan
 	PeriodicStrByte      *PeriodicStrBytePlan
+	PeriodicAdd          *PeriodicAddFArr
+	ZeroBody             bool
+	ZeroBodyTrace        bool
 	Kind                 LoopKind
 	EntryPC              int
 	BodyPC               int

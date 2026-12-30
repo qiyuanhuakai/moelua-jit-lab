@@ -20,6 +20,7 @@ type PeriodicStrBytePlan struct {
 	IsFloat  bool
 	Period   int64 // 1 <= Period <= 256
 	OffDelta int64 // signed delta added to idx before % / & (e.g. -1 for (i-1)%M+1)
+	Trace    bool
 }
 
 // CanInlinePurePCallLeaf reports whether p is a small, zero-upvalue, non-vararg,
@@ -220,14 +221,20 @@ func runStrByteBCE(reg *LoopRegion) {
 // detectPeriodicStrByte matches a single-block step-1 LoopForInt accumulating
 // periodic unsigned bytes from a preheader-guarded non-external string.
 func detectPeriodicStrByte(reg *LoopRegion) {
+	if plan := matchPeriodicStrByte(reg); plan != nil {
+		reg.PeriodicStrByte = plan
+	}
+}
+
+func matchPeriodicStrByte(reg *LoopRegion) *PeriodicStrBytePlan {
 	if reg == nil || reg.Kind != LoopForInt || len(reg.Blocks) != 1 || reg.Alg != nil {
-		return
+		return nil
 	}
 	if reg.HasInnerFor || reg.HasInnerWhile {
-		return
+		return nil
 	}
 	if len(reg.Vars) != 2 {
-		return
+		return nil
 	}
 	idxVar, accVar := -1, -1
 	for i, lv := range reg.Vars {
@@ -238,11 +245,11 @@ func detectPeriodicStrByte(reg *LoopRegion) {
 		}
 	}
 	if idxVar < 0 || accVar < 0 {
-		return
+		return nil
 	}
 	accType := reg.Vars[accVar].Type
 	if accType != TFloat && accType != TInt {
-		return
+		return nil
 	}
 
 	preStr := make(map[ValID]bool, 4)
@@ -280,29 +287,29 @@ func detectPeriodicStrByte(reg *LoopRegion) {
 		case OpConstInt, OpGetVar, OpAddIImm, OpAddI, OpSubI, OpAndI, OpModI, OpIntToFloat, OpAddF:
 		case OpLoadStrByte:
 			if loadByte != nil || !in.BCE || !preStr[in.Args[0]] {
-				return
+				return nil
 			}
 			loadByte = in
 		case OpSetVar:
 			if setAcc != nil || int(in.AuxIdx) != accVar {
-				return
+				return nil
 			}
 			setAcc = in
 		default:
-			return
+			return nil
 		}
 	}
 	if loadByte == nil || setAcc == nil {
-		return
+		return nil
 	}
 	srcVar, period, offDelta, isMask, ok := extractPeriodicStrIdx(loadByte.Args[1], defs, consts)
 	if !ok || !isMask || srcVar != idxVar || period < 1 || period > 256 || strLen[loadByte.Args[0]] < period {
-		return
+		return nil
 	}
 	// Verify acc' = acc + byte (or acc + float(byte)), commutative.
 	addInst := defs[setAcc.Args[0]]
 	if addInst == nil || addInst.Dead {
-		return
+		return nil
 	}
 	matchByteVal := func(id ValID) bool {
 		if accType == TInt {
@@ -316,17 +323,17 @@ func detectPeriodicStrByte(reg *LoopRegion) {
 		return g != nil && !g.Dead && g.Op == OpGetVar && int(g.AuxIdx) == accVar
 	}
 	if accType == TFloat && addInst.Op != OpAddF {
-		return
+		return nil
 	}
 	if accType == TInt && addInst.Op != OpAddI {
-		return
+		return nil
 	}
 	if !((matchAccVal(addInst.Args[0]) && matchByteVal(addInst.Args[1])) ||
 		(matchAccVal(addInst.Args[1]) && matchByteVal(addInst.Args[0]))) {
-		return
+		return nil
 	}
 
-	reg.PeriodicStrByte = &PeriodicStrBytePlan{
+	return &PeriodicStrBytePlan{
 		StrVal:   loadByte.Args[0],
 		IdxVar:   idxVar,
 		AccVar:   accVar,

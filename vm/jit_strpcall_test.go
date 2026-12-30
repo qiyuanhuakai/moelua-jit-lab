@@ -6,8 +6,69 @@ import (
 	"testing"
 
 	"github.com/yuchanns/moelua/compiler"
+	"github.com/yuchanns/moelua/internal/jit/ir"
 	"github.com/yuchanns/moelua/vm"
 )
+
+func runStrPCallCaseWithAlg(t *testing.T, src string, jitOn bool, algFlags ir.AlgFlags) (string, ir.AlgReport) {
+	t.Helper()
+	s := vm.NewState()
+	defer s.Close()
+	if err := s.OpenLibs(vm.LibAll); err != nil {
+		t.Fatalf("OpenLibs: %v", err)
+	}
+	s.SetJITEnabled(jitOn)
+	if jitOn {
+		s.SetJITAlgFlags(algFlags)
+	}
+	p, err := compiler.Compile("@strpcall", src)
+	if err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+	cl, err := s.Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	res, err := s.Call(vm.ClosureValue(cl))
+	if err != nil {
+		t.Fatalf("Call: %v", err)
+	}
+	if len(res) == 0 {
+		return "", s.JITAlgReport()
+	}
+	return s.FormatValue(res[0]), s.JITAlgReport()
+}
+
+func assertStrPCallAllModesParity(t *testing.T, name, src string, expectAlgExec bool) {
+	t.Helper()
+	t.Run(name, func(t *testing.T) {
+		puc := runPUCLua(t, src)
+		interp, _ := runStrPCallCaseWithAlg(t, src, false, 0)
+		allOut, allRep := runStrPCallCaseWithAlg(t, src, true, ir.AlgDefault|ir.AlgTrace)
+		offOut, offRep := runStrPCallCaseWithAlg(t, src, true, ir.AlgTrace)
+		dryOut, dryRep := runStrPCallCaseWithAlg(t, src, true, ir.AlgDefault|ir.AlgDryRun|ir.AlgTrace)
+		if interp != puc || allOut != puc || offOut != puc || dryOut != puc {
+			t.Fatalf("parity mismatch on %s:\n  puc   =%q\n  interp=%q\n  all   =%q\n  off   =%q\n  dry   =%q",
+				name, puc, interp, allOut, offOut, dryOut)
+		}
+		offExec := offRep.R1.Executed + offRep.R2.Executed + offRep.R3.Executed + offRep.R4.Executed + offRep.R5.Executed
+		offEmit := offRep.R1.Emitted + offRep.R2.Emitted + offRep.R3.Emitted + offRep.R4.Emitted + offRep.R5.Emitted
+		dryExec := dryRep.R1.Executed + dryRep.R2.Executed + dryRep.R3.Executed + dryRep.R4.Executed + dryRep.R5.Executed
+		dryEmit := dryRep.R1.Emitted + dryRep.R2.Emitted + dryRep.R3.Emitted + dryRep.R4.Emitted + dryRep.R5.Emitted
+		if offExec != 0 || offEmit != 0 {
+			t.Fatalf("%s: expected off emitted/executed == 0, got emit=%d exec=%d", name, offEmit, offExec)
+		}
+		if dryExec != 0 || dryEmit != 0 {
+			t.Fatalf("%s: expected dry emitted/executed == 0, got emit=%d exec=%d", name, dryEmit, dryExec)
+		}
+		if expectAlgExec {
+			allExec := allRep.R1.Executed + allRep.R2.Executed + allRep.R3.Executed + allRep.R4.Executed + allRep.R5.Executed
+			if allExec == 0 {
+				t.Fatalf("%s: expected all executed > 0, got %+v", name, allRep)
+			}
+		}
+	})
+}
 
 func runStrPCallCase(t *testing.T, src string, jitOn bool) string {
 	t.Helper()
@@ -211,4 +272,171 @@ pcall = function(fn, x) return true, fn(x) * 2 end
 local r2 = run(200)
 pcall = saved
 return r1 .. ":" .. r2`)
+}
+
+func TestJITPeriodicStrByteIEEE754EdgesAndAlgGating(t *testing.T) {
+	assertFracFallback := func(t *testing.T, name, src string, allowLaterExec bool) {
+		t.Helper()
+		t.Run(name, func(t *testing.T) {
+			puc := runPUCLua(t, src)
+			interp, _ := runStrPCallCaseWithAlg(t, src, false, 0)
+			allOut, allRep := runStrPCallCaseWithAlg(t, src, true, ir.AlgDefault|ir.AlgTrace)
+			offOut, offRep := runStrPCallCaseWithAlg(t, src, true, ir.AlgTrace)
+			dryOut, dryRep := runStrPCallCaseWithAlg(t, src, true, ir.AlgDefault|ir.AlgDryRun|ir.AlgTrace)
+			if interp != puc || allOut != puc || offOut != puc || dryOut != puc {
+				t.Fatalf("parity mismatch on %s:\n  puc   =%q\n  interp=%q\n  all   =%q\n  off   =%q\n  dry   =%q",
+					name, puc, interp, allOut, offOut, dryOut)
+			}
+			if allRep.R4.Emitted == 0 || allRep.R4.Fallbacks == 0 || (!allowLaterExec && allRep.R4.Executed != 0) {
+				t.Fatalf("%s: unexpected R4 telemetry for fractional acc (allowLaterExec=%v): %+v", name, allowLaterExec, allRep.R4)
+			}
+			if offRep.R4.Emitted != 0 || offRep.R4.Executed != 0 || offRep.R1.Emitted != 0 || offRep.R1.Executed != 0 {
+				t.Fatalf("%s: expected off emitted/executed == 0, got R1=%+v R4=%+v", name, offRep.R1, offRep.R4)
+			}
+			if dryRep.R4.Emitted != 0 || dryRep.R4.Executed != 0 || dryRep.R1.Emitted != 0 || dryRep.R1.Executed != 0 {
+				t.Fatalf("%s: expected dry emitted/executed == 0, got R1=%+v R4=%+v", name, dryRep.R1, dryRep.R4)
+			}
+		})
+	}
+
+	assertFracFallback(t, "decimal_branch", `
+local t="abcdefghijklmnop"
+local byte=string.byte
+local s=0.01
+for i=1,1200 do
+  local k=(i-1)%16+1
+  s=s+byte(t,k)
+end
+return s > 125400.01 and 1 or 0`, false)
+
+	assertFracFallback(t, "frac_1200_0.01", `
+local t="abcdefghijklmnop"
+local byte=string.byte
+local s=0.01
+for i=1,1200 do
+  local k=(i-1)%16+1
+  s=s+byte(t,k)
+end
+return string.format("%.17g", s)`, false)
+
+	assertFracFallback(t, "byte_sub_16", `
+local t="abcdefghijklmnop"
+local byte,sub=string.byte,string.sub
+local s=0.01
+for i=1,1200 do
+  local k=(i-1)%16+1
+  s=s+byte(sub(t,k,k))
+end
+return string.format("%.17g", s)`, false)
+
+	assertFracFallback(t, "byte_sub_32", `
+local t="abcdefghijklmnopabcdefghijklmnop"
+local byte,sub=string.byte,string.sub
+local s=0.01
+for i=1,1200 do
+  local k=(i-1)%32+1
+  s=s+byte(sub(t,k,k))
+end
+return string.format("%.17g", s)`, false)
+
+	assertFracFallback(t, "frac_10000_0.001", `
+local t="abcdefghijklmnop"
+local byte=string.byte
+local s=0.001
+for i=1,10000 do
+  local k=(i-1)%16+1
+  s=s+byte(t,k)
+end
+return string.format("%.17g", s)`, false)
+
+	assertFracFallback(t, "frac_10000_0x1.1p-34", `
+local t="abcdefghijklmnop"
+local byte=string.byte
+local s=0x1.1p-34
+for i=1,10000 do
+  local k=(i-1)%16+1
+  s=s+byte(t,k)
+end
+return string.format("%.17g:%d", s, s == 1045000 and 1 or 0)`, true)
+
+	assertFracFallback(t, "frac_10000_1e-9", `
+local t="abcdefghijklmnop"
+local byte=string.byte
+local s=1e-9
+for i=1,10000 do
+  local k=(i-1)%16+1
+  s=s+byte(t,k)
+end
+return string.format("%.17g", s)`, false)
+
+	assertFracFallback(t, "frac_1600_1.23", `
+local t="abcdefghijklmnop"
+local byte=string.byte
+local s=1.23
+for i=1,1600 do
+  local k=(i-1)%16+1
+  s=s+byte(t,k)
+end
+return string.format("%.17g", s)`, false)
+
+	assertStrPCallAllModesParity(t, "exact_float_periodic_fast_path_and_gating", `
+local t="abcdefghijklmnop"
+local byte=string.byte
+local s=0.0
+for i=1,70003 do
+  local k=(i-1)%16+1
+  s=s+byte(t,k)
+end
+return string.format("%.17g", s)`, true)
+
+	assertStrPCallAllModesParity(t, "fused_byte_sub_exact_fast_path_and_gating", `
+local t="abcdefghijklmnop"
+local byte,sub=string.byte,string.sub
+local s=0.0
+for i=1,70003 do
+  local k=(i-1)%16+1
+  s=s+byte(sub(t,k,k))
+end
+return string.format("%.17g", s)`, true)
+
+	assertStrPCallAllModesParity(t, "negzero_nan_inf_exact_int_cross_chunk_tail", `
+local t="abcdefghijklmnop"
+local byte=string.byte
+local function run(init, n)
+  local s = init
+  for i=1,n do
+    local k=(i-1)%16+1
+    s=s+byte(t,k)
+  end
+  return s
+end
+local nz = run(-0.0, 20000)
+local nn = run(0/0, 20000)
+local pi = run(math.huge, 20000)
+local ni = run(-math.huge, 20000)
+local ex = run(0.0, 70003)
+local exNeg = run(-1000.0, 70003)
+local near = run(9007199254740990.0, 4099)
+local sgn = (1/nz < 0) and "-" or "+"
+return string.format("%s%g:%s:%s:%s:%.17g:%.17g:%.17g", sgn, nz, tostring(nn ~= nn), tostring(pi), tostring(ni), ex, exNeg, near)`, false)
+
+	assertStrPCallAllModesParity(t, "int_periodic_cross_chunk_gating", `
+local t="abcdefghijklmnop"
+local byte=string.byte
+local s=0
+for i=1,70005 do
+  local k=(i-1)%16+1
+  s=s+byte(t,k)
+end
+return s`, false)
+
+	assertStrPCallAllModesParity(t, "zero_body_and_periodic_arr_gating", `
+local s = 0
+for i=1,100000 do end
+local a = {1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0}
+local sf = 0.0
+for i=1,65536 do
+  sf = sf + a[((i - 1) & 7) + 1]
+end
+return string.format("%d:%.17g", s, sf)`, false)
 }
