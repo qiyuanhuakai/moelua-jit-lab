@@ -5562,13 +5562,13 @@ func (c *a64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, sc *ir.SelfCall
 	if plan == nil || b-1 != int(plan.numParams) {
 		return false
 	}
-	if plan.kind == leafPlanBoolAndGetter && cArg != 2 {
-		return false
+	if plan.kind == leafPlanBoolAndGetter || plan.kind == leafPlanLinkedWalk ||
+		plan.kind == leafPlanCallCmp3 || plan.kind == leafPlanCallArith2 || plan.kind == leafPlanCallFieldGet {
+		if cArg != 2 {
+			return false
+		}
 	}
 	if plan.kind == leafPlanArrMultiStore && cArg != 1 {
-		return false
-	}
-	if plan.kind == leafPlanLinkedWalk && cArg != 2 {
 		return false
 	}
 
@@ -5577,6 +5577,113 @@ func (c *a64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, sc *ir.SelfCall
 	c.a.MOVImm32(arm64.X9, sc.MethodProtoIdx)
 	c.a.CMPW(arm64.X8, arm64.X9)
 	c.a.BCond(arm64.NE, lNormal)
+
+	if plan.kind == leafPlanCallCmp3 {
+		c.loadReg(a+1, arm64.X0, arm64.X1)
+		c.loadReg(a+2, arm64.X2, arm64.X3)
+		lCmpFloat := c.a.NewLabel()
+		lCmpStore := c.a.NewLabel()
+		lCmpZero := c.a.NewLabel()
+		lCmpNeg := c.a.NewLabel()
+		lCmpPos := c.a.NewLabel()
+		lCmpUnord := c.a.NewLabel()
+		c.a.CBNZ(arm64.X1, lCmpFloat)
+		c.a.CBNZ(arm64.X3, lRestore)
+		c.a.CMP(arm64.X0, arm64.X2)
+		c.a.MOVZ(arm64.X4, 0, 0)
+		c.a.MOVImm64(arm64.X5, ^uint64(0))
+		c.a.MOVZ(arm64.X6, 1, 0)
+		c.a.CSEL(arm64.X4, arm64.X4, arm64.X5, arm64.EQ)
+		c.a.CSEL(arm64.X4, arm64.X6, arm64.X4, arm64.GT)
+		c.a.B(lCmpStore)
+
+		c.a.Bind(lCmpFloat)
+		c.a.CMPImm(arm64.X1, uint32(tagFloat))
+		c.a.BCond(arm64.NE, lRestore)
+		c.a.CMPImm(arm64.X3, uint32(tagFloat))
+		c.a.BCond(arm64.NE, lRestore)
+		c.a.FMOVToF(arm64.D0, arm64.X0)
+		c.a.FMOVToF(arm64.D1, arm64.X2)
+		c.a.FCMP(arm64.D0, arm64.D1)
+		c.a.BCond(arm64.VS, lCmpUnord)
+		c.a.BCond(arm64.EQ, lCmpZero)
+		c.a.BCond(arm64.MI, lCmpNeg)
+		c.a.Bind(lCmpPos)
+		c.a.MOVZ(arm64.X4, 1, 0)
+		c.a.B(lCmpStore)
+		c.a.Bind(lCmpZero)
+		c.a.MOVZ(arm64.X4, 0, 0)
+		c.a.B(lCmpStore)
+		c.a.Bind(lCmpNeg)
+		c.a.MOVImm64(arm64.X4, ^uint64(0))
+		c.a.Bind(lCmpStore)
+		c.storeReg(a, arm64.X4, arm64.XZR)
+		c.a.B(c.pcLabels[ipc+1])
+		c.deferred = append(c.deferred, func() {
+			c.a.Bind(lCmpUnord)
+			c.a.FCMP(arm64.D0, arm64.D0)
+			c.a.BCond(arm64.VS, lCmpNeg)
+			c.a.B(lCmpPos)
+			c.a.Bind(lRestore)
+			c.loadReg(a, arm64.X5, arm64.X6)
+			c.emitResolveSmall(arm64.X5, arm64.X7, arm64.X8)
+			c.a.LDRW(arm64.X8, arm64.X7, jitClProtoIdx)
+			c.a.B(lNormal)
+		})
+		c.a.Bind(lNormal)
+		return true
+	}
+
+	if plan.kind == leafPlanCallArith2 {
+		lhs, rhs := a+1, a+2
+		if plan.arithSwap {
+			lhs, rhs = a+2, a+1
+		}
+		c.loadReg(lhs, arm64.X0, arm64.X1)
+		c.loadReg(rhs, arm64.X2, arm64.X3)
+		lArithFloat := c.a.NewLabel()
+		c.a.CBNZ(arm64.X1, lArithFloat)
+		c.a.CBNZ(arm64.X3, lRestore)
+		switch plan.arithOp {
+		case bytecode.OP_ADD:
+			c.a.ADD(arm64.X0, arm64.X0, arm64.X2)
+		case bytecode.OP_SUB:
+			c.a.SUB(arm64.X0, arm64.X0, arm64.X2)
+		case bytecode.OP_MUL:
+			c.a.MUL(arm64.X0, arm64.X0, arm64.X2)
+		}
+		c.storeReg(a, arm64.X0, arm64.XZR)
+		c.a.B(c.pcLabels[ipc+1])
+
+		c.a.Bind(lArithFloat)
+		c.a.CMPImm(arm64.X1, uint32(tagFloat))
+		c.a.BCond(arm64.NE, lRestore)
+		c.a.CMPImm(arm64.X3, uint32(tagFloat))
+		c.a.BCond(arm64.NE, lRestore)
+		c.a.FMOVToF(arm64.D0, arm64.X0)
+		c.a.FMOVToF(arm64.D1, arm64.X2)
+		switch plan.arithOp {
+		case bytecode.OP_ADD:
+			c.a.FADD(arm64.D0, arm64.D0, arm64.D1)
+		case bytecode.OP_SUB:
+			c.a.FSUB(arm64.D0, arm64.D0, arm64.D1)
+		case bytecode.OP_MUL:
+			c.a.FMUL(arm64.D0, arm64.D0, arm64.D1)
+		}
+		c.a.FMOVToG(arm64.X0, arm64.D0)
+		c.a.MOVZ(arm64.X1, uint16(tagFloat), 0)
+		c.storeReg(a, arm64.X0, arm64.X1)
+		c.a.B(c.pcLabels[ipc+1])
+		c.deferred = append(c.deferred, func() {
+			c.a.Bind(lRestore)
+			c.loadReg(a, arm64.X5, arm64.X6)
+			c.emitResolveSmall(arm64.X5, arm64.X7, arm64.X8)
+			c.a.LDRW(arm64.X8, arm64.X7, jitClProtoIdx)
+			c.a.B(lNormal)
+		})
+		c.a.Bind(lNormal)
+		return true
+	}
 
 	// Guard self is table with expected canonical shape.
 	c.loadReg(a+1, arm64.X0, arm64.X1)
@@ -5587,6 +5694,37 @@ func (c *a64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, sc *ir.SelfCall
 	c.a.MOVImm32(arm64.X5, plan.shapeRef)
 	c.a.CMPW(arm64.X4, arm64.X5)
 	c.a.BCond(arm64.NE, lRestore)
+
+	if plan.kind == leafPlanCallFieldGet {
+		c.a.MOVImm32(arm64.X3, uint32(plan.getFieldSlot))
+		c.emitTableSlotAddr(arm64.X2, arm64.X3, arm64.X4, arm64.X5)
+		c.a.LDP(arm64.X0, arm64.X1, arm64.X4, 0)
+		if !plan.getFieldNoMeta {
+			lGFStore := c.a.NewLabel()
+			c.a.CMPImm(arm64.X1, uint32(tagNil))
+			c.a.BCond(arm64.NE, lGFStore)
+			if !plan.getFieldAbsent {
+				c.a.B(lRestore)
+			} else {
+				c.a.MOVImm64(arm64.X4, plan.getFieldEpoch)
+				c.a.LDR(arm64.X5, a64Ctx, jitCtxProtoEpoch)
+				c.a.CMP(arm64.X4, arm64.X5)
+				c.a.BCond(arm64.NE, lRestore)
+			}
+			c.a.Bind(lGFStore)
+		}
+		c.storeReg(a, arm64.X0, arm64.X1)
+		c.a.B(c.pcLabels[ipc+1])
+		c.deferred = append(c.deferred, func() {
+			c.a.Bind(lRestore)
+			c.loadReg(a, arm64.X5, arm64.X6)
+			c.emitResolveSmall(arm64.X5, arm64.X7, arm64.X8)
+			c.a.LDRW(arm64.X8, arm64.X7, jitClProtoIdx)
+			c.a.B(lNormal)
+		})
+		c.a.Bind(lNormal)
+		return true
+	}
 
 	// Guard all used integer params are tagInt (0).
 	for p := 1; p < int(plan.numParams); p++ {
