@@ -938,6 +938,18 @@ func runRelOpt(reg *LoopRegion) RelStats {
 		return cid
 	}
 
+	// Only reuse nestedB2Inv when block 1 is the sole non-backedge entry to block 2.
+	nestedB2SoleEntry := false
+	if reg.HasInnerFor && numBlk >= 3 {
+		nestedB2SoleEntry = true
+		for _, p := range preds[2] {
+			if p != 1 && p < 2 {
+				nestedB2SoleEntry = false
+				break
+			}
+		}
+	}
+
 	for bi, blk := range reg.Blocks {
 		if blk == nil {
 			continue
@@ -946,7 +958,7 @@ func runRelOpt(reg *LoopRegion) RelStats {
 		switch {
 		case bi == 0:
 			m = pre.cloneWith(&slab)
-		case reg.HasInnerFor && bi == 2 && nestedB2Inv != nil:
+		case reg.HasInnerFor && bi == 2 && nestedB2SoleEntry && nestedB2Inv != nil:
 			m = nestedB2Inv.cloneWith(&slab)
 		case isLoopHeader[bi]:
 			// Loop header: only sound to retain loop-invariant preheader facts.

@@ -1658,27 +1658,81 @@ func tryAnalyzeR5(reg *LoopRegion, flags AlgFlags, sink *AlgReport, t0 time.Time
 			return reject(AlgRejectSideEffectOrOp)
 		}
 	}
-	if len(b0LastSet) != 2 || cmpInst == nil {
+	if len(b0LastSet) != 2 {
 		return reject(AlgRejectStateShape)
 	}
-	if b0.Term.Kind != TermCondBr || b0.Term.Succ[0] != 1 || b0.Term.Succ[1] != 3 || b0.Term.CondVal != cmpID {
-		return reject(AlgRejectStateShape)
-	}
-	// Resolve which of b0LastSet is innerIdx and which is innerHi via b0's OpCmpI(lo, hi, CmpLE).
+	// Resolve which of b0LastSet is innerIdx and which is innerHi.
 	var b0Sets []*Inst
 	for _, s := range b0LastSet {
 		b0Sets = append(b0Sets, s)
 	}
 	s0, s1 := b0Sets[0], b0Sets[1]
 	innerIdxVar, innerHiVar := -1, -1
-	if s0.Args[0] == cmpInst.Args[0] && s1.Args[0] == cmpInst.Args[1] {
-		innerIdxVar, innerHiVar = int(s0.AuxIdx), int(s1.AuxIdx)
-		loVal, hiVal = s0.Args[0], s1.Args[0]
-	} else if s1.Args[0] == cmpInst.Args[0] && s0.Args[0] == cmpInst.Args[1] {
-		innerIdxVar, innerHiVar = int(s1.AuxIdx), int(s0.AuxIdx)
-		loVal, hiVal = s1.Args[0], s0.Args[0]
+	if cmpInst != nil {
+		if b0.Term.Kind != TermCondBr || b0.Term.Succ[0] != 1 || b0.Term.Succ[1] != 3 || b0.Term.CondVal != cmpID {
+			return reject(AlgRejectStateShape)
+		}
+		if s0.Args[0] == cmpInst.Args[0] && s1.Args[0] == cmpInst.Args[1] {
+			innerIdxVar, innerHiVar = int(s0.AuxIdx), int(s1.AuxIdx)
+			loVal, hiVal = s0.Args[0], s1.Args[0]
+		} else if s1.Args[0] == cmpInst.Args[0] && s0.Args[0] == cmpInst.Args[1] {
+			innerIdxVar, innerHiVar = int(s1.AuxIdx), int(s0.AuxIdx)
+			loVal, hiVal = s1.Args[0], s0.Args[0]
+		} else {
+			return reject(AlgRejectStateShape)
+		}
 	} else {
-		return reject(AlgRejectStateShape)
+		// runSuperopt/runRelOpt can fold constant lo <= hi and collapse b0.Term to TermJump(1).
+		if b0.Term.Kind != TermJump || b0.Term.Succ[0] != 1 {
+			return reject(AlgRejectStateShape)
+		}
+		b2PreDefs := make(map[ValID]*Inst, len(b2.Insts))
+		for i := range b2.Insts {
+			in := &b2.Insts[i]
+			if !in.Dead {
+				b2PreDefs[in.ID] = in
+			}
+		}
+		v0, v1 := int(s0.AuxIdx), int(s1.AuxIdx)
+		for i := range b2.Insts {
+			in := &b2.Insts[i]
+			if in.Dead || in.Op != OpSetVar {
+				continue
+			}
+			v := int(in.AuxIdx)
+			if v != v0 && v != v1 {
+				continue
+			}
+			if inc := b2PreDefs[in.Args[0]]; inc != nil && inc.Op == OpAddIImm && inc.ImmI == 1 {
+				if innerIdxVar >= 0 {
+					return reject(AlgRejectStateShape)
+				}
+				innerIdxVar = v
+			}
+		}
+		if innerIdxVar == v0 {
+			innerHiVar = v1
+			loVal, hiVal = s0.Args[0], s1.Args[0]
+		} else if innerIdxVar == v1 {
+			innerHiVar = v0
+			loVal, hiVal = s1.Args[0], s0.Args[0]
+		} else {
+			return reject(AlgRejectStateShape)
+		}
+		constOf := func(id ValID) (int64, bool) {
+			if c := b0Consts[id]; c != nil {
+				return c.ImmI, true
+			}
+			if p := preDefs[id]; p != nil && p.Op == OpConstInt {
+				return p.ImmI, true
+			}
+			return 0, false
+		}
+		loC, okLo := constOf(loVal)
+		hiC, okHi := constOf(hiVal)
+		if !okLo || !okHi || loC > hiC {
+			return reject(AlgRejectStateShape)
+		}
 	}
 	if innerIdxVar == innerHiVar || innerIdxVar == outerIdxVar || innerHiVar == outerIdxVar {
 		return reject(AlgRejectStateShape)
