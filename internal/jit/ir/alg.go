@@ -17,13 +17,14 @@ const (
 	AlgR4FloatExact                    // R4: exact IEEE-754 dyadic/integer float reductions (#58/#60)
 	AlgR5ArrRed                        // R5: read-only dense integer array repeated reduction O(nm) -> O(n) per chunk
 	AlgR6DeadStore                     // R6: periodic dead-overwrite ring-store prefix skip (wrap-safe suffix)
+	AlgR7PeriodicSeq                   // R7: generalized periodic sequence reduction (str/arrInt, any P, stride, sum/xor/min/max)
 	AlgDryRun                          // Analyze & record telemetry only; do not attach AlgPlan or emit fast path
 	AlgTrace                           // Emit runtime execution/fallback counter updates (diagnostic mode)
 
-	AlgDefault = AlgEnabled | AlgR1ArithRed | AlgR2Affine | AlgR3LinRec2 | AlgR4FloatExact | AlgR5ArrRed | AlgR6DeadStore
+	AlgDefault = AlgEnabled | AlgR1ArithRed | AlgR2Affine | AlgR3LinRec2 | AlgR4FloatExact | AlgR5ArrRed | AlgR6DeadStore | AlgR7PeriodicSeq
 )
 
-// ParseAlgFlags parses MOELUA_JIT_ALG ("", "all", "default", "off", "0", "dry", "r1", "r2", "r3", "r4", "floatred", "r5", "arrred", "r6", "deadstore",
+// ParseAlgFlags parses MOELUA_JIT_ALG ("", "all", "default", "off", "0", "dry", "r1", "r2", "r3", "r4", "floatred", "r5", "arrred", "r6", "deadstore", "r7", "periodic",
 // or comma-separated combinations like "r1,dry") plus optional diagnostic trace mode.
 func ParseAlgFlags(spec string, diag bool) AlgFlags {
 	s := strings.TrimSpace(strings.ToLower(spec))
@@ -52,13 +53,15 @@ func ParseAlgFlags(spec string, diag bool) AlgFlags {
 				f |= AlgEnabled | AlgR5ArrRed
 			case "r6", "deadstore":
 				f |= AlgEnabled | AlgR6DeadStore
+			case "r7", "periodic":
+				f |= AlgEnabled | AlgR7PeriodicSeq
 			case "dry", "dryrun":
 				f |= AlgDryRun
 			case "trace", "diag":
 				f |= AlgTrace
 			}
 		}
-		if f&AlgDryRun != 0 && f&(AlgR1ArithRed|AlgR2Affine|AlgR3LinRec2|AlgR4FloatExact|AlgR5ArrRed|AlgR6DeadStore) == 0 {
+		if f&AlgDryRun != 0 && f&(AlgR1ArithRed|AlgR2Affine|AlgR3LinRec2|AlgR4FloatExact|AlgR5ArrRed|AlgR6DeadStore|AlgR7PeriodicSeq) == 0 {
 			f |= AlgDefault
 		}
 	}
@@ -79,6 +82,7 @@ const (
 	AlgR4ExactFloatRed
 	AlgR5DenseIntArrRed
 	AlgR6PeriodicDeadStore
+	AlgR7PeriodicSeqRed
 )
 
 func (k AlgKind) String() string {
@@ -95,6 +99,8 @@ func (k AlgKind) String() string {
 		return "R5"
 	case AlgR6PeriodicDeadStore:
 		return "R6"
+	case AlgR7PeriodicSeqRed:
+		return "R7"
 	default:
 		return "none"
 	}
@@ -318,6 +324,7 @@ type AlgReport struct {
 	R4        AlgRuleStats
 	R5        AlgRuleStats
 	R6        AlgRuleStats
+	R7        AlgRuleStats
 	Decisions []AlgDecision
 }
 
@@ -341,6 +348,8 @@ func (r *AlgReport) RecordDecision(d AlgDecision) {
 			r.R5.addReject(d.Reason)
 		case AlgR6PeriodicDeadStore:
 			r.R6.addReject(d.Reason)
+		case AlgR7PeriodicSeqRed:
+			r.R7.addReject(d.Reason)
 		default:
 			r.R1.addReject(d.Reason)
 			r.R2.addReject(d.Reason)
@@ -348,6 +357,7 @@ func (r *AlgReport) RecordDecision(d AlgDecision) {
 			r.R4.addReject(d.Reason)
 			r.R5.addReject(d.Reason)
 			r.R6.addReject(d.Reason)
+			r.R7.addReject(d.Reason)
 		}
 	}
 }
@@ -371,6 +381,8 @@ func (r *AlgReport) RecordEmit(kind AlgKind, codeBytes int, rej AlgRejectReason)
 		st = &r.R5
 	case AlgR6PeriodicDeadStore:
 		st = &r.R6
+	case AlgR7PeriodicSeqRed:
+		st = &r.R7
 	default:
 		return
 	}
@@ -767,7 +779,7 @@ func AnalyzeAlgPlan(reg *LoopRegion, flags AlgFlags, sink *AlgReport) {
 	if reg == nil {
 		return
 	}
-	if flags&AlgEnabled == 0 || flags&(AlgR1ArithRed|AlgR2Affine|AlgR3LinRec2|AlgR4FloatExact|AlgR5ArrRed|AlgR6DeadStore) == 0 {
+	if flags&AlgEnabled == 0 || flags&(AlgR1ArithRed|AlgR2Affine|AlgR3LinRec2|AlgR4FloatExact|AlgR5ArrRed|AlgR6DeadStore|AlgR7PeriodicSeq) == 0 {
 		if sink != nil {
 			sink.RecordDecision(AlgDecision{EntryPC: reg.EntryPC, Reason: AlgRejectDisabled})
 		}
@@ -781,6 +793,9 @@ func AnalyzeAlgPlan(reg *LoopRegion, flags AlgFlags, sink *AlgReport) {
 		return
 	}
 	if reg.Kind == LoopForInt && !reg.HasInnerFor && !reg.HasInnerWhile && len(reg.Blocks) == 3 && reg.Vec == nil {
+		if tryAnalyzeR7PeriodicSeq(reg, flags, sink, t0) {
+			return
+		}
 		if pp, ok := MatchPredPeriodicAdd(reg); ok {
 			idxVar := 0
 			for i, lv := range reg.Vars {
@@ -936,6 +951,9 @@ func AnalyzeAlgPlan(reg *LoopRegion, flags AlgFlags, sink *AlgReport) {
 	}
 	if reg.Vec == nil && len(reg.Vars) == 2 {
 		if tryAnalyzePeriodicStrByte(reg, flags, sink, t0) {
+			return
+		}
+		if tryAnalyzeR7PeriodicSeq(reg, flags, sink, t0) {
 			return
 		}
 		if flags&AlgR4FloatExact != 0 && tryAnalyzePeriodicAddFArr(reg, flags, sink, t0) {

@@ -380,6 +380,16 @@ func (e *x64OptEmit) emitForIntLoop() {
 			}
 			e.c.algSink.RecordEmit(kind, e.a.Len()-startLen, ir.AlgRejectNone)
 		}
+	} else if ps := e.reg.PeriodicSeq; ps != nil {
+		if e.alloc.UsedSpills <= 25 {
+			startLen := e.a.Len()
+			e.emitPeriodicSeq(ps, lScalarLoop, lChunkDone)
+			if e.c.algSink != nil {
+				e.c.algSink.RecordEmit(ir.AlgR7PeriodicSeqRed, e.a.Len()-startLen, ir.AlgRejectNone)
+			}
+		} else if e.c.algSink != nil {
+			e.c.algSink.RecordEmit(ir.AlgR7PeriodicSeqRed, 0, ir.AlgRejectRegPressure)
+		}
 	} else if pa := e.reg.PeriodicAdd; pa != nil && e.alloc.ValLoc[pa.ArrVal].Phys >= 0 && (!pa.IsTableField || e.alloc.UsedSpills <= 31) {
 		startLen := e.a.Len()
 		e.emitPeriodicAddFArrFast(*pa, lChunkDone)
@@ -7040,5 +7050,327 @@ func (e *x64OptEmit) emitPeriodicStrByte(ps *ir.PeriodicStrBytePlan, lScalarLoop
 			fbSlot = 7
 		}
 		e.emitAlgBumpStat(fbSlot)
+	}
+}
+
+// emitPeriodicSeq reduces full periods of a string.byte or dense arrInt source
+// across arbitrary period P (1 <= P <= 4096, constant or runtime), non-zero
+// constant stride, and sum/xor/min/max/exact-float-sum operations.
+// Uses optSpill[25..31] (guaranteed free by UsedSpills <= 25):
+//   [25]=stepMod, [26]=P, [27]=nFull, [28]=rem, [29]=srcBase, [30]=pAcc, [31]=pAbs.
+func (e *x64OptEmit) emitPeriodicSeq(ps *ir.PeriodicSeqPlan, lScalarLoop, lChunkDone amd64.Label) {
+	lSkip := e.a.NewLabel()
+
+	// 1. Load cnt; exit early if <= 0.
+	cntR := e.loadG(e.alloc.ValLoc[e.cntVal], amd64.RAX)
+	if cntR != amd64.RAX {
+		e.a.MOVQ(amd64.RAX, cntR)
+	}
+	e.a.TESTQ(amd64.RAX, amd64.RAX)
+	e.a.JCC(amd64.LE, lChunkDone)
+
+	// 2. Load & validate period P -> RCX; compute nFull (RAX), rem (RDX).
+	if ps.HasConstP {
+		e.a.MOVImm64(amd64.RCX, uint64(ps.Period))
+	} else {
+		pR := e.loadG(e.alloc.ValLoc[ps.PeriodVal], amd64.RCX)
+		if pR != amd64.RCX {
+			e.a.MOVQ(amd64.RCX, pR)
+		}
+		// Require 1 <= P <= 4096.
+		e.a.LEAQ(amd64.RDX, amd64.BaseDisp(amd64.RCX, -1))
+		e.a.CMPQImm(amd64.RDX, 4096)
+		e.a.JCC(amd64.AE, lSkip)
+		// Require cnt >= 2*P for runtime P.
+		e.a.LEAQ(amd64.RDX, amd64.Indexed(amd64.RCX, amd64.RCX, 1, 0))
+		e.a.CMPQ(amd64.RAX, amd64.RDX)
+		e.a.JCC(amd64.B, lSkip)
+	}
+	e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+26*8), amd64.RCX)
+	e.a.XORL(amd64.RDX, amd64.RDX)
+	e.a.DIVQ(amd64.RCX) // RAX = nFull, RDX = rem
+	e.a.TESTQ(amd64.RAX, amd64.RAX)
+	e.a.JCC(amd64.E, lSkip)
+	e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+27*8), amd64.RAX)
+	e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+28*8), amd64.RDX)
+
+	// 3. Guard source length >= base + P - 1; save srcBase -> [29].
+	e.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+26*8)) // P
+	if ps.Base-1 != 0 {
+		e.a.MOVImm64(amd64.RAX, uint64(ps.Base-1))
+		e.a.ADDQ(amd64.RCX, amd64.RAX)
+	}
+	if ps.SrcKind == ir.PeriodicSrcStrByte {
+		srcR := e.loadG(e.alloc.ValLoc[ps.SrcVal], amd64.R11)
+		e.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(srcR, jitStrLen))
+		e.a.CMPQ(amd64.RDX, amd64.RCX)
+		e.a.JCC(amd64.B, lSkip)
+		e.a.MOVImm64(amd64.RDX, uint64(jitStrHeaderSize)+uint64(ps.Base-1))
+		e.a.ADDQ(amd64.RDX, srcR)
+		e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+29*8), amd64.RDX)
+	} else {
+		lenR := e.loadG(e.alloc.LenLoc[ps.SrcVal], amd64.RDX)
+		e.a.CMPQ(lenR, amd64.RCX)
+		e.a.JCC(amd64.B, lSkip)
+		baseR := e.loadG(e.alloc.ValLoc[ps.SrcVal], amd64.R11)
+		e.a.MOVImm64(amd64.RDX, uint64(ps.Base-1)*8)
+		e.a.ADDQ(amd64.RDX, baseR)
+		e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+29*8), amd64.RDX)
+	}
+
+	// 4. For FloatSum, reject non-integer / -0.0 / NaN / ±Inf acc before running period loop.
+	accLoc := e.alloc.VarLoc[ps.AccVar]
+	if ps.OpKind == ir.PeriodicOpFloatSum {
+		accF := e.loadF(accLoc, amd64.XMM12)
+		if accF != amd64.XMM12 {
+			e.a.MOVSD(amd64.XMM12, accF)
+		}
+		e.a.CVTTSD2SIQ(amd64.RDX, amd64.XMM12)
+		e.a.CVTSI2SDQ(amd64.XMM13, amd64.RDX)
+		e.a.MOVQFromX(amd64.RDX, amd64.XMM12)
+		e.a.MOVQFromX(amd64.RCX, amd64.XMM13)
+		e.a.CMPQ(amd64.RDX, amd64.RCX)
+		e.a.JCC(amd64.NE, lSkip)
+	}
+
+	// 5. Load idx0; compute x0 = idx0 + OffDelta (overflow-checked if !IsPow2).
+	idxLoc := e.alloc.VarLoc[ps.IdxVar]
+	idxR := e.loadG(idxLoc, amd64.RAX)
+	if idxR != amd64.RAX {
+		e.a.MOVQ(amd64.RAX, idxR)
+	}
+	if ps.OffDelta != 0 {
+		e.a.MOVImm64(amd64.RCX, uint64(ps.OffDelta))
+		e.a.ADDQ(amd64.RAX, amd64.RCX)
+		if !ps.IsPow2 {
+			e.a.JCC(amd64.O, lSkip)
+		}
+	}
+	// Non-power-of-two P requires x0 + (nExec - 1)*Step not to overflow signed int64.
+	if !ps.IsPow2 {
+		e.a.MOVQ(amd64.R11, amd64.RAX) // save x0
+		e.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+27*8))
+		e.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+26*8))
+		e.a.IMULQ(amd64.RDX, amd64.RCX) // nExec = nFull * P
+		e.a.SUBQImm(amd64.RDX, 1)       // nExec - 1 >= 0
+		e.a.MOVImm64(amd64.RCX, uint64(ps.Step))
+		e.a.IMULQ(amd64.RDX, amd64.RCX) // span = (nExec - 1)*Step
+		e.a.JCC(amd64.O, lSkip)
+		e.a.ADDQ(amd64.RDX, amd64.R11) // xEnd = x0 + span
+		e.a.JCC(amd64.O, lSkip)
+		e.a.MOVQ(amd64.RAX, amd64.R11) // restore x0
+	}
+
+	// 6. Compute r0 = floorMod(x0, P) -> R11, stepMod = floorMod(Step, P) -> [25].
+	if ps.IsPow2 {
+		mask := uint64(ps.Period - 1)
+		e.a.MOVImm64(amd64.RCX, mask)
+		e.a.ANDQ(amd64.RAX, amd64.RCX)
+		e.a.MOVQ(amd64.R11, amd64.RAX)
+		e.a.MOVImm64(amd64.RCX, uint64(ps.Step)&mask)
+		e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+25*8), amd64.RCX)
+	} else {
+		e.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+26*8)) // P
+		e.a.CQO()
+		e.a.IDIVQ(amd64.RCX)
+		e.a.LEAQ(amd64.R11, amd64.Indexed(amd64.RDX, amd64.RCX, 1, 0))
+		e.a.TESTQ(amd64.RDX, amd64.RDX)
+		e.a.CMOVQ(amd64.L, amd64.RDX, amd64.R11)
+		e.a.MOVQ(amd64.R11, amd64.RDX) // R11 = r0 in [0, P-1]
+
+		e.a.MOVImm64(amd64.RAX, uint64(ps.Step))
+		e.a.CQO()
+		e.a.IDIVQ(amd64.RCX)
+		e.a.LEAQ(amd64.RAX, amd64.Indexed(amd64.RDX, amd64.RCX, 1, 0))
+		e.a.TESTQ(amd64.RDX, amd64.RDX)
+		e.a.CMOVQ(amd64.L, amd64.RDX, amd64.RAX)
+		e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+25*8), amd64.RDX)
+	}
+
+	// 7. Period loop (P iterations): R11 = r, RCX = remaining count, [30]=pAcc, [31]=pAbs.
+	e.a.MOVQStoreImm32(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+30*8), 0)
+	e.a.MOVQStoreImm32(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+31*8), 0)
+	e.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+26*8)) // k = P
+	loadElem := func(dst amd64.Reg) {
+		e.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+29*8))
+		if ps.SrcKind == ir.PeriodicSrcStrByte {
+			e.a.MOVZXBL(dst, amd64.Indexed(amd64.RDX, amd64.R11, 1, 0))
+		} else {
+			e.a.MOVQLoad(dst, amd64.Indexed(amd64.RDX, amd64.R11, 8, 0))
+		}
+	}
+	advanceR := func() {
+		e.a.ADDQMem(amd64.R11, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+25*8))
+		e.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+26*8))
+		e.a.MOVQ(amd64.RAX, amd64.R11)
+		e.a.SUBQ(amd64.RAX, amd64.RDX)
+		e.a.CMPQ(amd64.R11, amd64.RDX)
+		e.a.CMOVQ(amd64.AE, amd64.R11, amd64.RAX)
+	}
+
+	lLoopDone := e.a.NewLabel()
+	if ps.OpKind == ir.PeriodicOpIntMin || ps.OpKind == ir.PeriodicOpIntMax {
+		loadElem(amd64.RAX)
+		e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+30*8), amd64.RAX)
+		advanceR()
+		e.a.SUBQImm(amd64.RCX, 1)
+		e.a.JCC(amd64.E, lLoopDone)
+	}
+	lLoop := e.a.NewLabel()
+	e.a.Bind(lLoop)
+	loadElem(amd64.RAX)
+	switch ps.OpKind {
+	case ir.PeriodicOpIntSum:
+		e.a.ADDQMem(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+30*8))
+		e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+30*8), amd64.RAX)
+	case ir.PeriodicOpIntXor:
+		e.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+30*8))
+		e.a.XORQ(amd64.RAX, amd64.RDX)
+		e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+30*8), amd64.RAX)
+	case ir.PeriodicOpIntMin:
+		e.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+30*8))
+		e.a.CMPQ(amd64.RAX, amd64.RDX)
+		e.a.CMOVQ(amd64.L, amd64.RDX, amd64.RAX)
+		e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+30*8), amd64.RDX)
+	case ir.PeriodicOpIntMax:
+		e.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+30*8))
+		e.a.CMPQ(amd64.RAX, amd64.RDX)
+		e.a.CMOVQ(amd64.G, amd64.RDX, amd64.RAX)
+		e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+30*8), amd64.RDX)
+	case ir.PeriodicOpFloatSum:
+		// Track signed pSum (RAX -> [30]) and unsigned pAbs (RDX -> [31], carry -> lSkip).
+		e.a.MOVQ(amd64.RDX, amd64.RAX)
+		e.a.ADDQMem(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+30*8))
+		e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+30*8), amd64.RAX)
+		if ps.SrcKind == ir.PeriodicSrcArrInt {
+			e.a.MOVQ(amd64.RAX, amd64.RDX)
+			e.a.NEGQ(amd64.RAX)
+			e.a.TESTQ(amd64.RDX, amd64.RDX)
+			e.a.CMOVQ(amd64.L, amd64.RDX, amd64.RAX)
+		}
+		e.a.ADDQMem(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+31*8))
+		e.a.JCC(amd64.C, lSkip)
+		e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+31*8), amd64.RDX)
+	}
+	advanceR()
+	e.a.SUBQImm(amd64.RCX, 1)
+	e.a.JCC(amd64.NE, lLoop)
+	e.a.Bind(lLoopDone)
+
+	// 8. Combine nFull full periods into acc.
+	switch ps.OpKind {
+	case ir.PeriodicOpIntSum:
+		e.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+27*8)) // nFull
+		e.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+30*8)) // pSum
+		e.a.IMULQ(amd64.RAX, amd64.RCX)
+		accR := e.loadG(accLoc, amd64.RDX)
+		if accR != amd64.RDX {
+			e.a.MOVQ(amd64.RDX, accR)
+		}
+		e.a.ADDQ(amd64.RDX, amd64.RAX)
+		e.storeG(accLoc, amd64.RDX)
+	case ir.PeriodicOpIntXor:
+		lEven := e.a.NewLabel()
+		e.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+27*8))
+		e.a.TESTQImm(amd64.RAX, 1)
+		e.a.JCC(amd64.E, lEven)
+		accR := e.loadG(accLoc, amd64.RDX)
+		if accR != amd64.RDX {
+			e.a.MOVQ(amd64.RDX, accR)
+		}
+		e.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+30*8))
+		e.a.XORQ(amd64.RDX, amd64.RAX)
+		e.storeG(accLoc, amd64.RDX)
+		e.a.Bind(lEven)
+	case ir.PeriodicOpIntMin:
+		accR := e.loadG(accLoc, amd64.RDX)
+		if accR != amd64.RDX {
+			e.a.MOVQ(amd64.RDX, accR)
+		}
+		e.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+30*8))
+		e.a.CMPQ(amd64.RAX, amd64.RDX)
+		e.a.CMOVQ(amd64.L, amd64.RDX, amd64.RAX)
+		e.storeG(accLoc, amd64.RDX)
+	case ir.PeriodicOpIntMax:
+		accR := e.loadG(accLoc, amd64.RDX)
+		if accR != amd64.RDX {
+			e.a.MOVQ(amd64.RDX, accR)
+		}
+		e.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+30*8))
+		e.a.CMPQ(amd64.RAX, amd64.RDX)
+		e.a.CMOVQ(amd64.G, amd64.RDX, amd64.RAX)
+		e.storeG(accLoc, amd64.RDX)
+	case ir.PeriodicOpFloatSum:
+		// Exact integer proof: pAbs <= 2^53, nFull*pAbs <= 2^53, |acc| + nFull*pAbs <= 2^53.
+		e.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+31*8)) // pAbs
+		e.a.MOVImm64(amd64.R11, uint64(1)<<53)
+		e.a.CMPQ(amd64.RCX, amd64.R11)
+		e.a.JCC(amd64.A, lSkip)
+		lAbsZero := e.a.NewLabel()
+		lMulOK := e.a.NewLabel()
+		e.a.TESTQ(amd64.RCX, amd64.RCX)
+		e.a.JCC(amd64.E, lAbsZero)
+		// Compute maxN = (2^53) / pAbs; require nFull <= maxN.
+		e.a.MOVQ(amd64.RAX, amd64.R11)
+		e.a.XORL(amd64.RDX, amd64.RDX)
+		e.a.DIVQ(amd64.RCX)
+		e.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+27*8)) // nFull
+		e.a.CMPQ(amd64.RDX, amd64.RAX)
+		e.a.JCC(amd64.A, lSkip)
+		e.a.MOVQ(amd64.RAX, amd64.RDX)
+		e.a.IMULQ(amd64.RAX, amd64.RCX) // exact mul = nFull * pAbs <= 2^53
+		e.a.JMP(lMulOK)
+		e.a.Bind(lAbsZero)
+		e.a.XORL(amd64.RAX, amd64.RAX)
+		e.a.Bind(lMulOK)
+		accF := e.loadF(accLoc, amd64.XMM12)
+		if accF != amd64.XMM12 {
+			e.a.MOVSD(amd64.XMM12, accF)
+		}
+		e.a.CVTTSD2SIQ(amd64.RDX, amd64.XMM12)
+		e.a.MOVQ(amd64.RCX, amd64.RDX)
+		e.a.NEGQ(amd64.RCX)
+		e.a.TESTQ(amd64.RDX, amd64.RDX)
+		e.a.CMOVQ(amd64.L, amd64.RDX, amd64.RCX) // |int64(acc)|
+		e.a.ADDQ(amd64.RAX, amd64.RDX)           // |acc| + nFull*pAbs
+		e.a.JCC(amd64.C, lSkip)
+		e.a.CMPQ(amd64.RAX, amd64.R11)
+		e.a.JCC(amd64.A, lSkip)
+		// Exact int64 delta = nFull * pSum (|delta| <= 2^53).
+		e.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+27*8))
+		e.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+30*8))
+		e.a.IMULQ(amd64.RAX, amd64.RCX)
+		e.a.CVTSI2SDQ(amd64.XMM13, amd64.RAX)
+		e.a.ADDSD(amd64.XMM12, amd64.XMM13)
+		e.storeF(accLoc, amd64.XMM12)
+	}
+
+	// 9. Advance idx += (nFull * P) * Step, update cnt = rem, bump trace counter.
+	e.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+27*8))
+	e.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+26*8))
+	e.a.IMULQ(amd64.RAX, amd64.RCX)
+	if ps.Step != 1 {
+		e.a.MOVImm64(amd64.RCX, uint64(ps.Step))
+		e.a.IMULQ(amd64.RAX, amd64.RCX)
+	}
+	idxR = e.loadG(idxLoc, amd64.RCX)
+	if idxR != amd64.RCX {
+		e.a.MOVQ(amd64.RCX, idxR)
+	}
+	e.a.ADDQ(amd64.RCX, amd64.RAX)
+	e.storeG(idxLoc, amd64.RCX)
+
+	if ps.Trace {
+		e.emitAlgBumpStat(12)
+	}
+	e.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+28*8))
+	e.storeG(e.alloc.ValLoc[e.cntVal], amd64.RDX)
+	e.a.TESTQ(amd64.RDX, amd64.RDX)
+	e.a.JCC(amd64.E, lChunkDone)
+	e.a.JMP(lScalarLoop)
+
+	e.a.Bind(lSkip)
+	if ps.Trace {
+		e.emitAlgBumpStat(13)
 	}
 }

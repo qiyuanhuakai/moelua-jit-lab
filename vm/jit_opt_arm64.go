@@ -388,6 +388,16 @@ func (e *a64OptEmit) emitForIntLoop() {
 			}
 			e.c.algSink.RecordEmit(kind, e.a.Len()-startLen, ir.AlgRejectNone)
 		}
+	} else if ps := e.reg.PeriodicSeq; ps != nil {
+		if e.alloc.UsedSpills <= 25 {
+			startLen := e.a.Len()
+			e.emitPeriodicSeq(ps, lScalarLoop, lChunkDone)
+			if e.c.algSink != nil {
+				e.c.algSink.RecordEmit(ir.AlgR7PeriodicSeqRed, e.a.Len()-startLen, ir.AlgRejectNone)
+			}
+		} else if e.c.algSink != nil {
+			e.c.algSink.RecordEmit(ir.AlgR7PeriodicSeqRed, 0, ir.AlgRejectRegPressure)
+		}
 	} else if pa := e.reg.PeriodicAdd; pa != nil && e.alloc.ValLoc[pa.ArrVal].Phys >= 0 {
 		startLen := e.a.Len()
 		e.emitPeriodicAddFArrFast(*pa, lChunkDone)
@@ -6355,5 +6365,304 @@ func (e *a64OptEmit) emitPeriodicStrByte(ps *ir.PeriodicStrBytePlan, lScalarLoop
 			fbSlot = 7
 		}
 		e.emitAlgBumpStat(fbSlot)
+	}
+}
+
+// emitPeriodicSeq reduces full periods of a string.byte or dense arrInt source
+// across arbitrary period P (1 <= P <= 4096, constant or runtime), non-zero
+// constant stride, and sum/xor/min/max/exact-float-sum operations.
+// Uses optSpill[25..31] (guaranteed free by UsedSpills <= 25):
+//   [25]=stepMod, [26]=P, [27]=nFull, [28]=rem, [29]=srcBase, [30]=pAcc, [31]=pAbs.
+func (e *a64OptEmit) emitPeriodicSeq(ps *ir.PeriodicSeqPlan, lScalarLoop, lChunkDone arm64.Label) {
+	lSkip := e.a.NewLabel()
+
+	// 1. Load cnt; exit early if <= 0.
+	cntR := e.loadG(e.alloc.ValLoc[e.cntVal], arm64.X12)
+	if cntR != arm64.X12 {
+		e.a.MOV(arm64.X12, cntR)
+	}
+	e.a.CMPImm(arm64.X12, 0)
+	e.a.BCond(arm64.LE, lChunkDone)
+
+	// 2. Load & validate period P -> X13; compute nFull (X14), rem (X15).
+	if ps.HasConstP {
+		e.a.MOVImm64(arm64.X13, uint64(ps.Period))
+	} else {
+		pR := e.loadG(e.alloc.ValLoc[ps.PeriodVal], arm64.X13)
+		if pR != arm64.X13 {
+			e.a.MOV(arm64.X13, pR)
+		}
+		// Require 1 <= P <= 4096.
+		e.a.SUBImm(arm64.X14, arm64.X13, 1)
+		e.a.MOVImm64(arm64.X15, 4096)
+		e.a.CMP(arm64.X14, arm64.X15)
+		e.a.BCond(arm64.CS, lSkip)
+		// Require cnt >= 2*P for runtime P.
+		e.a.LSLImm(arm64.X14, arm64.X13, 1)
+		e.a.CMP(arm64.X12, arm64.X14)
+		e.a.BCond(arm64.LT, lSkip)
+	}
+	e.a.STR(arm64.X13, a64Ctx, jitCtxOptSpill+26*8)
+	e.a.UDIV(arm64.X14, arm64.X12, arm64.X13)             // X14 = nFull
+	e.a.MSUB(arm64.X15, arm64.X14, arm64.X13, arm64.X12) // X15 = rem
+	e.a.CBZ(arm64.X14, lSkip)
+	e.a.STR(arm64.X14, a64Ctx, jitCtxOptSpill+27*8)
+	e.a.STR(arm64.X15, a64Ctx, jitCtxOptSpill+28*8)
+
+	// 3. Guard source length >= base + P - 1; save srcBase -> [29].
+	e.a.LDR(arm64.X13, a64Ctx, jitCtxOptSpill+26*8)
+	if ps.Base-1 != 0 {
+		e.a.MOVImm64(arm64.X12, uint64(ps.Base-1))
+		e.a.ADD(arm64.X13, arm64.X13, arm64.X12)
+	}
+	if ps.SrcKind == ir.PeriodicSrcStrByte {
+		srcR := e.loadG(e.alloc.ValLoc[ps.SrcVal], arm64.X17)
+		e.a.LDR(arm64.X12, srcR, jitStrLen)
+		e.a.CMP(arm64.X12, arm64.X13)
+		e.a.BCond(arm64.LO, lSkip)
+		e.a.MOVImm64(arm64.X12, uint64(jitStrHeaderSize)+uint64(ps.Base-1))
+		e.a.ADD(arm64.X12, arm64.X12, srcR)
+		e.a.STR(arm64.X12, a64Ctx, jitCtxOptSpill+29*8)
+	} else {
+		lenR := e.loadG(e.alloc.LenLoc[ps.SrcVal], arm64.X12)
+		e.a.CMP(lenR, arm64.X13)
+		e.a.BCond(arm64.LO, lSkip)
+		baseR := e.loadG(e.alloc.ValLoc[ps.SrcVal], arm64.X17)
+		e.a.MOVImm64(arm64.X12, uint64(ps.Base-1)*8)
+		e.a.ADD(arm64.X12, arm64.X12, baseR)
+		e.a.STR(arm64.X12, a64Ctx, jitCtxOptSpill+29*8)
+	}
+
+	// 4. For FloatSum, reject non-integer / -0.0 / NaN / ±Inf acc before running period loop.
+	accLoc := e.alloc.VarLoc[ps.AccVar]
+	if ps.OpKind == ir.PeriodicOpFloatSum {
+		accF := e.loadF(accLoc, arm64.D24)
+		if accF != arm64.D24 {
+			e.a.FMOV(arm64.D24, accF)
+		}
+		e.a.FCVTZS(arm64.X12, arm64.D24)
+		e.a.SCVTF(arm64.D25, arm64.X12)
+		e.a.FMOVToG(arm64.X13, arm64.D24)
+		e.a.FMOVToG(arm64.X17, arm64.D25)
+		e.a.CMP(arm64.X13, arm64.X17)
+		e.a.BCond(arm64.NE, lSkip)
+	}
+
+	// 5. Load idx0; compute x0 = idx0 + OffDelta (overflow-checked if !IsPow2).
+	idxLoc := e.alloc.VarLoc[ps.IdxVar]
+	idxR := e.loadG(idxLoc, arm64.X12)
+	if idxR != arm64.X12 {
+		e.a.MOV(arm64.X12, idxR)
+	}
+	if ps.OffDelta != 0 {
+		e.a.MOVImm64(arm64.X13, uint64(ps.OffDelta))
+		if !ps.IsPow2 {
+			e.a.ADDS(arm64.X12, arm64.X12, arm64.X13)
+			e.a.BCond(arm64.VS, lSkip)
+		} else {
+			e.a.ADD(arm64.X12, arm64.X12, arm64.X13)
+		}
+	}
+	if !ps.IsPow2 {
+		e.a.LDR(arm64.X14, a64Ctx, jitCtxOptSpill+27*8) // nFull
+		e.a.LDR(arm64.X13, a64Ctx, jitCtxOptSpill+26*8) // P
+		e.a.MUL(arm64.X14, arm64.X14, arm64.X13)        // nExec
+		e.a.SUBImm(arm64.X14, arm64.X14, 1)             // nExec - 1 >= 0
+		e.a.MOVImm64(arm64.X15, uint64(ps.Step))
+		e.a.MUL(arm64.X16, arm64.X14, arm64.X15)
+		e.a.SMULH(arm64.X17, arm64.X14, arm64.X15)
+		e.a.ASRImm(arm64.X14, arm64.X16, 63)
+		e.a.CMP(arm64.X17, arm64.X14)
+		e.a.BCond(arm64.NE, lSkip)
+		e.a.ADDS(arm64.X14, arm64.X12, arm64.X16) // xEnd = x0 + span
+		e.a.BCond(arm64.VS, lSkip)
+	}
+
+	// 6. Compute r0 = floorMod(x0, P) -> X17, stepMod = floorMod(Step, P) -> [25].
+	if ps.IsPow2 {
+		mask := uint64(ps.Period - 1)
+		e.a.MOVImm64(arm64.X13, mask)
+		e.a.AND(arm64.X17, arm64.X12, arm64.X13)
+		e.a.MOVImm64(arm64.X13, uint64(ps.Step)&mask)
+		e.a.STR(arm64.X13, a64Ctx, jitCtxOptSpill+25*8)
+	} else {
+		e.a.LDR(arm64.X13, a64Ctx, jitCtxOptSpill+26*8) // P
+		e.a.SDIV(arm64.X14, arm64.X12, arm64.X13)
+		e.a.MSUB(arm64.X14, arm64.X14, arm64.X13, arm64.X12)
+		e.a.ADD(arm64.X15, arm64.X14, arm64.X13)
+		e.a.CMPImm(arm64.X14, 0)
+		e.a.CSEL(arm64.X17, arm64.X15, arm64.X14, arm64.LT) // X17 = r0
+
+		e.a.MOVImm64(arm64.X12, uint64(ps.Step))
+		e.a.SDIV(arm64.X14, arm64.X12, arm64.X13)
+		e.a.MSUB(arm64.X14, arm64.X14, arm64.X13, arm64.X12)
+		e.a.ADD(arm64.X15, arm64.X14, arm64.X13)
+		e.a.CMPImm(arm64.X14, 0)
+		e.a.CSEL(arm64.X14, arm64.X15, arm64.X14, arm64.LT)
+		e.a.STR(arm64.X14, a64Ctx, jitCtxOptSpill+25*8)
+	}
+
+	// 7. Period loop (P iterations): X17 = r, X14 = remaining count, [30]=pAcc, [31]=pAbs.
+	e.a.STR(arm64.XZR, a64Ctx, jitCtxOptSpill+30*8)
+	e.a.STR(arm64.XZR, a64Ctx, jitCtxOptSpill+31*8)
+	e.a.LDR(arm64.X14, a64Ctx, jitCtxOptSpill+26*8) // k = P
+	loadElem := func(dst arm64.Reg) {
+		e.a.LDR(arm64.X12, a64Ctx, jitCtxOptSpill+29*8)
+		if ps.SrcKind == ir.PeriodicSrcStrByte {
+			e.a.LDRBReg(dst, arm64.X12, arm64.X17)
+		} else {
+			e.a.LDRReg(dst, arm64.X12, arm64.X17, true)
+		}
+	}
+	advanceR := func() {
+		e.a.LDR(arm64.X12, a64Ctx, jitCtxOptSpill+25*8) // stepMod
+		e.a.LDR(arm64.X13, a64Ctx, jitCtxOptSpill+26*8) // P
+		e.a.ADD(arm64.X17, arm64.X17, arm64.X12)
+		e.a.SUB(arm64.X15, arm64.X17, arm64.X13)
+		e.a.CMP(arm64.X17, arm64.X13)
+		e.a.CSEL(arm64.X17, arm64.X15, arm64.X17, arm64.CS)
+	}
+
+	lLoopDone := e.a.NewLabel()
+	if ps.OpKind == ir.PeriodicOpIntMin || ps.OpKind == ir.PeriodicOpIntMax {
+		loadElem(arm64.X15)
+		e.a.STR(arm64.X15, a64Ctx, jitCtxOptSpill+30*8)
+		advanceR()
+		e.a.SUBSImm(arm64.X14, arm64.X14, 1)
+		e.a.BCond(arm64.EQ, lLoopDone)
+	}
+	lLoop := e.a.NewLabel()
+	e.a.Bind(lLoop)
+	loadElem(arm64.X15)
+	switch ps.OpKind {
+	case ir.PeriodicOpIntSum:
+		e.a.LDR(arm64.X16, a64Ctx, jitCtxOptSpill+30*8)
+		e.a.ADD(arm64.X16, arm64.X16, arm64.X15)
+		e.a.STR(arm64.X16, a64Ctx, jitCtxOptSpill+30*8)
+	case ir.PeriodicOpIntXor:
+		e.a.LDR(arm64.X16, a64Ctx, jitCtxOptSpill+30*8)
+		e.a.EOR(arm64.X16, arm64.X16, arm64.X15)
+		e.a.STR(arm64.X16, a64Ctx, jitCtxOptSpill+30*8)
+	case ir.PeriodicOpIntMin:
+		e.a.LDR(arm64.X16, a64Ctx, jitCtxOptSpill+30*8)
+		e.a.CMP(arm64.X15, arm64.X16)
+		e.a.CSEL(arm64.X16, arm64.X15, arm64.X16, arm64.LT)
+		e.a.STR(arm64.X16, a64Ctx, jitCtxOptSpill+30*8)
+	case ir.PeriodicOpIntMax:
+		e.a.LDR(arm64.X16, a64Ctx, jitCtxOptSpill+30*8)
+		e.a.CMP(arm64.X15, arm64.X16)
+		e.a.CSEL(arm64.X16, arm64.X15, arm64.X16, arm64.GT)
+		e.a.STR(arm64.X16, a64Ctx, jitCtxOptSpill+30*8)
+	case ir.PeriodicOpFloatSum:
+		e.a.LDR(arm64.X16, a64Ctx, jitCtxOptSpill+30*8)
+		e.a.ADD(arm64.X16, arm64.X16, arm64.X15)
+		e.a.STR(arm64.X16, a64Ctx, jitCtxOptSpill+30*8)
+		if ps.SrcKind == ir.PeriodicSrcArrInt {
+			e.a.SUB(arm64.X12, arm64.XZR, arm64.X15)
+			e.a.CMPImm(arm64.X15, 0)
+			e.a.CSEL(arm64.X15, arm64.X12, arm64.X15, arm64.LT)
+		}
+		e.a.LDR(arm64.X16, a64Ctx, jitCtxOptSpill+31*8)
+		e.a.ADDS(arm64.X16, arm64.X16, arm64.X15)
+		e.a.BCond(arm64.CS, lSkip)
+		e.a.STR(arm64.X16, a64Ctx, jitCtxOptSpill+31*8)
+	}
+	advanceR()
+	e.a.SUBSImm(arm64.X14, arm64.X14, 1)
+	e.a.BCond(arm64.NE, lLoop)
+	e.a.Bind(lLoopDone)
+
+	// 8. Combine nFull full periods into acc.
+	switch ps.OpKind {
+	case ir.PeriodicOpIntSum:
+		e.a.LDR(arm64.X12, a64Ctx, jitCtxOptSpill+27*8)
+		e.a.LDR(arm64.X13, a64Ctx, jitCtxOptSpill+30*8)
+		e.a.MUL(arm64.X12, arm64.X12, arm64.X13)
+		accR := e.loadG(accLoc, arm64.X13)
+		e.a.ADD(arm64.X13, accR, arm64.X12)
+		e.storeG(accLoc, arm64.X13)
+	case ir.PeriodicOpIntXor:
+		lEven := e.a.NewLabel()
+		e.a.LDR(arm64.X12, a64Ctx, jitCtxOptSpill+27*8)
+		e.a.TBZ(arm64.X12, 0, lEven)
+		accR := e.loadG(accLoc, arm64.X13)
+		e.a.LDR(arm64.X12, a64Ctx, jitCtxOptSpill+30*8)
+		e.a.EOR(arm64.X13, accR, arm64.X12)
+		e.storeG(accLoc, arm64.X13)
+		e.a.Bind(lEven)
+	case ir.PeriodicOpIntMin:
+		accR := e.loadG(accLoc, arm64.X13)
+		e.a.LDR(arm64.X12, a64Ctx, jitCtxOptSpill+30*8)
+		e.a.CMP(arm64.X12, accR)
+		e.a.CSEL(arm64.X13, arm64.X12, accR, arm64.LT)
+		e.storeG(accLoc, arm64.X13)
+	case ir.PeriodicOpIntMax:
+		accR := e.loadG(accLoc, arm64.X13)
+		e.a.LDR(arm64.X12, a64Ctx, jitCtxOptSpill+30*8)
+		e.a.CMP(arm64.X12, accR)
+		e.a.CSEL(arm64.X13, arm64.X12, accR, arm64.GT)
+		e.storeG(accLoc, arm64.X13)
+	case ir.PeriodicOpFloatSum:
+		// Exact integer proof: pAbs <= 2^53, nFull*pAbs <= 2^53, |acc| + nFull*pAbs <= 2^53.
+		e.a.LDR(arm64.X13, a64Ctx, jitCtxOptSpill+31*8) // pAbs
+		e.a.MOVImm64(arm64.X15, uint64(1)<<53)
+		e.a.CMP(arm64.X13, arm64.X15)
+		e.a.BCond(arm64.HI, lSkip)
+		lAbsZero := e.a.NewLabel()
+		lMulOK := e.a.NewLabel()
+		e.a.CBZ(arm64.X13, lAbsZero)
+		e.a.UDIV(arm64.X14, arm64.X15, arm64.X13)        // maxN = 2^53 / pAbs
+		e.a.LDR(arm64.X12, a64Ctx, jitCtxOptSpill+27*8)  // nFull
+		e.a.CMP(arm64.X12, arm64.X14)
+		e.a.BCond(arm64.HI, lSkip)
+		e.a.MUL(arm64.X14, arm64.X12, arm64.X13)         // exact mul = nFull * pAbs <= 2^53
+		e.a.B(lMulOK)
+		e.a.Bind(lAbsZero)
+		e.a.MOV(arm64.X14, arm64.XZR)
+		e.a.Bind(lMulOK)
+		accF := e.loadF(accLoc, arm64.D24)
+		if accF != arm64.D24 {
+			e.a.FMOV(arm64.D24, accF)
+		}
+		e.a.FCVTZS(arm64.X12, arm64.D24)
+		e.a.SUB(arm64.X13, arm64.XZR, arm64.X12)
+		e.a.CMPImm(arm64.X12, 0)
+		e.a.CSEL(arm64.X12, arm64.X13, arm64.X12, arm64.LT) // |int64(acc)|
+		e.a.ADDS(arm64.X14, arm64.X14, arm64.X12)
+		e.a.BCond(arm64.CS, lSkip)
+		e.a.CMP(arm64.X14, arm64.X15)
+		e.a.BCond(arm64.HI, lSkip)
+		// Exact int64 delta = nFull * pSum (|delta| <= 2^53).
+		e.a.LDR(arm64.X12, a64Ctx, jitCtxOptSpill+27*8)
+		e.a.LDR(arm64.X13, a64Ctx, jitCtxOptSpill+30*8)
+		e.a.MUL(arm64.X12, arm64.X12, arm64.X13)
+		e.a.SCVTF(arm64.D25, arm64.X12)
+		e.a.FADD(arm64.D24, arm64.D24, arm64.D25)
+		e.storeF(accLoc, arm64.D24)
+	}
+
+	// 9. Advance idx += (nFull * P) * Step, update cnt = rem, bump trace counter.
+	e.a.LDR(arm64.X12, a64Ctx, jitCtxOptSpill+27*8)
+	e.a.LDR(arm64.X13, a64Ctx, jitCtxOptSpill+26*8)
+	e.a.MUL(arm64.X12, arm64.X12, arm64.X13)
+	if ps.Step != 1 {
+		e.a.MOVImm64(arm64.X13, uint64(ps.Step))
+		e.a.MUL(arm64.X12, arm64.X12, arm64.X13)
+	}
+	idxR = e.loadG(idxLoc, arm64.X13)
+	e.a.ADD(arm64.X13, idxR, arm64.X12)
+	e.storeG(idxLoc, arm64.X13)
+
+	if ps.Trace {
+		e.emitAlgBumpStat(12)
+	}
+	e.a.LDR(arm64.X15, a64Ctx, jitCtxOptSpill+28*8)
+	e.storeG(e.alloc.ValLoc[e.cntVal], arm64.X15)
+	e.a.CBZ(arm64.X15, lChunkDone)
+	e.a.B(lScalarLoop)
+
+	e.a.Bind(lSkip)
+	if ps.Trace {
+		e.emitAlgBumpStat(13)
 	}
 }

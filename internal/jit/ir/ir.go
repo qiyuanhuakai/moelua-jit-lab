@@ -558,6 +558,7 @@ type LoopRegion struct {
 	MetaNewInc           *MetaNewIndexPlan
 	MetaIdxFallbacks     map[ValID]MetaIndexFallback
 	PeriodicStrByte      *PeriodicStrBytePlan
+	PeriodicSeq          *PeriodicSeqPlan
 	PeriodicAdd          *PeriodicAddFArr
 	ZeroBody             bool
 	ZeroBodyTrace        bool
