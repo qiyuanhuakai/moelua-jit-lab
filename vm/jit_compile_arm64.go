@@ -3935,8 +3935,6 @@ func (c *a64Baseline) emitSetField(ipc int, w bytecode.Instruction) {
 		c.a.B(c.cold(ipc))
 
 		c.a.Bind(lGrowSlots)
-		c.a.CMPImm(arm64.X6, 2)
-		c.a.BCond(arm64.NE, c.cold(ipc))
 		c.a.MOVImm32(arm64.X3, jitDictOpGrowSlots2To4)
 		c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperGetFieldDict)
 		c.a.BLR(arm64.X16)
@@ -5840,21 +5838,27 @@ func (c *a64Baseline) emitGetFieldDictHelper() {
 	c.a.Bind(lSWNoNewIdxOK)
 	c.a.B(lHit)
 
-	// lGrowSlots2To4: grow inlineSlots[2] -> external [4]Value on icAddSlot slot==2.
+	// lGrowSlots2To4: grow inlineSlots[2] -> external [4]Value OR external [cap] -> [2*cap] (cap in {4,8,16,32})
+	// on icAddSlot when slotsLen == slotsCap.
 	// Entry: X2=*Table, X0=valBits, X1=valTag, X9=targetShapeRef.
 	c.a.Bind(lGrowSlots2To4)
-	c.a.LDRW(arm64.X5, arm64.X2, jitTblStorageRef)
-	c.a.CBNZ(arm64.X5, lMiss)
-	c.a.LDRB(arm64.X5, arm64.X2, jitTblSlotsCap)
-	c.a.CMPImm(arm64.X5, 2)
-	c.a.BCond(arm64.NE, lMiss)
-	c.a.LDRB(arm64.X5, arm64.X2, jitTblSlotsLen)
-	c.a.CMPImm(arm64.X5, 2)
-	c.a.BCond(arm64.NE, lMiss)
+	c.a.LDRB(arm64.X5, arm64.X2, jitTblFlags)
+	c.a.TBNZ(arm64.X5, jitTblFlagHashBit, lMiss)
 	c.a.LDRB(arm64.X5, arm64.X2, jitTblMark)
 	c.branchBitSet(arm64.X5, jitMarkBlackBit, lMiss)
 	c.a.LDR(arm64.X5, a64Ctx, jitCtxArenaPtr)
 	c.a.CBZ(arm64.X5, lMiss)
+	c.a.LDRW(arm64.X13, arm64.X2, jitTblStorageRef)
+	c.a.LDRB(arm64.X11, arm64.X2, jitTblSlotsCap)
+	lGSExt := c.a.NewLabel()
+	c.a.CBNZ(arm64.X13, lGSExt)
+
+	// Inline [2] -> external [4] (64B).
+	c.a.CMPImm(arm64.X11, 2)
+	c.a.BCond(arm64.NE, lMiss)
+	c.a.LDRB(arm64.X6, arm64.X2, jitTblSlotsLen)
+	c.a.CMPImm(arm64.X6, 2)
+	c.a.BCond(arm64.NE, lMiss)
 	c.a.LDR(arm64.X6, a64Ctx, jitCtxCollectorPtr)
 	c.a.LDR(arm64.X7, arm64.X6, arena.JITOffCollectorDebtThresh)
 	c.a.SUBImm(arm64.X7, arm64.X7, 64)
@@ -5885,6 +5889,158 @@ func (c *a64Baseline) emitGetFieldDictHelper() {
 	c.a.MOVZ(arm64.X8, 3, 0)
 	c.a.STRB(arm64.X8, arm64.X2, jitTblSlotsLen)
 	c.a.MOVZ(arm64.X8, 4, 0)
+	c.a.STRB(arm64.X8, arm64.X2, jitTblSlotsCap)
+	c.a.LDR(arm64.X9, a64Ctx, jitCtxOptSpill+24)
+	c.a.STRW(arm64.X9, arm64.X2, jitTblShapeRef)
+	c.a.STRB(arm64.XZR, arm64.X2, jitTblTMFlags)
+	c.a.B(lHit)
+
+	// External [oldCap] -> [2*oldCap] for oldCap in {4, 8, 16, 32} (newBytes <= 1024).
+	// Entry: X2=*Table, X13=oldRef(!=0), X11=oldCap, X0=valBits, X1=valTag, X9=targetShapeRef, X5=arenaPtr.
+	c.a.Bind(lGSExt)
+	c.a.TBNZ(arm64.X13, jitArenaLargeBit, lMiss)
+	c.a.LDRB(arm64.X6, arm64.X2, jitTblSlotsLen)
+	c.a.CMP(arm64.X6, arm64.X11)
+	c.a.BCond(arm64.NE, lMiss)
+	c.a.STR(arm64.X0, a64Ctx, jitCtxOptSpill+0)
+	c.a.STR(arm64.X1, a64Ctx, jitCtxOptSpill+8)
+	c.a.STR(arm64.X2, a64Ctx, jitCtxOptSpill+16)
+	c.a.STR(arm64.X9, a64Ctx, jitCtxOptSpill+24)
+	c.a.STR(arm64.X13, a64Ctx, jitCtxOptSpill+32) // oldRef
+	c.a.STR(arm64.X11, a64Ctx, jitCtxOptSpill+56) // oldCap
+	c.a.LSLImm(arm64.X12, arm64.X11, 4)           // X12 = oldBytes
+	c.a.STR(arm64.X12, a64Ctx, jitCtxOptSpill+40) // oldBytes
+
+	// Check oldMeta: inAvail != 0 && liveCount > 1 (preserves single-slot hysteresis invariant).
+	c.a.LSRImm(arm64.X14, arm64.X13, uint8(jitArenaWordBits))
+	c.a.MOVZ(arm64.X8, uint16(arena.JITPageMetaSize), 0)
+	c.a.LDR(arm64.X10, a64Ctx, jitCtxPageMeta)
+	c.a.MUL(arm64.X9, arm64.X14, arm64.X8)
+	c.a.ADD(arm64.X10, arm64.X10, arm64.X9)
+	c.a.LDRB(arm64.X9, arm64.X10, arena.JITOffMetaInAvail)
+	c.a.CBZ(arm64.X9, lMiss)
+	c.a.LDRH(arm64.X9, arm64.X10, arena.JITOffMetaLiveCount)
+	c.a.CMPImm(arm64.X9, 1)
+	c.a.BCond(arm64.LS, lMiss)
+
+	// Check GC debt budget for newBytes = oldBytes * 2 before allocating.
+	c.a.LDR(arm64.X3, a64Ctx, jitCtxCollectorPtr)
+	c.a.LDR(arm64.X8, arm64.X3, arena.JITOffCollectorDebtThresh)
+	c.a.SUB(arm64.X8, arm64.X8, arm64.X12)
+	c.a.SUB(arm64.X8, arm64.X8, arm64.X12)
+	c.a.LDR(arm64.X9, arm64.X3, arena.JITOffCollectorDebt)
+	c.a.CMP(arm64.X8, arm64.X9)
+	c.a.BCond(arm64.LE, lMiss)
+
+	c.a.MOV(arm64.X2, arm64.X5) // X2 = arenaPtr, X3 = collectorPtr
+	c.a.LDRB(arm64.X15, arm64.X10, arena.JITOffMetaClass)
+	lGSAfterAlloc := c.a.NewLabel()
+	for _, oldCap := range []int{4, 8, 16, 32} {
+		sz := oldCap * 16
+		oldCls, oldNeed, _, oldWordsInv := arena.ClassInfo(sz)
+		newCls, newNeed, newWords, newWordsInv := arena.ClassInfo(sz * 2)
+		if oldNeed != sz || newNeed != sz*2 {
+			continue
+		}
+		lNextGS := c.a.NewLabel()
+		c.a.CMPImm(arm64.X12, uint32(sz))
+		c.a.BCond(arm64.NE, lNextGS)
+		c.a.CMPImm(arm64.X15, uint32(oldCls))
+		c.a.BCond(arm64.NE, lMiss)
+		c.a.MOVImm32(arm64.X9, oldWordsInv)
+		c.a.STR(arm64.X9, a64Ctx, jitCtxOptSpill+48)
+		c.emitRawAllocInline(lMiss, newCls, newNeed, newWords, newWordsInv) // X0=newRef, X7=newPtr
+		c.a.B(lGSAfterAlloc)
+		c.a.Bind(lNextGS)
+	}
+	c.a.B(lMiss)
+
+	c.a.Bind(lGSAfterAlloc)
+	c.a.STR(arm64.X0, a64Ctx, jitCtxOptSpill+64) // newRef
+	c.a.STR(arm64.X7, a64Ctx, jitCtxOptSpill+72) // newPtr
+
+	// Copy oldBytes (multiple of 8) from oldPtr to newPtr.
+	c.a.LDR(arm64.X13, a64Ctx, jitCtxOptSpill+32) // oldRef
+	c.emitResolveSmall(arm64.X13, arm64.X2, arm64.X4)
+	c.a.LDR(arm64.X12, a64Ctx, jitCtxOptSpill+40) // oldBytes
+	c.a.LSRImm(arm64.X5, arm64.X12, 3)
+	c.a.MOV(arm64.X6, arm64.X2)
+	c.a.MOV(arm64.X8, arm64.X7)
+	lGSCopy := c.a.NewLabel()
+	c.a.Bind(lGSCopy)
+	c.a.LDR(arm64.X9, arm64.X6, 0)
+	c.a.STR(arm64.X9, arm64.X8, 0)
+	c.a.ADDImm(arm64.X6, arm64.X6, 8)
+	c.a.ADDImm(arm64.X8, arm64.X8, 8)
+	c.a.SUBSImm(arm64.X5, arm64.X5, 1)
+	c.a.BCond(arm64.NE, lGSCopy)
+
+	// Free oldRef back into oldMeta.freeHead (inAvail!=0 && liveCount>1).
+	c.a.LSRImm(arm64.X14, arm64.X13, uint8(jitArenaWordBits))
+	c.a.MOVZ(arm64.X8, uint16(arena.JITPageMetaSize), 0)
+	c.a.LDR(arm64.X10, a64Ctx, jitCtxPageMeta)
+	c.a.MUL(arm64.X9, arm64.X14, arm64.X8)
+	c.a.ADD(arm64.X10, arm64.X10, arm64.X9)
+	c.a.ANDImm(arm64.X8, arm64.X13, uint64(jitArenaWordMask))
+	c.a.LDR(arm64.X9, a64Ctx, jitCtxOptSpill+48) // oldWordsInv
+	c.a.MUL(arm64.X9, arm64.X8, arm64.X9)
+	c.a.LSRImm(arm64.X9, arm64.X9, 32)
+	c.a.LSRImm(arm64.X11, arm64.X9, 6)
+	c.a.ANDImm(arm64.X9, arm64.X9, 63)
+	c.a.MOVZ(arm64.X14, 1, 0)
+	c.a.LSL(arm64.X14, arm64.X14, arm64.X9)
+	c.a.LDR(arm64.X8, arm64.X10, arena.JITOffMetaLiveBitsData)
+	c.a.LDRReg(arm64.X9, arm64.X8, arm64.X11, true)
+	c.a.BIC(arm64.X9, arm64.X9, arm64.X14)
+	c.a.STRReg(arm64.X9, arm64.X8, arm64.X11, true)
+	c.a.LDRH(arm64.X9, arm64.X10, arena.JITOffMetaLiveCount)
+	c.a.SUBImm(arm64.X9, arm64.X9, 1)
+	c.a.STRH(arm64.X9, arm64.X10, arena.JITOffMetaLiveCount)
+	c.a.LDRW(arm64.X9, arm64.X10, arena.JITOffMetaFreeHead)
+	c.a.STRW(arm64.X9, arm64.X2, 0)
+	c.a.STRW(arm64.X13, arm64.X10, arena.JITOffMetaFreeHead)
+
+	// Update Arena, Ledger, Collector accounting for freed oldBytes.
+	c.a.LDR(arm64.X5, a64Ctx, jitCtxArenaPtr)
+	c.a.LDR(arm64.X9, arm64.X5, arena.JITOffArenaAllocBytes)
+	c.a.SUB(arm64.X9, arm64.X9, arm64.X12)
+	c.a.STR(arm64.X9, arm64.X5, arena.JITOffArenaAllocBytes)
+	c.a.LDR(arm64.X9, arm64.X5, arena.JITOffArenaLiveObjects)
+	c.a.SUBImm(arm64.X9, arm64.X9, 1)
+	c.a.STR(arm64.X9, arm64.X5, arena.JITOffArenaLiveObjects)
+	c.a.LDR(arm64.X5, a64Ctx, jitCtxLedgerPtr)
+	c.a.LDR(arm64.X9, arm64.X5, arena.JITOffLedgerLive)
+	c.a.SUBS(arm64.X9, arm64.X9, arm64.X12)
+	c.a.CSEL(arm64.X9, arm64.X9, arm64.XZR, arm64.HS)
+	c.a.STR(arm64.X9, arm64.X5, arena.JITOffLedgerLive)
+	c.a.LDR(arm64.X5, a64Ctx, jitCtxCollectorPtr)
+	c.a.LDR(arm64.X9, arm64.X5, arena.JITOffCollectorDebt)
+	c.a.SUB(arm64.X9, arm64.X9, arm64.X12)
+	c.a.STR(arm64.X9, arm64.X5, arena.JITOffCollectorDebt)
+
+	// Write new slot value at oldBytes, nil-fill [oldBytes+16 .. newBytes), commit Table header.
+	c.a.LDR(arm64.X7, a64Ctx, jitCtxOptSpill+72) // newPtr
+	c.a.ADD(arm64.X6, arm64.X7, arm64.X12)       // X6 = &dst[oldCap]
+	c.a.LDR(arm64.X0, a64Ctx, jitCtxOptSpill+0)
+	c.a.LDR(arm64.X1, a64Ctx, jitCtxOptSpill+8)
+	c.a.STP(arm64.X0, arm64.X1, arm64.X6, 0)
+	c.a.ADDImm(arm64.X6, arm64.X6, 16)
+	c.a.LDR(arm64.X11, a64Ctx, jitCtxOptSpill+56) // oldCap (>= 4)
+	c.a.SUBImm(arm64.X5, arm64.X11, 1)            // count = oldCap - 1
+	c.a.MOVZ(arm64.X8, uint16(tagNil), 0)
+	lGSNil := c.a.NewLabel()
+	c.a.Bind(lGSNil)
+	c.a.STP(arm64.XZR, arm64.X8, arm64.X6, 0)
+	c.a.ADDImm(arm64.X6, arm64.X6, 16)
+	c.a.SUBSImm(arm64.X5, arm64.X5, 1)
+	c.a.BCond(arm64.NE, lGSNil)
+
+	c.a.LDR(arm64.X2, a64Ctx, jitCtxOptSpill+16) // tblPtr
+	c.a.LDR(arm64.X0, a64Ctx, jitCtxOptSpill+64) // newRef
+	c.a.STRW(arm64.X0, arm64.X2, jitTblStorageRef)
+	c.a.ADDImm(arm64.X8, arm64.X11, 1)
+	c.a.STRB(arm64.X8, arm64.X2, jitTblSlotsLen)
+	c.a.LSLImm(arm64.X8, arm64.X11, 1)
 	c.a.STRB(arm64.X8, arm64.X2, jitTblSlotsCap)
 	c.a.LDR(arm64.X9, a64Ctx, jitCtxOptSpill+24)
 	c.a.STRW(arm64.X9, arm64.X2, jitTblShapeRef)
