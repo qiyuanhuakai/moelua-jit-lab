@@ -984,7 +984,7 @@ func (s *State) icPrimaryAlive(c *arena.Collector, ic *ICEntry) bool {
 		return ic.shapeRef != arena.NullRef && !c.IsWhite(ic.shapeRef) &&
 			ic.targetShapeRef != arena.NullRef && !c.IsWhite(ic.targetShapeRef)
 	case icOwnSlot:
-		if !ic.noMeta && ic.epoch != s.protoEpoch {
+		if ic.protoAbsent && !ic.noMeta && ic.epoch != s.protoEpoch {
 			return false
 		}
 		return ic.shapeRef != arena.NullRef && !c.IsWhite(ic.shapeRef)
@@ -1014,7 +1014,7 @@ func (s *State) icPolyAlive(c *arena.Collector, pe *polyEntry) bool {
 		return pe.shapeRef != arena.NullRef && !c.IsWhite(pe.shapeRef) &&
 			pe.targetShapeRef != arena.NullRef && !c.IsWhite(pe.targetShapeRef)
 	case icOwnSlot:
-		if !pe.noMeta && pe.epoch != s.protoEpoch {
+		if pe.protoAbsent && !pe.noMeta && pe.epoch != s.protoEpoch {
 			return false
 		}
 		return pe.shapeRef != arena.NullRef && !c.IsWhite(pe.shapeRef)
