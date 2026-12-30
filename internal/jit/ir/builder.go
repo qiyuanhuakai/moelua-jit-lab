@@ -96,7 +96,8 @@ type loopBuilder struct {
 	rowLenVar     map[uint8]int
 	innerIdxSlot  uint8
 	innerHiSlot   uint8
-	virt          *virtState // intra-iteration escape-analysis & SRA plan (nil if no virtual tables)
+	virt          *virtState     // intra-iteration escape-analysis & SRA plan (nil if no virtual tables)
+	escSmall      *escSmallState // guarded loop-local small record alloc plan (nil if none)
 
 	// Per-block current SSA map & shape CSE cache
 	curSlot      map[uint8]ValID
@@ -175,6 +176,9 @@ func (b *loopBuilder) build() *LoopRegion {
 			continue
 		}
 		if b.virt != nil && b.virt.virtSlots[slot] {
+			continue
+		}
+		if b.escSmall != nil && b.escSmall.tblRec[slot] != nil {
 			continue
 		}
 		if b.cand.Kind == LoopForInt && slot >= b.cand.ForBase && slot <= b.cand.ForBase+2 {
@@ -346,12 +350,37 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 	b.computeLiveOut()
 	vs, okVirt := b.analyzeVirtualTables()
 	if !okVirt {
-		return false
+		es, okEsc := b.analyzeEscSmallRec()
+		if !okEsc {
+			return false
+		}
+		b.escSmall = es
 	}
 	b.virt = vs
 
 	// Validate opcodes in [BodyPC, EndPC-1] and gather written/read sets.
 	for pc := b.cand.BodyPC; pc < b.cand.EndPC; pc++ {
+		if b.escSmall != nil {
+			if b.escSmall.skipPCs[pc] {
+				continue
+			}
+			if rec, ok := b.escSmall.recs[pc]; ok {
+				b.written[rec.tblSlot] = true
+				for j := 0; j < rec.nFields; j++ {
+					if !rec.valIsK[j] {
+						b.readInLoop[uint8(rec.valIdx[j])] = true
+					}
+				}
+				continue
+			}
+			if rec, ok := b.escSmall.storeRec[pc]; ok {
+				w := b.code[pc]
+				b.readInLoop[rec.arrSlot] = true
+				b.readInLoop[uint8(w.B())] = true
+				b.readInLoop[rec.tblSlot] = true
+				continue
+			}
+		}
 		if b.virt != nil && b.virt.pcSkip[pc] {
 			w := b.code[pc]
 			a := uint8(w.A())
@@ -1076,6 +1105,9 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 			}
 		}
 	}
+		if b.escSmall != nil && !b.checkEscSmallFieldTypes(b.escSmall) {
+			return false
+		}
 	return true
 }
 
@@ -2397,6 +2429,23 @@ func (b *loopBuilder) lowerBlock(blk *Block, startPC, endPC int, pcToBlock map[i
 				return false
 			}
 			continue
+		}
+		if b.escSmall != nil {
+			if b.escSmall.skipPCs[pc] {
+				continue
+			}
+			if rec, ok := b.escSmall.recs[pc]; ok {
+				if !b.lowerEscSmallNew(blk, rec, pc) {
+					return false
+				}
+				continue
+			}
+			if rec, ok := b.escSmall.storeRec[pc]; ok {
+				if !b.lowerEscSmallStore(blk, rec, pc) {
+					return false
+				}
+				continue
+			}
 		}
 		if b.cand.InnerWhile != nil && b.cand.InnerWhile.IsFor && (pc == b.cand.InnerWhile.EntryPC || pc == b.cand.InnerWhile.EndPC) {
 			iw := b.cand.InnerWhile

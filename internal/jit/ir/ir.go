@@ -168,6 +168,11 @@ const (
 	OpStoreArrFlt         // Args[0] = arrVal, Args[1] = 1-based idx, Args[2] = val (TFloat)
 	OpStoreArrGenericFlt  // Args[0] = arrGenericFloatVal, Args[1] = 1-based idx, Args[2] = val (TFloat); 16B stride
 	OpStoreArrBool        // Args[0] = arrVal, Args[1] = 1-based idx, Args[2] = val (TBool)
+	OpStoreArrTable       // Args[0] = arrGenericVal, Args[1] = 1-based idx (TInt), Args[2] = TTable; Slot = dest table reg (for BarrierBack)
+
+	// Guarded loop-local small inline-slot record allocation (1..2 scalar fields).
+	OpGuardICAddChain // AuxIdx = setFieldPC0; ImmI = setFieldPC1 (-1 if 1 field); guards icAddSlot chain -> finalShapeRef (TInt)
+	OpNewTableSmall   // Args[0] = finalShapeRef (TInt), Args[1] = field0, Args[2] = field1 (or NoVal); AuxIdx = nFields|(t0<<4)|(t1<<8); yields TTable
 
 	// Shape-guarded object field access (e.g. NBody bj.x / bj.vx with CSE across all 7 fields!).
 	OpGuardShape     // Args[0] = TTable (*Table); AuxU32 = expected shapeRef; yields slotsBase pointer (TShapeObj)

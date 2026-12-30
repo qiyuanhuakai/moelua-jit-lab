@@ -1103,6 +1103,39 @@ func (e *a64OptEmit) emitPreheader(fail arm64.Label) {
 			e.a.LDR(arm64.X13, sR, jitStrLen)
 			e.a.CMPImm(arm64.X13, uint32(in.ImmI))
 			e.a.BCond(arm64.LT, fail)
+		case ir.OpGuardICAddChain:
+			if in.AuxIdx < 0 || int(in.AuxIdx) >= len(e.c.bp.icSlots) || e.c.bp.icSlots[in.AuxIdx] < 0 {
+				e.a.B(fail)
+				break
+			}
+			if in.ImmI >= 0 && (int(in.ImmI) >= len(e.c.bp.icSlots) || e.c.bp.icSlots[in.ImmI] < 0) {
+				e.a.B(fail)
+				break
+			}
+			e.a.LDR(arm64.X13, a64Ctx, jitCtxIC)
+			e.a.CBZ(arm64.X13, fail)
+			e.a.LDRW(arm64.X12, a64Ctx, jitCtxRootShapeRef)
+			checkOne := func(pc, slotIdx int) {
+				off := e.c.bp.icSlots[pc] * jitICSize
+				e.a.MOVImm32(arm64.X15, uint32(off))
+				e.a.ADD(arm64.X15, arm64.X13, arm64.X15)
+				e.a.LDRB(arm64.X14, arm64.X15, jitICKind)
+				e.a.CMPImm(arm64.X14, uint32(icAddSlot))
+				e.a.BCond(arm64.NE, fail)
+				e.a.LDRW(arm64.X14, arm64.X15, jitICShapeRef)
+				e.a.CMPW(arm64.X12, arm64.X14)
+				e.a.BCond(arm64.NE, fail)
+				e.a.LDRW(arm64.X14, arm64.X15, jitICSlot)
+				e.a.CMPImm(arm64.X14, uint32(slotIdx))
+				e.a.BCond(arm64.NE, fail)
+				e.a.LDRW(arm64.X12, arm64.X15, jitICTargetShape)
+				e.a.CBZ(arm64.X12, fail)
+			}
+			checkOne(int(in.AuxIdx), 0)
+			if in.ImmI >= 0 {
+				checkOne(int(in.ImmI), 1)
+			}
+			e.storeG(loc, arm64.X12)
 		case ir.OpGuardCalleePro:
 			if in.UpvalIdx >= 0 {
 				e.emitLoadUpvalPre(int(in.UpvalIdx), arm64.X12, arm64.X13, fail)
@@ -2326,6 +2359,80 @@ func (e *a64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 			d := e.dstG(loc, arm64.X15)
 			e.c.emitResolveSmall(arm64.X15, d, arm64.X16)
 			e.storeG(loc, d)
+
+		case ir.OpNewTableSmall:
+			nFields := int(in.AuxIdx & 0xf)
+			// Save all 12 allocatable Tier-2 GPRs (X0..X11 = 96B, SP stays 16B aligned).
+			e.a.SUBImm(arm64.SP, arm64.SP, 96)
+			for i := 0; i < 12; i += 2 {
+				e.a.STP(a64OptGPRs[i], a64OptGPRs[i+1], arm64.SP, int32(i*8))
+			}
+			e.a.LDR(arm64.X16, a64Ctx, jitCtxHelperNewTblSmall)
+			e.a.BLR(arm64.X16)
+			e.a.MOV(arm64.X15, arm64.X0) // tblRef in scratch X15
+			for i := 0; i < 12; i += 2 {
+				e.a.LDP(a64OptGPRs[i], a64OptGPRs[i+1], arm64.SP, int32(i*8))
+			}
+			e.a.ADDImm(arm64.SP, arm64.SP, 96)
+			e.a.CBZ(arm64.X15, e.deopt)
+			e.c.emitResolveSmall(arm64.X15, arm64.X14, arm64.X12) // X14 = *Table, X15 = tblRef
+			shapeR := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
+			e.a.STRW(shapeR, arm64.X14, jitTblShapeRef)
+			e.a.MOVZ(arm64.X12, uint16(nFields), 0)
+			e.a.STRB(arm64.X12, arm64.X14, jitTblSlotsLen)
+			for j := 0; j < nFields; j++ {
+				ft := ir.Type((in.AuxIdx >> (4 + 4*j)) & 0xf)
+				off := int32(jitTblInlineSlots) + int32(j)*16
+				switch ft {
+				case ir.TInt:
+					vr := e.loadG(e.alloc.ValLoc[in.Args[1+j]], arm64.X12)
+					e.a.STR(vr, arm64.X14, off)
+					e.a.STR(arm64.XZR, arm64.X14, off+8) // tagInt == 0
+				case ir.TFloat:
+					fr := e.loadF(e.alloc.ValLoc[in.Args[1+j]], arm64.D24)
+					e.a.FMOVToG(arm64.X12, fr)
+					e.a.MOVZ(arm64.X13, uint16(tagFloat), 0)
+					e.a.STP(arm64.X12, arm64.X13, arm64.X14, off)
+				case ir.TBool:
+					vr := e.loadG(e.alloc.ValLoc[in.Args[1+j]], arm64.X12)
+					e.a.ADDImm(arm64.X13, vr, uint32(tagFalse))
+					e.a.STP(arm64.XZR, arm64.X13, arm64.X14, off)
+				}
+			}
+			e.storeG(loc, arm64.X15)
+
+		case ir.OpStoreArrTable:
+			baseR := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
+			idxR := e.loadG(e.alloc.ValLoc[in.Args[1]], arm64.X13)
+			e.a.SUBImm(arm64.X14, idxR, 1)
+			if !in.BCE {
+				lenR := e.loadG(e.alloc.LenLoc[in.Args[0]], arm64.X15)
+				e.a.CMP(arm64.X14, lenR)
+				e.a.BCond(arm64.HS, e.deopt)
+			}
+			e.a.ADDShift(arm64.X14, baseR, arm64.X14, arm64.ShiftLSL, 4)
+			valR := e.loadG(e.alloc.ValLoc[in.Args[2]], arm64.X12)
+			e.a.MOVZ(arm64.X13, uint16(tagTable), 0)
+			e.a.STP(valR, arm64.X13, arm64.X14, 0)
+			// Check BarrierBack on destination table `a` (stored in Lua reg in.Slot).
+			e.c.loadReg(int(in.Slot), arm64.X12, arm64.X13)
+			e.c.emitResolveSmall(arm64.X12, arm64.X12, arm64.X13)
+			e.a.LDRB(arm64.X13, arm64.X12, jitTblMark)
+			lBarDone := e.a.NewLabel()
+			e.a.TBZ(arm64.X13, jitMarkBlackBit, lBarDone)
+			e.a.SUBImm(arm64.SP, arm64.SP, 96)
+			for i := 0; i < 12; i += 2 {
+				e.a.STP(a64OptGPRs[i], a64OptGPRs[i+1], arm64.SP, int32(i*8))
+			}
+			e.a.MOV(arm64.X2, arm64.X12)
+			e.a.MOVImm32(arm64.X3, jitDictOpBarrierBack)
+			e.a.LDR(arm64.X16, a64Ctx, jitCtxHelperGetFieldDict)
+			e.a.BLR(arm64.X16)
+			for i := 0; i < 12; i += 2 {
+				e.a.LDP(a64OptGPRs[i], a64OptGPRs[i+1], arm64.SP, int32(i*8))
+			}
+			e.a.ADDImm(arm64.SP, arm64.SP, 96)
+			e.a.Bind(lBarDone)
 
 		case ir.OpStoreArrInt:
 			baseR := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
@@ -3987,7 +4094,7 @@ func canA64Unroll(reg *ir.LoopRegion) int {
 			return 0
 		}
 		switch in.Op {
-		case ir.OpIDivI, ir.OpModI, ir.OpLoadArrTable, ir.OpGuardShape, ir.OpLoadSlotTable, ir.OpGuardValArr, ir.OpGuardSlotTag, ir.OpGuardSlotCalleePro, ir.OpGuardMetaIndexLeaf, ir.OpGuardMetaNewIndexInc:
+		case ir.OpIDivI, ir.OpModI, ir.OpLoadArrTable, ir.OpGuardShape, ir.OpLoadSlotTable, ir.OpGuardValArr, ir.OpGuardSlotTag, ir.OpGuardSlotCalleePro, ir.OpGuardMetaIndexLeaf, ir.OpGuardMetaNewIndexInc, ir.OpNewTableSmall, ir.OpStoreArrTable:
 			return 0
 		case ir.OpLoadSlotFloat, ir.OpLoadSlotNumFloat, ir.OpLoadSlotInt, ir.OpLoadArrInt, ir.OpLoadArrFloat, ir.OpLoadArrGenericFloat, ir.OpLoadArrBool, ir.OpStoreArrInt, ir.OpStoreArrFlt, ir.OpStoreArrGenericFlt, ir.OpStoreArrBool:
 			if !in.BCE {

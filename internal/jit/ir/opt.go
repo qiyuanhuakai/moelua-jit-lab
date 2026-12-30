@@ -1269,7 +1269,7 @@ func markWrittenShapes(reg *LoopRegion) {
 
 func canDeoptMidLoop(in *Inst) bool {
 	switch in.Op {
-	case OpLoadArrTable, OpGuardShape, OpLoadSlotTable, OpGuardValArr, OpGuardSlotTag, OpGuardSlotCalleePro, OpGuardDynamicRange, OpGuardDynamicRangeLen, OpGuardNotAlias, OpUnboxStr, OpGuardStrLen, OpLoadStrByte, OpGuardMetaNewIndexInc:
+	case OpLoadArrTable, OpGuardShape, OpLoadSlotTable, OpGuardValArr, OpGuardSlotTag, OpGuardSlotCalleePro, OpGuardDynamicRange, OpGuardDynamicRangeLen, OpGuardNotAlias, OpUnboxStr, OpGuardStrLen, OpLoadStrByte, OpGuardMetaNewIndexInc, OpNewTableSmall:
 		return true
 	case OpGuardInnerPoll:
 		return in.ImmI != 0
@@ -1285,7 +1285,7 @@ func canDeoptMidLoop(in *Inst) bool {
 
 func mutatesState(op Op) bool {
 	switch op {
-	case OpSetVar, OpStoreClosedInt, OpStoreArrInt, OpStoreArrFlt, OpStoreArrGenericFlt, OpStoreArrBool, OpStoreSlotFloat, OpStoreSlotInt, OpGuardMetaNewIndexInc:
+	case OpSetVar, OpStoreClosedInt, OpStoreArrInt, OpStoreArrFlt, OpStoreArrGenericFlt, OpStoreArrBool, OpStoreArrTable, OpStoreSlotFloat, OpStoreSlotInt, OpGuardMetaNewIndexInc:
 		return true
 	}
 	return false
@@ -1430,6 +1430,14 @@ func verifyOrHoistDeoptSafety(reg *LoopRegion) bool {
 	// no mid-loop deopt if any prior block (or earlier in same block) mutated state.
 	// ZeroInit LoopVars are sound with mid-loop deopt because both emitForIntLoop and
 	// emitWhileLoop skip materializing vars on iteration-1 deopt via jitCtxOptInitRem.
+	hasNewTbl := false
+	for _, blk := range reg.Blocks {
+		for i := range blk.Insts {
+			if !blk.Insts[i].Dead && blk.Insts[i].Op == OpNewTableSmall {
+				hasNewTbl = true
+			}
+		}
+	}
 	mutatedBefore := false
 	for bi, blk := range reg.Blocks {
 		seenMut := mutatedBefore
@@ -1437,6 +1445,9 @@ func verifyOrHoistDeoptSafety(reg *LoopRegion) bool {
 			in := &blk.Insts[i]
 			if in.Dead {
 				continue
+			}
+			if hasNewTbl && in.Op == OpStoreArrTable && !in.BCE {
+				return false
 			}
 			if canDeoptMidLoop(in) {
 				if seenMut && !(reg.HasInnerWhile && (in.Op == OpStoreArrInt || in.Op == OpStoreArrBool)) {
@@ -1509,7 +1520,7 @@ func isDedupablePreOp(op Op) bool {
 	switch op {
 	case OpConstInt, OpConstFloat, OpConstBool,
 		OpUnboxInt, OpUnboxFloat, OpUnboxNumFloat, OpUnboxBool, OpUnboxTable, OpUnboxStr,
-		OpGuardTableArr, OpLoadArrLen, OpGuardStrLen,
+		OpGuardTableArr, OpLoadArrLen, OpGuardStrLen, OpGuardICAddChain,
 		OpGuardUpvalInt, OpGuardUpvalFlt, OpGuardUpvalSqrt, OpGuardUpvalAbs,
 		OpGuardUpvalStrByte, OpGuardUpvalStrSub, OpGuardUpvalPCall, OpGuardTabUpPCall,
 		OpGuardRegSqrt, OpGuardRegAbs, OpGuardRegStrByte, OpGuardRegStrSub, OpGuardRegPCall,
@@ -1556,7 +1567,7 @@ func runBlockCSE(reg *LoopRegion) {
 				}
 			case OpStoreClosedInt:
 				closedIntVal[in.Args[0]] = in.Args[1]
-			case OpStoreArrInt, OpStoreArrFlt, OpStoreArrGenericFlt, OpStoreArrBool, OpStoreSlotFloat, OpStoreSlotInt, OpGuardMetaNewIndexInc:
+			case OpStoreArrInt, OpStoreArrFlt, OpStoreArrGenericFlt, OpStoreArrBool, OpStoreArrTable, OpStoreSlotFloat, OpStoreSlotInt, OpGuardMetaNewIndexInc:
 				// Any memory store conservatively invalidates cached loads in this block
 				// because two Lua registers may alias the same backing Table at runtime.
 				clear(memSeen)
@@ -2141,7 +2152,7 @@ func runLICM(reg *LoopRegion) {
 				continue
 			}
 			switch in.Op {
-			case OpStoreArrInt, OpStoreArrFlt, OpStoreArrGenericFlt, OpStoreArrBool,
+			case OpStoreArrInt, OpStoreArrFlt, OpStoreArrGenericFlt, OpStoreArrBool, OpStoreArrTable,
 				OpStoreSlotFloat, OpStoreSlotInt, OpStoreClosedInt:
 				hoistReadOnly = false
 			}
@@ -3017,7 +3028,7 @@ func runBCE(reg *LoopRegion) {
 			}
 			switch in.Op {
 			case OpLoadArrInt, OpLoadArrFloat, OpLoadArrGenericFloat, OpLoadArrBool, OpLoadArrTable,
-				OpStoreArrInt, OpStoreArrFlt, OpStoreArrGenericFlt, OpStoreArrBool:
+				OpStoreArrInt, OpStoreArrFlt, OpStoreArrGenericFlt, OpStoreArrBool, OpStoreArrTable:
 				arrV := in.Args[0]
 				idxV := in.Args[1]
 				af, ok := reg.Affine[idxV]
@@ -3100,7 +3111,7 @@ func runBCE(reg *LoopRegion) {
 			}
 			switch in.Op {
 			case OpLoadArrInt, OpLoadArrFloat, OpLoadArrBool, OpLoadArrTable,
-				OpStoreArrInt, OpStoreArrFlt, OpStoreArrBool:
+				OpStoreArrInt, OpStoreArrFlt, OpStoreArrBool, OpStoreArrTable:
 			default:
 				continue
 			}
@@ -3535,7 +3546,8 @@ func hasSideEffect(in *Inst) bool {
 		OpUnboxInt, OpUnboxFloat, OpUnboxNumFloat, OpUnboxBool, OpUnboxTable, OpUnboxStr,
 		OpGuardTableArr, OpGuardUpvalInt, OpGuardUpvalFlt, OpGuardStrLen,
 		OpSetVar, OpStoreClosedInt,
-		OpStoreArrInt, OpStoreArrFlt, OpStoreArrGenericFlt, OpStoreArrBool,
+		OpStoreArrInt, OpStoreArrFlt, OpStoreArrGenericFlt, OpStoreArrBool, OpStoreArrTable,
+		OpNewTableSmall, OpGuardICAddChain,
 		OpStoreSlotFloat, OpStoreSlotInt,
 		OpGuardRange, OpGuardMaskBound, OpGuardArrMinLen, OpGuardArrGenericAllFloat, OpGuardIntRange,
 		OpGuardInnerPoll, OpGuardDynamicRange, OpGuardDynamicRangeLen, OpGuardNotAlias,
