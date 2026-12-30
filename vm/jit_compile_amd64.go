@@ -5306,20 +5306,25 @@ func (c *x64Baseline) emitCall(ipc int, w bytecode.Instruction) {
 	c.a.MOVLStore(amd64.BaseDisp(x64Ctx, jitCtxCurClRef), amd64.RAX)
 
 	// Fill missing params with nil if nargs < numParams (clobbers RAX, RDX, RCX)
-	c.a.MOVZXBL(amd64.RAX, amd64.BaseDisp(amd64.R8, jitBPNumParams))
-	if b == 0 {
-		c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(amd64.R9, jitThTop))
-		c.a.SUBQ(amd64.RDX, amd64.RDI)
-	} else {
-		c.a.MOVImm32(amd64.RDX, uint32(nargs))
-	}
 	lParamsDone := c.a.NewLabel()
 	lFillNil := c.a.NewLabel()
-	c.a.CMPQ(amd64.RDX, amd64.RAX)
-	c.a.JCC(amd64.L, lFillNil)
+	if b == 0 {
+		c.a.MOVZXBL(amd64.RAX, amd64.BaseDisp(amd64.R8, jitBPNumParams))
+		c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(amd64.R9, jitThTop))
+		c.a.SUBQ(amd64.RDX, amd64.RDI)
+		c.a.CMPQ(amd64.RDX, amd64.RAX)
+		c.a.JCC(amd64.L, lFillNil)
+	} else {
+		c.a.CMPBMemImm(amd64.BaseDisp(amd64.R8, jitBPNumParams), uint8(nargs))
+		c.a.JCC(amd64.A, lFillNil)
+	}
 	c.a.Bind(lParamsDone)
 	c.deferred = append(c.deferred, func() {
 		c.a.Bind(lFillNil)
+		if b != 0 {
+			c.a.MOVZXBL(amd64.RAX, amd64.BaseDisp(amd64.R8, jitBPNumParams))
+			c.a.MOVImm32(amd64.RDX, uint32(nargs))
+		}
 		c.a.SUBQ(amd64.RAX, amd64.RDX) // count = nparams - nargs (> 0)
 		c.a.ADDQ(amd64.RDX, amd64.RDI) // newBase + nargs
 		c.a.SHLQImm(amd64.RDX, 4)
@@ -7385,21 +7390,33 @@ func (c *x64Baseline) emitTailCall(ipc int, w bytecode.Instruction) {
 	c.a.LEAQ(amd64.RAX, amd64.BaseDisp(x64Regs, int32(a*16))) // src
 	c.a.SHLQImm(amd64.RDX, 4)
 	c.a.ADDQMem(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxStack)) // dst
-	if w.B() == 0 {
-		c.a.LEAQ(amd64.RCX, amd64.BaseDisp(amd64.R10, 1))
+	if w.B() != 0 && nargs <= 4 {
+		// Unroll fixed-arg tail-call copies (dst < src always, ascending is overlap-safe).
+		for i := range nargs + 1 {
+			off := int32(i * 16)
+			c.a.MOVQLoad(amd64.R9, amd64.BaseDisp(amd64.RAX, off))
+			c.a.MOVQStore(amd64.BaseDisp(amd64.RDX, off), amd64.R9)
+			c.a.MOVQLoad(amd64.R9, amd64.BaseDisp(amd64.RAX, off+8))
+			c.a.MOVQStore(amd64.BaseDisp(amd64.RDX, off+8), amd64.R9)
+		}
+		c.a.ADDQImm(amd64.RDX, int32((nargs+1)*16))
 	} else {
-		c.a.MOVImm32(amd64.RCX, uint32(nargs+1))
+		if w.B() == 0 {
+			c.a.LEAQ(amd64.RCX, amd64.BaseDisp(amd64.R10, 1))
+		} else {
+			c.a.MOVImm32(amd64.RCX, uint32(nargs+1))
+		}
+		lCopy := c.a.NewLabel()
+		c.a.Bind(lCopy)
+		c.a.MOVQLoad(amd64.R9, amd64.BaseDisp(amd64.RAX, 0))
+		c.a.MOVQStore(amd64.BaseDisp(amd64.RDX, 0), amd64.R9)
+		c.a.MOVQLoad(amd64.R9, amd64.BaseDisp(amd64.RAX, 8))
+		c.a.MOVQStore(amd64.BaseDisp(amd64.RDX, 8), amd64.R9)
+		c.a.ADDQImm(amd64.RAX, 16)
+		c.a.ADDQImm(amd64.RDX, 16)
+		c.a.SUBQImm(amd64.RCX, 1)
+		c.a.JCC(amd64.NE, lCopy)
 	}
-	lCopy := c.a.NewLabel()
-	c.a.Bind(lCopy)
-	c.a.MOVQLoad(amd64.R9, amd64.BaseDisp(amd64.RAX, 0))
-	c.a.MOVQStore(amd64.BaseDisp(amd64.RDX, 0), amd64.R9)
-	c.a.MOVQLoad(amd64.R9, amd64.BaseDisp(amd64.RAX, 8))
-	c.a.MOVQStore(amd64.BaseDisp(amd64.RDX, 8), amd64.R9)
-	c.a.ADDQImm(amd64.RAX, 16)
-	c.a.ADDQImm(amd64.RDX, 16)
-	c.a.SUBQImm(amd64.RCX, 1)
-	c.a.JCC(amd64.NE, lCopy)
 
 	// Fill [newBase+nargs .. newBase+maxStack) with nil
 	c.a.MOVZXBL(amd64.RCX, amd64.BaseDisp(amd64.R8, jitBPMaxStack))

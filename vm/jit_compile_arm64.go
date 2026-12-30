@@ -5111,16 +5111,21 @@ func (c *a64Baseline) emitCall(ipc int, w bytecode.Instruction) {
 
 	// Fill missing params with nil if nargs < numParams
 	c.a.LDRB(arm64.X11, arm64.X10, jitBPNumParams)
-	if b != 0 {
-		c.a.MOVZ(arm64.X3, uint16(nargs), 0)
-	}
 	lParamsDone := c.a.NewLabel()
 	lFillNil := c.a.NewLabel()
-	c.a.CMP(arm64.X3, arm64.X11)
-	c.a.BCond(arm64.LT, lFillNil)
+	if b == 0 {
+		c.a.CMP(arm64.X3, arm64.X11)
+		c.a.BCond(arm64.LT, lFillNil)
+	} else {
+		c.a.CMPImm(arm64.X11, uint32(nargs))
+		c.a.BCond(arm64.HI, lFillNil)
+	}
 	c.a.Bind(lParamsDone)
 	c.deferred = append(c.deferred, func() {
 		c.a.Bind(lFillNil)
+		if b != 0 {
+			c.a.MOVZ(arm64.X3, uint16(nargs), 0)
+		}
 		c.a.ADD(arm64.X2, arm64.X15, arm64.X3)
 		c.a.ADDShift(arm64.X2, a64Stack, arm64.X2, arm64.ShiftLSL, 4)
 		c.a.SUB(arm64.X3, arm64.X11, arm64.X3)
@@ -7094,19 +7099,29 @@ func (c *a64Baseline) emitTailCall(ipc int, w bytecode.Instruction) {
 	// Copy [regs+a*16 .. +(1+nargs)*16) -> [stack+funcIdx*16 ..)
 	c.a.ADDImm(arm64.X4, a64Regs, uint32(a*16))
 	c.a.ADDShift(arm64.X2, a64Stack, arm64.X14, arm64.ShiftLSL, 4)
-	if w.B() == 0 {
-		c.a.ADDImm(arm64.X11, arm64.X3, 1)
+	if w.B() != 0 && nargs <= 4 {
+		// Unroll fixed-arg tail-call copies (dst < src always, ascending is overlap-safe).
+		for i := range nargs + 1 {
+			off := int32(i * 16)
+			c.a.LDP(arm64.X6, arm64.X9, arm64.X4, off)
+			c.a.STP(arm64.X6, arm64.X9, arm64.X2, off)
+		}
+		c.a.ADDImm(arm64.X2, arm64.X2, uint32((nargs+1)*16))
 	} else {
-		c.a.MOVZ(arm64.X11, uint16(nargs+1), 0)
+		if w.B() == 0 {
+			c.a.ADDImm(arm64.X11, arm64.X3, 1)
+		} else {
+			c.a.MOVZ(arm64.X11, uint16(nargs+1), 0)
+		}
+		lCopy := c.a.NewLabel()
+		c.a.Bind(lCopy)
+		c.a.LDP(arm64.X6, arm64.X9, arm64.X4, 0)
+		c.a.STP(arm64.X6, arm64.X9, arm64.X2, 0)
+		c.a.ADDImm(arm64.X4, arm64.X4, 16)
+		c.a.ADDImm(arm64.X2, arm64.X2, 16)
+		c.a.SUBSImm(arm64.X11, arm64.X11, 1)
+		c.a.BCond(arm64.NE, lCopy)
 	}
-	lCopy := c.a.NewLabel()
-	c.a.Bind(lCopy)
-	c.a.LDP(arm64.X6, arm64.X9, arm64.X4, 0)
-	c.a.STP(arm64.X6, arm64.X9, arm64.X2, 0)
-	c.a.ADDImm(arm64.X4, arm64.X4, 16)
-	c.a.ADDImm(arm64.X2, arm64.X2, 16)
-	c.a.SUBSImm(arm64.X11, arm64.X11, 1)
-	c.a.BCond(arm64.NE, lCopy)
 
 	// Fill [newBase+nargs .. newBase+maxStack) with nil
 	lNilDone := c.a.NewLabel()

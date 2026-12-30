@@ -88,3 +88,51 @@ return table.concat(out, "|")
 `
 	runLuaComparePUC(t, "pic_oop", strings.TrimSpace(src))
 }
+
+func TestJITTailCallAndIndirectCallParity(t *testing.T) {
+	src := `
+local out = {}
+local function add(v) out[#out+1] = tostring(v) end
+
+-- Fixed-arg tail calls nargs=0..5 (unrolled 0..4, loop 5), missing params, extra args.
+local function f0() return 42 end
+local function f1(a, b) return (a or -1) * 10 + (b or -2) end
+local function f4(a, b, c, d, e) return a + b*2 + c*3 + d*4 + (e or 99) end
+local function f5(a, b, c, d, e) return a + b + c + d + e end
+
+local function tc0() return f0() end
+local function tc1(a) return f1(a) end
+local function tc1_extra(a, b, c) return f1(a, b, c) end
+local function tc4(a, b, c, d) return f4(d, c, b, a) end
+local function tc5(a, b, c, d, e) return f5(e, d, c, b, a) end
+local function countdown(n, acc)
+  if n == 0 then return acc end
+  return countdown(n - 1, acc + n)
+end
+
+for i = 1, 80 do
+  add(tc0())
+  add(tc1(i))
+  add(tc1_extra(i, i + 1, i + 2))
+  add(tc4(i, i + 1, i + 2, i + 3))
+  add(tc5(i, i + 1, i + 2, i + 3, i + 4))
+end
+add(countdown(500, 0))
+
+-- Indirect closure calls sharing a single proto with distinct upvalues.
+local handlers = {}
+for t = 1, 6 do
+  local k = t
+  handlers[t] = function(x) return (x * k + t) % 131071 end
+end
+local x, total = 37, 0
+for i = 1, 5000 do
+  x = handlers[(x + i) % 6 + 1](x)
+  total = total + x
+end
+add(total)
+
+return table.concat(out, "|")
+`
+	runLuaComparePUC(t, "tailcall_indirect", strings.TrimSpace(src))
+}
