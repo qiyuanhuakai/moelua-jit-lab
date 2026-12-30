@@ -4,8 +4,9 @@ import "unsafe"
 
 // Compile-time struct field offsets exported to the native JIT backends for inline
 // slab allocation fast paths. All mutations strictly preserve the single-slot hysteresis
-// invariant: JIT never unlinks a page from classAvail, never opens a page, never touches
-// limits/custom resources, and exits to Go whenever debt reaches debtThresh.
+// invariant: JIT may only unlink an exhausted head page when nextAvail != 0 (leaving
+// classAvail[cls] non-empty), never opens a page, never touches limits/custom resources,
+// and exits to Go whenever debt reaches debtThresh.
 const (
 	JITOffArenaAllocBytes  = int32(unsafe.Offsetof(Arena{}.allocBytes))
 	JITOffArenaLiveObjects = int32(unsafe.Offsetof(Arena{}.liveObjects))
@@ -14,6 +15,8 @@ const (
 	JITPageMetaSize          = int32(unsafe.Sizeof(pageMeta{}))
 	JITOffMetaLiveBitsData   = int32(unsafe.Offsetof(pageMeta{}.liveBits))
 	JITOffMetaFreeHead       = int32(unsafe.Offsetof(pageMeta{}.freeHead))
+	JITOffMetaPrevAvail      = int32(unsafe.Offsetof(pageMeta{}.prevAvail))
+	JITOffMetaNextAvail      = int32(unsafe.Offsetof(pageMeta{}.nextAvail))
 	JITOffMetaBumpOff        = int32(unsafe.Offsetof(pageMeta{}.bumpOff))
 	JITOffMetaCapWords       = int32(unsafe.Offsetof(pageMeta{}.capWords))
 	JITOffMetaLiveCount      = int32(unsafe.Offsetof(pageMeta{}.liveCount))
