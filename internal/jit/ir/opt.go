@@ -2649,6 +2649,137 @@ func MatchPredPeriodicAdd(reg *LoopRegion) (PredPeriodicAdd, bool) {
 	}, true
 }
 
+// TableSwapAddF describes a single-block step-±1 counted LoopForInt performing
+// `s = s + a.x; a, b = b, a` over two TTable LoopVars and a TFloat accumulator.
+type TableSwapAddF struct {
+	AccVar   int
+	TblVarA  int
+	TblVarB  int
+	ShapeRef uint32
+	SlotIdx  int32
+}
+
+// MatchTableSwapAddF matches single-block 2-periodic TTable swap reductions.
+func MatchTableSwapAddF(reg *LoopRegion) (TableSwapAddF, bool) {
+	var zero TableSwapAddF
+	if reg == nil || reg.Kind != LoopForInt || reg.Vec != nil || reg.HasInnerFor || reg.HasInnerWhile {
+		return zero, false
+	}
+	if len(reg.Blocks) != 1 || reg.Blocks[0].Term.Kind != TermBackedge {
+		return zero, false
+	}
+	if !reg.HasConstStep || (reg.ConstStep != 1 && reg.ConstStep != -1) || len(reg.Vars) != 4 {
+		return zero, false
+	}
+	idxVar, accVar := -1, -1
+	var tblVars [2]int
+	nTbl := 0
+	for i, lv := range reg.Vars {
+		if lv.IsForIdx {
+			idxVar = i
+		} else if lv.Type == TFloat && lv.Written && !lv.ZeroInit && !lv.Synthetic && accVar < 0 {
+			accVar = i
+		} else if lv.Type == TTable && lv.Written && !lv.Synthetic && nTbl < 2 {
+			tblVars[nTbl] = i
+			nTbl++
+		} else {
+			return zero, false
+		}
+	}
+	if idxVar < 0 || accVar < 0 || nTbl != 2 {
+		return zero, false
+	}
+	blk := reg.Blocks[0]
+	defs := make(map[ValID]*Inst, len(blk.Insts))
+	var setAcc, setT0, setT1, ldInst *Inst
+	for i := range blk.Insts {
+		in := &blk.Insts[i]
+		if in.Dead {
+			continue
+		}
+		defs[in.ID] = in
+		switch in.Op {
+		case OpGetVar, OpGuardShape, OpAddF:
+		case OpLoadSlotFloat:
+			if ldInst != nil {
+				return zero, false
+			}
+			ldInst = in
+		case OpSetVar:
+			v := int(in.AuxIdx)
+			switch v {
+			case accVar:
+				if setAcc != nil {
+					return zero, false
+				}
+				setAcc = in
+			case tblVars[0]:
+				if setT0 != nil {
+					return zero, false
+				}
+				setT0 = in
+			case tblVars[1]:
+				if setT1 != nil {
+					return zero, false
+				}
+				setT1 = in
+			default:
+				return zero, false
+			}
+		default:
+			return zero, false
+		}
+	}
+	if setAcc == nil || setT0 == nil || setT1 == nil || ldInst == nil {
+		return zero, false
+	}
+	// Verify exact 2-cycle swap: setT0 reads tblVars[1], setT1 reads tblVars[0].
+	g0 := defs[setT0.Args[0]]
+	g1 := defs[setT1.Args[0]]
+	if g0 == nil || g0.Op != OpGetVar || int(g0.AuxIdx) != tblVars[1] {
+		return zero, false
+	}
+	if g1 == nil || g1.Op != OpGetVar || int(g1.AuxIdx) != tblVars[0] {
+		return zero, false
+	}
+	// Verify ldInst loads from tblVars[0] or tblVars[1] via OpGuardShape.
+	gs := defs[ldInst.Args[0]]
+	if gs == nil || gs.Op != OpGuardShape {
+		return zero, false
+	}
+	gt := defs[gs.Args[0]]
+	if gt == nil || gt.Op != OpGetVar {
+		return zero, false
+	}
+	var tblA, tblB int
+	if int(gt.AuxIdx) == tblVars[0] {
+		tblA, tblB = tblVars[0], tblVars[1]
+	} else if int(gt.AuxIdx) == tblVars[1] {
+		tblA, tblB = tblVars[1], tblVars[0]
+	} else {
+		return zero, false
+	}
+	// Verify acc' = acc + ld.
+	add := defs[setAcc.Args[0]]
+	if add == nil || add.Op != OpAddF || add.NumArgs != 2 {
+		return zero, false
+	}
+	checkAccAdd := func(a, b ValID) bool {
+		ga := defs[a]
+		return ga != nil && ga.Op == OpGetVar && int(ga.AuxIdx) == accVar && b == ldInst.ID
+	}
+	if !checkAccAdd(add.Args[0], add.Args[1]) && !checkAccAdd(add.Args[1], add.Args[0]) {
+		return zero, false
+	}
+	return TableSwapAddF{
+		AccVar:   accVar,
+		TblVarA:  tblA,
+		TblVarB:  tblB,
+		ShapeRef: gs.AuxU32,
+		SlotIdx:  ldInst.AuxIdx,
+	}, true
+}
+
 
 func isCommutative(op Op) bool {
 	switch op {

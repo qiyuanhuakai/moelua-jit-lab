@@ -103,6 +103,7 @@ const (
 	AlgR4PureAddFIdx
 	AlgR4SlotAddFInv
 	AlgR4PredAddFInv
+	AlgR4SwapAddF
 )
 
 // AlgRejectReason records why a loop was declined or fell back by the algorithmic optimizer.
@@ -222,6 +223,11 @@ type AlgPlan struct {
 	PredShape    uint32
 	PredSlotIdx  int32
 
+	// 2-periodic TTable swap reduction (R4SwapAddF): s = s + a.x; a, b = b, a.
+	SwapTblA  int
+	SwapTblB  int
+	SwapShape uint32
+	SwapSlot  int32
 
 	// R5: read-only dense integer array repeated reduction O(nm) -> O(n) per chunk.
 	R5ArrVal     ValID
@@ -1645,6 +1651,22 @@ func tryAnalyzeR4(reg *LoopRegion, flags AlgFlags, sink *AlgReport, t0 time.Time
 			HasConstStep: reg.HasConstStep,
 			ConstStep:    reg.ConstStep,
 			MinSteps:     4,
+			Trace:        flags&AlgTrace != 0,
+			Summary:      summary,
+		}
+	} else if sw, ok := MatchTableSwapAddF(reg); ok {
+		summary = fmt.Sprintf("R4(SwapAddF): v%d += v%d.slot[%d]; swap(v%d,v%d)", sw.AccVar, sw.TblVarA, sw.SlotIdx, sw.TblVarA, sw.TblVarB)
+		plan = &AlgPlan{
+			Kind:         AlgR4ExactFloatRed,
+			R4Kind:       AlgR4SwapAddF,
+			R4AccVar:     sw.AccVar,
+			SwapTblA:     sw.TblVarA,
+			SwapTblB:     sw.TblVarB,
+			SwapShape:    sw.ShapeRef,
+			SwapSlot:     sw.SlotIdx,
+			HasConstStep: reg.HasConstStep,
+			ConstStep:    reg.ConstStep,
+			MinSteps:     2,
 			Trace:        flags&AlgTrace != 0,
 			Summary:      summary,
 		}
