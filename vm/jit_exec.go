@@ -102,7 +102,8 @@ func (s *State) maybeUpgradeTier2(cl *Closure, bp *boundProto, regs *[256]Value)
 		}
 	} else if old.tier != 2 || old.tier2Recompiles >= 2 ||
 		((old.depArrCount == 0 || !old.arrKindDrifted(s, cl, bp, regs)) &&
-			((bp.observedNatives&^old.observedNatives) == 0 || bp.nativeCallHits < jitNativeHintThreshold)) {
+			((bp.observedNatives&^old.observedNatives) == 0 || bp.nativeCallHits < jitNativeHintThreshold) &&
+			(old.hasMetaIndexPoly || !s.bpHasMetaIndexLeaf(bp))) {
 		return old
 	}
 	pcTableBytes := int64(len(bp.proto.Code)) * int64(unsafe.Sizeof(uintptr(0)))
@@ -262,6 +263,12 @@ func (s *State) maybeUpgradeTier2(cl *Closure, bp *boundProto, regs *[256]Value)
 	f2.tier = 2
 	f2.depShapes = depShapes
 	f2.depCallees = depCallees
+	for _, ff := range fb.FieldICs {
+		if ff.IsMetaIndex || ff.MetaPoly {
+			f2.hasMetaIndexPoly = true
+			break
+		}
+	}
 	f2.depArrKinds = depArrs
 	f2.depArrCount = depArrCount
 	f2.observedNatives = fb.ObservedNatives
@@ -528,7 +535,9 @@ reloadFrame:
 			}
 			if jf.tier == 1 && jf.hasFeedbackQ {
 				jf = s.maybeUpgradeTier2(ev.cl, ev.bp, regs)
-			} else if jf.tier == 2 && jf.tier2Recompiles < 2 && jf.depArrCount > 0 && jf.arrKindDrifted(s, ev.cl, ev.bp, regs) {
+			} else if jf.tier == 2 && jf.tier2Recompiles < 2 &&
+				((jf.depArrCount > 0 && jf.arrKindDrifted(s, ev.cl, ev.bp, regs)) ||
+					(!jf.hasMetaIndexPoly && s.bpHasMetaIndexLeaf(ev.bp))) {
 				jf = s.maybeUpgradeTier2(ev.cl, ev.bp, regs)
 			}
 			// Fast resume for hot Tier-2 self-contained loops: skip scanning active frames when

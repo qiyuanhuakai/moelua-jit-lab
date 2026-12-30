@@ -616,6 +616,87 @@ func (e *a64OptEmit) copyValToLoc(srcID ir.ValID, dst ir.RegLoc, isFP bool) {
 
 // --- Preheader Guards & Hoisting ---
 
+func (e *a64OptEmit) emitGuardMetaIndexCore(tblR arm64.Reg, shapeRef uint32, icSlot, polyIdx, slot int32, protoIdx uint32, fail arm64.Label) {
+	e.a.LDRW(arm64.X13, tblR, jitTblShapeRef)
+	e.a.MOVImm32(arm64.X14, shapeRef)
+	e.a.CMP(arm64.X13, arm64.X14)
+	e.a.BCond(arm64.NE, fail)
+	e.a.LDRB(arm64.X13, tblR, jitTblFlags)
+	e.c.branchBitSet(arm64.X13, jitTblFlagIsProtoBit, fail)
+	e.a.LDRW(arm64.X13, tblR, jitTblMetaRef)
+	e.a.CBZ(arm64.X13, fail)
+	if slot >= 0 {
+		e.a.LDRW(arm64.X13, tblR, jitTblSlotsLen)
+		e.a.MOVImm32(arm64.X14, uint32(slot))
+		e.a.CMPW(arm64.X14, arm64.X13)
+		e.a.BCond(arm64.HS, fail)
+		e.a.LDRW(arm64.X13, tblR, jitTblStorageRef)
+		lExt := e.a.NewLabel()
+		lBase := e.a.NewLabel()
+		e.a.CBNZ(arm64.X13, lExt)
+		e.a.ADDImm(arm64.X13, tblR, uint32(jitTblInlineSlots))
+		e.a.B(lBase)
+		e.a.Bind(lExt)
+		e.c.emitResolveSmall(arm64.X13, arm64.X13, arm64.X14)
+		e.a.Bind(lBase)
+		off := slot * 16
+		if off <= 504 {
+			e.a.LDR(arm64.X14, arm64.X13, off+jitValTag)
+		} else {
+			e.a.ADDImm(arm64.X13, arm64.X13, uint32(off))
+			e.a.LDR(arm64.X14, arm64.X13, jitValTag)
+		}
+		e.a.CMPImm(arm64.X14, uint32(tagNil))
+		e.a.BCond(arm64.NE, fail)
+	}
+	e.a.LDR(arm64.X13, a64Ctx, jitCtxCurBP)
+	e.a.LDR(arm64.X13, arm64.X13, jitBPIC)
+	e.a.MOVImm64(arm64.X14, uint64(int64(icSlot)*int64(jitICSize)))
+	e.a.ADD(arm64.X13, arm64.X13, arm64.X14)
+	if polyIdx < 0 {
+		e.a.LDRB(arm64.X14, arm64.X13, jitICKind)
+		e.a.CMPImm(arm64.X14, uint32(icMetaIndex))
+		e.a.BCond(arm64.NE, fail)
+		e.a.LDRW(arm64.X14, arm64.X13, jitICShapeRef)
+		e.a.MOVImm32(arm64.X15, shapeRef)
+		e.a.CMP(arm64.X14, arm64.X15)
+		e.a.BCond(arm64.NE, fail)
+		e.a.LDR(arm64.X14, arm64.X13, jitICEpoch)
+		e.a.LDR(arm64.X15, a64Ctx, jitCtxProtoEpoch)
+		e.a.CMP(arm64.X14, arm64.X15)
+		e.a.BCond(arm64.NE, fail)
+		e.a.LDP(arm64.X13, arm64.X14, arm64.X13, jitICVal)
+	} else {
+		e.a.LDRB(arm64.X14, arm64.X13, jitICPolyCount)
+		e.a.CMPImm(arm64.X14, uint32(polyIdx))
+		e.a.BCond(arm64.LS, fail)
+		e.a.LDRW(arm64.X13, arm64.X13, jitICPolyRef)
+		e.a.CBZ(arm64.X13, fail)
+		e.c.emitResolveSmall(arm64.X13, arm64.X13, arm64.X14)
+		e.a.MOVImm64(arm64.X14, uint64(int64(polyIdx)*int64(jitPolySize)))
+		e.a.ADD(arm64.X13, arm64.X13, arm64.X14)
+		e.a.LDRB(arm64.X14, arm64.X13, jitPolyKind)
+		e.a.CMPImm(arm64.X14, uint32(icMetaIndex))
+		e.a.BCond(arm64.NE, fail)
+		e.a.LDRW(arm64.X14, arm64.X13, jitPolyShapeRef)
+		e.a.MOVImm32(arm64.X15, shapeRef)
+		e.a.CMP(arm64.X14, arm64.X15)
+		e.a.BCond(arm64.NE, fail)
+		e.a.LDR(arm64.X14, arm64.X13, jitPolyEpoch)
+		e.a.LDR(arm64.X15, a64Ctx, jitCtxProtoEpoch)
+		e.a.CMP(arm64.X14, arm64.X15)
+		e.a.BCond(arm64.NE, fail)
+		e.a.LDP(arm64.X13, arm64.X14, arm64.X13, jitPolyVal)
+	}
+	e.a.CMPImm(arm64.X14, uint32(tagClosure))
+	e.a.BCond(arm64.NE, fail)
+	e.c.emitResolveSmall(arm64.X13, arm64.X13, arm64.X14)
+	e.a.LDRW(arm64.X13, arm64.X13, jitClProtoIdx)
+	e.a.MOVImm32(arm64.X14, protoIdx)
+	e.a.CMP(arm64.X13, arm64.X14)
+	e.a.BCond(arm64.NE, fail)
+}
+
 func (e *a64OptEmit) emitPreheader(fail arm64.Label) {
 	for i := range e.reg.Preheader {
 		in := &e.reg.Preheader[i]
@@ -1279,6 +1360,19 @@ func (e *a64OptEmit) emitPreheader(fail arm64.Label) {
 				e.a.FMOVToF(d, arm64.X13)
 				e.storeF(loc, d)
 			}
+		case ir.OpGuardMetaIndexLeaf:
+			tblR := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
+			e.emitGuardMetaIndexCore(tblR, in.AuxU32, in.AuxIdx, -1, int32(in.ImmI), uint32(in.ImmI2), fail)
+			if hasLoc {
+				e.a.MOVImm64(arm64.X13, in.ImmU)
+				if in.Type == ir.TFloat {
+					d := e.dstF(loc, arm64.D24)
+					e.a.FMOVToF(d, arm64.X13)
+					e.storeF(loc, d)
+				} else {
+					e.storeG(loc, arm64.X13)
+				}
+			}
 		case ir.OpLoadSlotNumFloat:
 			baseR := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
 			lDone := e.a.NewLabel()
@@ -1316,8 +1410,27 @@ func (e *a64OptEmit) emitPreheader(fail arm64.Label) {
 				e.a.Bind(lPoly)
 				constIdx := int32(in.ImmI2 - 1)
 				tblR := e.loadG(e.alloc.ValLoc[in.Args[1]], arm64.X12)
-				e.a.LDRW(arm64.X13, tblR, jitTblMetaRef)
-				e.a.CBNZ(arm64.X13, fail)
+				if mf, hasMF := e.reg.MetaIdxFallbacks[in.ID]; hasMF {
+					lNoMeta := e.a.NewLabel()
+					e.a.LDRW(arm64.X13, tblR, jitTblMetaRef)
+					e.a.CBZ(arm64.X13, lNoMeta)
+					e.emitGuardMetaIndexCore(tblR, mf.ShapeRef, mf.ICSlot, mf.PolyIdx, mf.Slot, mf.ProtoIdx, fail)
+					if hasLoc {
+						d := e.dstF(loc, arm64.D24)
+						e.a.MOVImm64(arm64.X13, mf.ConstBits)
+						if mf.IsFloat {
+							e.a.FMOVToF(d, arm64.X13)
+						} else {
+							e.a.SCVTF(d, arm64.X13)
+						}
+						e.storeF(loc, d)
+					}
+					e.a.B(lDone)
+					e.a.Bind(lNoMeta)
+				} else {
+					e.a.LDRW(arm64.X13, tblR, jitTblMetaRef)
+					e.a.CBNZ(arm64.X13, fail)
+				}
 				e.a.STR(tblR, a64Ctx, jitCtxOptVecTmp)
 				e.a.LDRW(arm64.X13, tblR, jitTblShapeRef)
 				e.a.LDR(arm64.X14, a64Ctx, jitCtxConsts)
@@ -2361,6 +2474,18 @@ func (e *a64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 			d := e.dstF(loc, arm64.D24)
 			e.a.FMOVToF(d, arm64.X13)
 			e.storeF(loc, d)
+
+		case ir.OpGuardMetaIndexLeaf:
+			tblR := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
+			e.emitGuardMetaIndexCore(tblR, in.AuxU32, in.AuxIdx, -1, int32(in.ImmI), uint32(in.ImmI2), e.deopt)
+			e.a.MOVImm64(arm64.X13, in.ImmU)
+			if in.Type == ir.TFloat {
+				d := e.dstF(loc, arm64.D24)
+				e.a.FMOVToF(d, arm64.X13)
+				e.storeF(loc, d)
+			} else {
+				e.storeG(loc, arm64.X13)
+			}
 
 		case ir.OpLoadSlotNumFloat:
 			baseR := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
@@ -3622,7 +3747,7 @@ func canA64Unroll(reg *ir.LoopRegion) int {
 			return 0
 		}
 		switch in.Op {
-		case ir.OpIDivI, ir.OpModI, ir.OpLoadArrTable, ir.OpGuardShape, ir.OpLoadSlotTable, ir.OpGuardValArr, ir.OpGuardSlotTag, ir.OpGuardSlotCalleePro:
+		case ir.OpIDivI, ir.OpModI, ir.OpLoadArrTable, ir.OpGuardShape, ir.OpLoadSlotTable, ir.OpGuardValArr, ir.OpGuardSlotTag, ir.OpGuardSlotCalleePro, ir.OpGuardMetaIndexLeaf:
 			return 0
 		case ir.OpLoadSlotFloat, ir.OpLoadSlotNumFloat, ir.OpLoadSlotInt, ir.OpLoadArrInt, ir.OpLoadArrFloat, ir.OpLoadArrGenericFloat, ir.OpLoadArrBool, ir.OpStoreArrInt, ir.OpStoreArrFlt, ir.OpStoreArrGenericFlt, ir.OpStoreArrBool:
 			if !in.BCE {

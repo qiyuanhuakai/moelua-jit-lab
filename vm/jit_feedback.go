@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"math"
 	"runtime"
 
 	"github.com/yuchanns/moelua/bytecode"
@@ -109,7 +110,49 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 					}
 				}
 			}
+			if op == bytecode.OP_GETFIELD && ic.polyRef != arena.NullRef && ic.polyCount > 0 {
+				poly := (*[4]polyEntry)(s.arena.PtrSmall(ic.polyRef))
+				for pi := range int(ic.polyCount) {
+					pe := &poly[pi]
+					if pe.kind == icMetaIndex && pe.shapeRef != arena.NullRef && pe.epoch == s.protoEpoch && pe.val.IsClosure() {
+						if bits, isFlt, okM := s.matchPureConstReturnClosure(pe.val); okM {
+							ff.MetaPoly = true
+							ff.MetaShapeRef = uint32(pe.shapeRef)
+							ff.MetaICSlot = int32(slot)
+							ff.MetaPolyIdx = int32(pi)
+							ff.MetaSlot = pe.slot
+							ff.MetaProtoIdx = s.asClosure(pe.val).protoIdx
+							ff.MetaConstBits = bits
+							ff.MetaIsFloat = isFlt
+							break
+						}
+					}
+				}
+			}
 			fb.FieldICs[pc] = ff
+		} else if op == bytecode.OP_GETFIELD && ic.kind == icMetaIndex && ic.shapeRef != arena.NullRef && ic.epoch == s.protoEpoch && ic.val.IsClosure() {
+			if bits, isFlt, okM := s.matchPureConstReturnClosure(ic.val); okM {
+				if fb.FieldICs == nil {
+					fb.FieldICs = make(map[int]ir.FieldFeedback, 8)
+				}
+				vk := ir.FieldInt
+				if isFlt {
+					vk = ir.FieldFloat
+				}
+				fb.FieldICs[pc] = ir.FieldFeedback{
+					ShapeRef:      uint32(ic.shapeRef),
+					ValKind:       vk,
+					ConstIdxPlus1: uint16(p.Code[pc].C() + 1),
+					IsMetaIndex:   true,
+					MetaShapeRef:  uint32(ic.shapeRef),
+					MetaICSlot:    int32(slot),
+					MetaPolyIdx:   -1,
+					MetaSlot:      ic.slot,
+					MetaProtoIdx:  s.asClosure(ic.val).protoIdx,
+					MetaConstBits: bits,
+					MetaIsFloat:   isFlt,
+				}
+			}
 		}
 	}
 
@@ -1124,6 +1167,101 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 		s.jit.pgoRecord.recordProto(p, fb.ObservedNatives, fb.ArrKinds, fb.UpvalArrs, false, true)
 	}
 	return fb
+}
+
+// matchPureConstReturnClosure reports whether v is a zero-upvalue non-vararg Lua closure
+// whose body is a single constant load (`LOADF`/`LOADI`/`LOADK` int/float) + `RETURN1`/`RETURN(2)`.
+func (s *State) matchPureConstReturnClosure(v Value) (bits uint64, isFloat bool, ok bool) {
+	if !v.IsClosure() {
+		return 0, false, false
+	}
+	cl := s.asClosure(v)
+	if cl == nil || int(cl.protoIdx) >= len(s.protos) {
+		return 0, false, false
+	}
+	bp := s.protos[cl.protoIdx]
+	if bp == nil || bp.proto == nil {
+		return 0, false, false
+	}
+	p := bp.proto
+	if len(p.Upvalues) != 0 || p.IsVararg() || len(p.Code) < 2 {
+		return 0, false, false
+	}
+	w0, w1 := p.Code[0], p.Code[1]
+	a := w0.A()
+	switch w0.Op() {
+	case bytecode.OP_LOADF:
+		bits = math.Float64bits(float64(w0.SBx()))
+		isFloat = true
+	case bytecode.OP_LOADI:
+		bits = uint64(w0.SBx())
+		isFloat = false
+	case bytecode.OP_LOADK:
+		bx := w0.Bx()
+		if bx >= len(p.Consts) {
+			return 0, false, false
+		}
+		k := p.Consts[bx]
+		switch k.Kind {
+		case bytecode.ConstFloat:
+			bits = math.Float64bits(k.Float)
+			isFloat = true
+		case bytecode.ConstInt:
+			bits = uint64(k.Int)
+			isFloat = false
+		default:
+			return 0, false, false
+		}
+	default:
+		return 0, false, false
+	}
+	switch w1.Op() {
+	case bytecode.OP_RETURN1:
+		if w1.A() != a {
+			return 0, false, false
+		}
+	case bytecode.OP_RETURN:
+		if w1.A() != a || w1.B() != 2 {
+			return 0, false, false
+		}
+	default:
+		return 0, false, false
+	}
+	return bits, isFloat, true
+}
+
+// bpHasMetaIndexLeaf reports whether bp has any warmed icMetaIndex entry (primary or poly)
+// referencing a pure constant-return closure eligible for Tier-2 inlining.
+func (s *State) bpHasMetaIndexLeaf(bp *boundProto) bool {
+	if bp == nil || bp.proto == nil || len(bp.icSlots) == 0 || len(bp.ic) == 0 {
+		return false
+	}
+	for pc, slot := range bp.icSlots {
+		if slot < 0 || int(slot) >= len(bp.ic) || pc >= len(bp.proto.Code) {
+			continue
+		}
+		if bp.proto.Code[pc].Op() != bytecode.OP_GETFIELD {
+			continue
+		}
+		ic := &bp.ic[slot]
+		if ic.kind == icMetaIndex && ic.shapeRef != arena.NullRef && ic.epoch == s.protoEpoch && ic.val.IsClosure() {
+			if _, _, ok := s.matchPureConstReturnClosure(ic.val); ok {
+				return true
+			}
+		}
+		if ic.polyRef != arena.NullRef && ic.polyCount > 0 {
+			poly := (*[4]polyEntry)(s.arena.PtrSmall(ic.polyRef))
+			for pi := range int(ic.polyCount) {
+				pe := &poly[pi]
+				if pe.kind == icMetaIndex && pe.shapeRef != arena.NullRef && pe.epoch == s.protoEpoch && pe.val.IsClosure() {
+					if _, _, ok := s.matchPureConstReturnClosure(pe.val); ok {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 // hasUnwarmedEligibleLoopIC reports whether any candidate loop in bp that is

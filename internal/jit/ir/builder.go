@@ -2208,7 +2208,7 @@ func (b *loopBuilder) buildDefFloatAnalysis(blocks ...*Block) (map[ValID]*Inst, 
 				switch in.Op {
 				case OpConstFloat:
 					res = !b.intConstFloat[cur]
-				case OpUnboxFloat, OpGuardUpvalFlt, OpLoadArrFloat, OpLoadArrGenericFloat, OpLoadSlotFloat, OpLoadSlotNumFloat, OpDivF, OpSqrtF:
+				case OpUnboxFloat, OpGuardUpvalFlt, OpLoadArrFloat, OpLoadArrGenericFloat, OpLoadSlotFloat, OpLoadSlotNumFloat, OpGuardMetaIndexLeaf, OpDivF, OpSqrtF:
 					res = true
 				case OpNegF, OpAbsF:
 					res = dfs(in.Args[0])
@@ -3448,6 +3448,26 @@ func (b *loopBuilder) lowerGetField(blk *Block, a, tblSlot uint8, pc int) bool {
 	if !ok {
 		return false
 	}
+	if ic.IsMetaIndex {
+		typ := TInt
+		if ic.MetaIsFloat {
+			typ = TFloat
+		}
+		res := b.emitBody(blk, Inst{
+			Op:      OpGuardMetaIndexLeaf,
+			Type:    typ,
+			Args:    [3]ValID{tblV, NoVal, NoVal},
+			NumArgs: 1,
+			AuxU32:  ic.ShapeRef,
+			AuxIdx:  ic.MetaICSlot,
+			ImmI:    int64(ic.MetaSlot),
+			ImmI2:   int64(ic.MetaProtoIdx),
+			ImmU:    ic.MetaConstBits,
+			DeoptPC: pc,
+		})
+		b.writeSlot(blk, a, res, pc)
+		return true
+	}
 	objV := b.guardShapeObj(blk, tblV, ic.ShapeRef, pc)
 	t := b.slotType[a]
 	ak := b.arrKindMap[a]
@@ -3467,6 +3487,20 @@ func (b *loopBuilder) lowerGetField(blk *Block, a, tblSlot uint8, pc int) bool {
 				ImmI2:   int64(ic.ConstIdxPlus1),
 				DeoptPC: pc,
 			})
+			if ic.MetaPoly {
+				if b.reg.MetaIdxFallbacks == nil {
+					b.reg.MetaIdxFallbacks = make(map[ValID]MetaIndexFallback, 2)
+				}
+				b.reg.MetaIdxFallbacks[res] = MetaIndexFallback{
+					ShapeRef:  ic.MetaShapeRef,
+					ICSlot:    ic.MetaICSlot,
+					PolyIdx:   ic.MetaPolyIdx,
+					Slot:      ic.MetaSlot,
+					ProtoIdx:  ic.MetaProtoIdx,
+					ConstBits: ic.MetaConstBits,
+					IsFloat:   ic.MetaIsFloat,
+				}
+			}
 			b.writeSlot(blk, a, res, pc)
 			return true
 		}

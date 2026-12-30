@@ -171,8 +171,9 @@ const (
 
 	// Shape-guarded object field access (e.g. NBody bj.x / bj.vx with CSE across all 7 fields!).
 	OpGuardShape     // Args[0] = TTable (*Table); AuxU32 = expected shapeRef; yields slotsBase pointer (TShapeObj)
-	OpLoadSlotFloat    // Args[0] = TShapeObj (slotsBase); AuxIdx = slotIdx; guard tagFloat
-	OpLoadSlotNumFloat // Args[0] = TShapeObj (slotsBase), opt Args[1] = TTable (poly fallback); AuxIdx = slotIdx; ImmI2 = keyConstIdx+1; widen tagInt->float64
+	OpLoadSlotFloat      // Args[0] = TShapeObj (slotsBase); AuxIdx = slotIdx; guard tagFloat
+	OpLoadSlotNumFloat   // Args[0] = TShapeObj (slotsBase), opt Args[1] = TTable (poly fallback); AuxIdx = slotIdx; ImmI2 = keyConstIdx+1; widen tagInt->float64
+	OpGuardMetaIndexLeaf // Args[0] = TTable; AuxU32 = shapeRef; AuxIdx = icSlot; ImmI = slot (-1 absent, >=0 tagNil); ImmI2 = protoIdx; ImmU = constBits; yields TFloat/TInt
 	OpLoadSlotInt    // Args[0] = TShapeObj (slotsBase); AuxIdx = slotIdx; guard tagInt
 	OpLoadSlotTable  // Args[0] = TShapeObj (slotsBase); AuxIdx = slotIdx; guard tagTable -> *Table
 	OpGuardValArr    // Args[0] = TTable (*Table); Type = TArrInt/Float/Bool/Generic; yields arrBase (Len in LenLoc)
@@ -494,6 +495,7 @@ type LoopRegion struct {
 	InnerGatherDot       *InnerGatherDotPlan
 	InnerRowSOR          *InnerRowSORPlan
 	IdempStore           *IdempSlotStorePlan
+	MetaIdxFallbacks     map[ValID]MetaIndexFallback
 	PeriodicStrByte      *PeriodicStrBytePlan
 	PeriodicAdd          *PeriodicAddFArr
 	ZeroBody             bool
@@ -533,6 +535,18 @@ const (
 	FieldTable
 )
 
+// MetaIndexFallback holds a guarded pure constant-return __index metamethod fallback
+// attached to a read-only OpLoadSlotNumFloat value (checked only when tbl.metaRef != 0).
+type MetaIndexFallback struct {
+	ShapeRef  uint32
+	ICSlot    int32
+	PolyIdx   int32 // -1 = primary ICEntry, 0..3 = poly[PolyIdx]
+	Slot      int32 // -1 = absent in shape, >=0 = must be tagNil
+	ProtoIdx  uint32
+	ConstBits uint64
+	IsFloat   bool
+}
+
 // FieldFeedback captures a warmed monomorphic Shape IC for one GETFIELD/SETFIELD PC.
 type FieldFeedback struct {
 	ShapeRef      uint32
@@ -544,6 +558,15 @@ type FieldFeedback struct {
 	ProtoEpoch    uint64
 	NoMeta        bool
 	OwnNilSafe    bool // true when icOwnSlot had noMeta || (protoAbsent && epoch == protoEpoch)
+	IsMetaIndex   bool
+	MetaPoly      bool
+	MetaShapeRef  uint32
+	MetaICSlot    int32
+	MetaPolyIdx   int32 // -1 = primary ICEntry, 0..3 = poly[MetaPolyIdx]
+	MetaSlot      int32 // -1 = absent in shape, >=0 = must be tagNil
+	MetaProtoIdx  uint32
+	MetaConstBits uint64
+	MetaIsFloat   bool
 }
 
 // IntrinsicKind identifies a recognized pure math intrinsic call.
