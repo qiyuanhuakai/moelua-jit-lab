@@ -205,7 +205,7 @@ type boundProto struct {
 	numParams       uint8
 	maxStack        uint8
 	isVararg        bool
-	observedNatives uint8  // bitmask of runtime-resolved static builtins called from this proto
+	observedNatives uint16 // bitmask of runtime-resolved static builtins called from this proto
 	nativeCallHits  uint16 // bounded cold OP_CALL hit counter for Tier-1 -> Tier-2 native-hint upgrade
 	sharedStrs      *protoSharedList // non-nil only for State-owned multi-proto trees sharing Go strings
 }

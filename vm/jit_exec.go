@@ -331,6 +331,7 @@ func (s *State) runJIT(th *Thread, entryDepth int) error {
 	ctx.pcallIdx = s.natives.pcallIdx
 	ctx.strByteIdx = s.natives.strByteIdx
 	ctx.strSubIdx = s.natives.strSubIdx
+	ctx.selectIdx = s.nativeSelectIdx()
 	ctx.stateNCCalls = uintptr(unsafe.Pointer(&s.nCcalls))
 	ctx.nextDictGenPtr = uintptr(unsafe.Pointer(&s.nextDictGen))
 	ctx.twupsPtr = uintptr(unsafe.Pointer(&s.twups))
@@ -994,6 +995,7 @@ func (s *State) callSortCompJIT(th *Thread, c *sortJITCache, fn, a, b Value) (bo
 		c.ctx.pcallIdx = s.natives.pcallIdx
 		c.ctx.strByteIdx = s.natives.strByteIdx
 		c.ctx.strSubIdx = s.natives.strSubIdx
+		c.ctx.selectIdx = s.nativeSelectIdx()
 		c.ctx.stateNCCalls = uintptr(unsafe.Pointer(&s.nCcalls))
 		c.ctx.nextDictGenPtr = uintptr(unsafe.Pointer(&s.nextDictGen))
 		c.ctx.twupsPtr = uintptr(unsafe.Pointer(&s.twups))
@@ -1495,4 +1497,31 @@ func (s *State) tryFastReplaceProxySetMetatable(th *Thread, ev *frameEnv, ipc in
 	th.top = cf.funcIdx + 1
 	th.nframe--
 	return true
+}
+
+func (s *State) refreshJITExtraNativeIdxs() {
+	if s.jit == nil || s.jit.natCacheLen == len(s.natives.entries) {
+		return
+	}
+	s.jit.natCacheLen = len(s.natives.entries)
+	var sel uint32
+	for i := 1; i < len(s.natives.entries); i++ {
+		nf := s.natives.entries[i]
+		if nf == nil {
+			continue
+		}
+		if nf.Intrinsic == intrSelect {
+			sel = uint32(i)
+			break
+		}
+	}
+	s.jit.selectIdx = sel
+}
+
+func (s *State) nativeSelectIdx() uint32 {
+	if s.jit == nil {
+		return 0
+	}
+	s.refreshJITExtraNativeIdxs()
+	return s.jit.selectIdx
 }

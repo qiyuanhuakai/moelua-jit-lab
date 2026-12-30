@@ -578,7 +578,7 @@ type Feedback struct {
 	EnableSIMD      bool
 	AlgFlags        AlgFlags              // algorithmic optimizer master + per-rule flags
 	AlgSink         *AlgReport            // optional compile-time telemetry sink
-	ObservedNatives uint8                 // bitmask of runtime-resolved static builtins observed at OP_CALL sites
+	ObservedNatives uint16                 // bitmask of runtime-resolved static builtins observed at OP_CALL sites
 	ArrKinds        map[uint8]uint8       // Lua reg slot -> observed arrKind (optional)
 	EmptyArrSlots  map[uint8]bool        // Lua loop-written reg slots observed with arrEmpty or arrLen == 0
 	UpvalArrs      map[int]uint8         // upval index -> observed arrKind (optional)

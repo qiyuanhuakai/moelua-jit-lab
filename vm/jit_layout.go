@@ -87,6 +87,7 @@ type jitExecCtx struct {
 	pcallIdx    uint32     // State-local descriptor for the original base pcall
 	strByteIdx  uint32     // State-local descriptor for the original string.byte
 	strSubIdx   uint32     // State-local descriptor for the original string.sub
+	selectIdx   uint32     // State-local descriptor for the original base select
 	byteStrsPtr uintptr    // &s.singleByteRefs[0] (0 disables inline JIT 1-byte string.sub)
 	stateNCCalls   uintptr // &s.nCcalls (for inline JIT pcall)
 	nextDictGenPtr uintptr // &s.nextDictGen (monotonic dictGen bump for lHashSetInt)
@@ -153,6 +154,7 @@ const (
 	jitCtxPCallIdx    = int32(unsafe.Offsetof(jitExecCtx{}.pcallIdx))
 	jitCtxStrByteIdx  = int32(unsafe.Offsetof(jitExecCtx{}.strByteIdx))
 	jitCtxStrSubIdx   = int32(unsafe.Offsetof(jitExecCtx{}.strSubIdx))
+	jitCtxSelectIdx   = int32(unsafe.Offsetof(jitExecCtx{}.selectIdx))
 	jitCtxByteStrsPtr = int32(unsafe.Offsetof(jitExecCtx{}.byteStrsPtr))
 	jitCtxStateNCCalls   = int32(unsafe.Offsetof(jitExecCtx{}.stateNCCalls))
 	jitCtxNextDictGenPtr = int32(unsafe.Offsetof(jitExecCtx{}.nextDictGenPtr))

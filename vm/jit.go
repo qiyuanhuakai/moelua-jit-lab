@@ -122,7 +122,7 @@ type jitFunc struct {
 	tier2Recompiles uint8          // bounded count of Tier-2 array-kind drift / native-hint recompiles
 	depArrCount     uint8          // valid entries in depArrKinds
 	tier2Polls      uint8          // consecutive clean self-contained polls before widening to jitTier2PollInterval
-	observedNatives uint8          // bitmask of static-native call hints baked into this compiled code
+	observedNatives uint16         // bitmask of static-native call hints baked into this compiled code
 }
 
 const (
@@ -226,6 +226,8 @@ type jitState struct {
 	errorWhereCache map[uint64]string   // (protoIdx<<32)|pc -> cached errorWhere(1) prefix for fast pcall(error, ...)
 	pgo             *PGOProfile         // optional imported offline PGO compile-hint profile
 	pgoRecord       *PGOProfile         // optional live PGO recording profile (only when tracking/SAVE enabled)
+	natCacheLen     int                 // cached len(s.natives.entries) for selectIdx/toStringIdx
+	selectIdx       uint32              // cached static-native idx for base select (0B on vm.State)
 }
 
 func (j *jitState) effectiveAlgFlags() ir.AlgFlags {
