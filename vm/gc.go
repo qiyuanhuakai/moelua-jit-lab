@@ -932,6 +932,53 @@ func (s *State) gcRemarkUpvals(c *arena.Collector) {
 			uvRef = uv.openNext()
 		}
 	}
+	if !c.IsEmergency() && s.memLimit == 0 {
+		s.gcKeepAliveTailSetMetaShapes(c)
+	}
+}
+
+// gcKeepAliveTailSetMetaShapes retains internal Shape objects referenced by
+// icTailSetMeta entries whose enclosing proto and target prototype table are
+// already live during non-emergency, unlimited-memory GC cycles. Only pure or
+// proxy Shape nodes (never user tables) are marked, preventing hot constructor
+// shape transitions and inline caches from being wiped on every GC cycle.
+func (s *State) gcKeepAliveTailSetMetaShapes(c *arena.Collector) {
+	a := s.arena
+	markShape := func(ref arena.ObjRef) {
+		if ref == arena.NullRef || !c.IsWhite(ref) {
+			return
+		}
+		sh := arena.AsSmall[Shape](a, ref)
+		if sh.metaRef == arena.NullRef || sh.isMetaProxy() {
+			c.MarkObject(ref)
+		}
+	}
+	for idx := 1; idx < len(s.protos); idx++ {
+		bp := s.protos[idx]
+		if bp == nil || c.IsWhite(bp.arenaRef) {
+			continue
+		}
+		ics := bp.ic
+		for i := range ics {
+			ic := &ics[i]
+			if ic.kind != icTailSetMeta || ic.holderRef == arena.NullRef || c.IsWhite(ic.holderRef) {
+				continue
+			}
+			markShape(ic.shapeRef)
+			markShape(ic.targetShapeRef)
+			markShape(arena.ObjRef(ic.slot))
+			if ic.polyRef != arena.NullRef {
+				poly := arena.SliceFast[polyEntry](a, ic.polyRef, 0, 4)
+				for j := range int(ic.polyCount) {
+					pe := &poly[j]
+					if pe.kind == icTailSetMeta {
+						markShape(pe.shapeRef)
+						markShape(pe.targetShapeRef)
+					}
+				}
+			}
+		}
+	}
 }
 
 // gcPreSweep runs at the end of atomic() after resurrection and weak clearing and right

@@ -5747,9 +5747,6 @@ func (c *x64Baseline) emitCallSetMetaHelper() {
 	c.a.MOVZXBL(amd64.RDX, amd64.BaseDisp(amd64.RSI, jitTblFlags))
 	c.a.TESTQImm(amd64.RDX, (1<<jitTblFlagIsProtoBit)|(1<<jitTblFlagIndexProxyBit))
 	c.a.JCC(amd64.NE, lMiss)
-	c.a.MOVZXBL(amd64.RDX, amd64.BaseDisp(amd64.RSI, jitTblMark))
-	c.a.TESTQImm(amd64.RDX, 1<<jitMarkBlackBit)
-	c.a.JCC(amd64.NE, lMiss)
 	c.a.MOVLLoad(amd64.RDX, amd64.BaseDisp(amd64.RSI, jitTblShapeRef))
 	c.a.MOVLLoad(amd64.R11, amd64.BaseDisp(amd64.R8, jitICShapeRef))
 	c.a.CMPL(amd64.RDX, amd64.R11)
@@ -5830,6 +5827,15 @@ func (c *x64Baseline) emitCallSetMetaHelper() {
 	c.a.MOVBStoreImm8(amd64.BaseDisp(amd64.RSI, jitTblTMFlags), 0)
 	c.a.MOVLLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxOptVecTmp))
 	c.a.MOVLStore(amd64.BaseDisp(amd64.RSI, jitTblShapeRef), amd64.RDX)
+	// Match State.commitMetatable: BarrierBack when mutating a black table.
+	lCallSkipBB := c.a.NewLabel()
+	c.a.MOVZXBL(amd64.RDX, amd64.BaseDisp(amd64.RSI, jitTblMark))
+	c.a.TESTQImm(amd64.RDX, 1<<jitMarkBlackBit)
+	c.a.JCC(amd64.E, lCallSkipBB)
+	c.a.MOVImm32(amd64.RDI, jitDictOpBarrierBack)
+	c.a.MOVQLoad(amd64.R11, amd64.BaseDisp(x64Ctx, jitCtxHelperGetFieldDict))
+	c.a.CALLReg(amd64.R11)
+	c.a.Bind(lCallSkipBB)
 
 	// Update high-water marks (base + a + 3, nframe + 1) and th.top = base + maxStack.
 	c.a.MOVQLoad(amd64.R10, amd64.BaseDisp(x64Ctx, jitCtxTh))
@@ -7017,9 +7023,6 @@ func (c *x64Baseline) emitTailCall(ipc int, w bytecode.Instruction) {
 		c.a.MOVZXBL(amd64.RDX, amd64.BaseDisp(amd64.RSI, jitTblFlags))
 		c.a.TESTQImm(amd64.RDX, (1<<jitTblFlagIsProtoBit)|(1<<jitTblFlagIndexProxyBit))
 		c.a.JCC(amd64.NE, c.cold(ipc))
-		c.a.MOVZXBL(amd64.RDX, amd64.BaseDisp(amd64.RSI, jitTblMark))
-		c.a.TESTQImm(amd64.RDX, 1<<jitMarkBlackBit)
-		c.a.JCC(amd64.NE, c.cold(ipc))
 		c.a.MOVLLoad(amd64.RDX, amd64.BaseDisp(amd64.RSI, jitTblShapeRef))
 		c.a.MOVLLoad(amd64.R11, amd64.BaseDisp(amd64.R8, jitICShapeRef))
 		lTMShapeHit := c.a.NewLabel()
@@ -7105,6 +7108,16 @@ func (c *x64Baseline) emitTailCall(ipc int, w bytecode.Instruction) {
 		c.a.MOVBStoreImm8(amd64.BaseDisp(amd64.RSI, jitTblTMFlags), 0)
 		c.a.MOVLLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxOptVecTmp))
 		c.a.MOVLStore(amd64.BaseDisp(amd64.RSI, jitTblShapeRef), amd64.RDX)
+		// Match State.commitMetatable: BarrierBack when mutating a black table.
+		lTMSkipBB := c.a.NewLabel()
+		c.a.MOVZXBL(amd64.RDX, amd64.BaseDisp(amd64.RSI, jitTblMark))
+		c.a.TESTQImm(amd64.RDX, 1<<jitMarkBlackBit)
+		c.a.JCC(amd64.E, lTMSkipBB)
+		c.a.MOVImm32(amd64.RDI, jitDictOpBarrierBack)
+		c.a.MOVQLoad(amd64.R11, amd64.BaseDisp(x64Ctx, jitCtxHelperGetFieldDict))
+		c.a.CALLReg(amd64.R11)
+		c.a.MOVQLoad(amd64.R9, amd64.BaseDisp(x64Ctx, jitCtxCurCF))
+		c.a.Bind(lTMSkipBB)
 
 		// Update high-water marks (base + a + 3, nframe + 1).
 		c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxBase))

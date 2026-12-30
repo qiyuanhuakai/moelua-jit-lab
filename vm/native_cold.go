@@ -308,7 +308,7 @@ func (s *State) tryCachedSetMetatable(th *Thread, ev *frameEnv, ipc int, w bytec
 	}
 	t, mt := s.asTable(v), s.asTable(m)
 	if t.metaRef != arena.NullRef || t.shapeRef == arena.NullRef ||
-		t.hdr.Flags&(tblFlagIsProto|tblFlagIndexProxy) != 0 || t.hdr.IsBlack() {
+		t.hdr.Flags&(tblFlagIsProto|tblFlagIndexProxy) != 0 {
 		return false
 	}
 	proxy := s.pureIndexProxyProto(mt)
