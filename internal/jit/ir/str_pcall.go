@@ -388,12 +388,39 @@ func (b *loopBuilder) isStrOrPCallArgMove(movePC int, dst uint8, endPC int) bool
 		if w.Op() == bytecode.OP_CALL {
 			a := uint8(w.A())
 			if ic, ok := b.fb.IntrinsicCalls[pc]; ok && dst == a+1 {
-				if ic.Kind == IntrinsicStrSub || ic.Kind == IntrinsicStrByte || ic.Kind == IntrinsicPCall {
+				if ic.Kind == IntrinsicStrSub || ic.Kind == IntrinsicStrByte || ic.Kind == IntrinsicPCall || ic.Kind == IntrinsicPCallError {
 					return true
 				}
 			}
+			if ic, ok := b.fb.IntrinsicCalls[pc]; ok && ic.Kind == IntrinsicPCallError && dst == a+2 && w.B() == 3 && (w.C() == 1 || w.C() == 2) {
+				return true
+			}
+		}
+		if b.instReadsSlot(w, dst) {
+			return false
 		}
 		if b.instWritesSlot(w, dst) {
+			return false
+		}
+	}
+	return false
+}
+
+// isPCallErrorIgnoredArg reports whether a non-numeric load into dst is used solely as
+// the ignored message argument (slot callA+2) of a guarded pcall(error, arg) call.
+func (b *loopBuilder) isPCallErrorIgnoredArg(loadPC int, dst uint8, endPC int) bool {
+	if b.fb == nil {
+		return false
+	}
+	for pc := loadPC + 1; pc < endPC; pc++ {
+		w := b.code[pc]
+		if w.Op() == bytecode.OP_CALL {
+			if ic, ok := b.fb.IntrinsicCalls[pc]; ok && ic.Kind == IntrinsicPCallError &&
+				w.B() == 3 && (w.C() == 1 || w.C() == 2) && dst == uint8(w.A())+2 {
+				return true
+			}
+		}
+		if b.instReadsSlot(w, dst) || b.instWritesSlot(w, dst) {
 			return false
 		}
 	}

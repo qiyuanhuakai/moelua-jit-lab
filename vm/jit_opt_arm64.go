@@ -1073,7 +1073,7 @@ func (e *a64OptEmit) emitPreheader(fail arm64.Label) {
 			e.a.CBZ(arm64.X14, fail)
 			e.a.CMP(arm64.X12, arm64.X14)
 			e.a.BCond(arm64.NE, fail)
-		case ir.OpGuardUpvalStrByte, ir.OpGuardUpvalStrSub, ir.OpGuardUpvalPCall:
+		case ir.OpGuardUpvalStrByte, ir.OpGuardUpvalStrSub, ir.OpGuardUpvalPCall, ir.OpGuardUpvalError:
 			e.emitLoadUpvalPre(int(in.AuxIdx), arm64.X12, arm64.X13, fail)
 			e.a.CMPImm(arm64.X13, uint32(tagStaticNative))
 			e.a.BCond(arm64.NE, fail)
@@ -1082,6 +1082,8 @@ func (e *a64OptEmit) emitPreheader(fail arm64.Label) {
 				off = jitCtxStrSubIdx
 			} else if in.Op == ir.OpGuardUpvalPCall {
 				off = jitCtxPCallIdx
+			} else if in.Op == ir.OpGuardUpvalError {
+				off = jitCtxErrorIdx
 			}
 			e.a.LDRW(arm64.X14, a64Ctx, off)
 			e.a.CBZ(arm64.X14, fail)
@@ -1127,7 +1129,7 @@ func (e *a64OptEmit) emitPreheader(fail arm64.Label) {
 			e.a.CBZ(arm64.X14, fail)
 			e.a.CMP(arm64.X12, arm64.X14)
 			e.a.BCond(arm64.NE, fail)
-		case ir.OpGuardRegStrByte, ir.OpGuardRegStrSub, ir.OpGuardRegPCall:
+		case ir.OpGuardRegStrByte, ir.OpGuardRegStrSub, ir.OpGuardRegPCall, ir.OpGuardRegError:
 			e.c.loadReg(int(in.Slot), arm64.X12, arm64.X13)
 			e.a.CMPImm(arm64.X13, uint32(tagStaticNative))
 			e.a.BCond(arm64.NE, fail)
@@ -1136,6 +1138,8 @@ func (e *a64OptEmit) emitPreheader(fail arm64.Label) {
 				off = jitCtxStrSubIdx
 			} else if in.Op == ir.OpGuardRegPCall {
 				off = jitCtxPCallIdx
+			} else if in.Op == ir.OpGuardRegError {
+				off = jitCtxErrorIdx
 			}
 			e.a.LDRW(arm64.X14, a64Ctx, off)
 			e.a.CBZ(arm64.X14, fail)

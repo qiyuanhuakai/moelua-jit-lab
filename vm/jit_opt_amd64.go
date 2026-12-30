@@ -1057,7 +1057,7 @@ func (e *x64OptEmit) emitPreheader(fail amd64.Label) {
 			e.a.JCC(amd64.E, fail)
 			e.a.CMPQ(amd64.RAX, amd64.RDX)
 			e.a.JCC(amd64.NE, fail)
-		case ir.OpGuardUpvalStrByte, ir.OpGuardUpvalStrSub, ir.OpGuardUpvalPCall:
+		case ir.OpGuardUpvalStrByte, ir.OpGuardUpvalStrSub, ir.OpGuardUpvalPCall, ir.OpGuardUpvalError:
 			e.emitLoadUpvalPre(int(in.AuxIdx), amd64.RAX, amd64.RCX, fail)
 			e.a.CMPQImm(amd64.RCX, int32(tagStaticNative))
 			e.a.JCC(amd64.NE, fail)
@@ -1066,6 +1066,8 @@ func (e *x64OptEmit) emitPreheader(fail amd64.Label) {
 				off = jitCtxStrSubIdx
 			} else if in.Op == ir.OpGuardUpvalPCall {
 				off = jitCtxPCallIdx
+			} else if in.Op == ir.OpGuardUpvalError {
+				off = jitCtxErrorIdx
 			}
 			e.a.MOVLLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, off))
 			e.a.TESTL(amd64.RDX, amd64.RDX)
@@ -1114,7 +1116,7 @@ func (e *x64OptEmit) emitPreheader(fail amd64.Label) {
 			e.a.JCC(amd64.E, fail)
 			e.a.CMPQ(amd64.RAX, amd64.RDX)
 			e.a.JCC(amd64.NE, fail)
-		case ir.OpGuardRegStrByte, ir.OpGuardRegStrSub, ir.OpGuardRegPCall:
+		case ir.OpGuardRegStrByte, ir.OpGuardRegStrSub, ir.OpGuardRegPCall, ir.OpGuardRegError:
 			e.c.loadReg(int(in.Slot), amd64.RAX, amd64.RCX)
 			e.a.CMPQImm(amd64.RCX, int32(tagStaticNative))
 			e.a.JCC(amd64.NE, fail)
@@ -1123,6 +1125,8 @@ func (e *x64OptEmit) emitPreheader(fail amd64.Label) {
 				off = jitCtxStrSubIdx
 			} else if in.Op == ir.OpGuardRegPCall {
 				off = jitCtxPCallIdx
+			} else if in.Op == ir.OpGuardRegError {
+				off = jitCtxErrorIdx
 			}
 			e.a.MOVLLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, off))
 			e.a.TESTL(amd64.RDX, amd64.RDX)

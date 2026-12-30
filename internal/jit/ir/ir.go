@@ -196,6 +196,8 @@ const (
 	OpGuardRegPCall     // Slot = Lua reg; guard == staticNative(pcallIdx)
 	OpGuardUpvalPCall   // UpvalIdx = upval idx; guard == staticNative(pcallIdx)
 	OpGuardTabUpPCall   // UpvalIdx = _ENV uv idx; AuxIdx = icSlot; guard icEnvSlot -> staticNative(pcallIdx)
+	OpGuardRegError     // Slot = Lua reg; guard == staticNative(errorIdx)
+	OpGuardUpvalError   // UpvalIdx = upval idx; guard == staticNative(errorIdx)
 
 	// Unboxed non-external string access (zero-alloc byte loads & fused byte(sub(s,k,k))).
 	OpUnboxStr    // Slot = Lua reg (or UpvalIdx >= 0 if from upval); guard tagString && !external -> *LuaString (TStr)
@@ -614,6 +616,7 @@ const (
 	IntrinsicStrByte
 	IntrinsicStrSub
 	IntrinsicPCall
+	IntrinsicPCallError
 )
 
 // IntrinsicCall records an observed math.sqrt / math.abs call via upvalue or invariant local.
@@ -645,7 +648,8 @@ type InlineTarget struct {
 	LocalSlot  uint8
 	FromUpval  bool
 	UpvalIdx   uint8
-	IsPCall    bool // true when Feedback observed pcall(pureLeaf, ...) at this PC
+	IsPCall      bool // true when Feedback observed pcall(pureLeaf, ...) at this PC
+	IsPCallError bool // true when Feedback observed pcall(error, arg?) with C in {1,2}, B in {2,3}
 	UpvalKinds []CalleeUpvalKind
 }
 
