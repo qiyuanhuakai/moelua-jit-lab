@@ -33,6 +33,7 @@ func OptimizeRegionWithConfig(reg *LoopRegion, algFlags AlgFlags, algSink *AlgRe
 	if rs := runRelOpt(reg); rs.CmpsFolded > 0 || rs.BranchesEliminated > 0 {
 		runSuperopt(reg)
 	}
+	runStrByteBCE(reg)
 	runDCE(reg)
 	if !verifyOrHoistDeoptSafety(reg) {
 		return false
@@ -1171,7 +1172,7 @@ func markWrittenShapes(reg *LoopRegion) {
 
 func canDeoptMidLoop(in *Inst) bool {
 	switch in.Op {
-	case OpLoadArrTable, OpGuardShape, OpLoadSlotTable, OpGuardValArr, OpGuardSlotTag, OpGuardSlotCalleePro, OpGuardDynamicRange, OpGuardDynamicRangeLen, OpGuardNotAlias:
+	case OpLoadArrTable, OpGuardShape, OpLoadSlotTable, OpGuardValArr, OpGuardSlotTag, OpGuardSlotCalleePro, OpGuardDynamicRange, OpGuardDynamicRangeLen, OpGuardNotAlias, OpUnboxStr, OpGuardStrLen, OpLoadStrByte:
 		return true
 	case OpGuardInnerPoll:
 		return in.ImmI != 0
@@ -1410,10 +1411,12 @@ func dedupPreheader(reg *LoopRegion) {
 func isDedupablePreOp(op Op) bool {
 	switch op {
 	case OpConstInt, OpConstFloat, OpConstBool,
-		OpUnboxInt, OpUnboxFloat, OpUnboxNumFloat, OpUnboxBool, OpUnboxTable,
-		OpGuardTableArr, OpLoadArrLen,
+		OpUnboxInt, OpUnboxFloat, OpUnboxNumFloat, OpUnboxBool, OpUnboxTable, OpUnboxStr,
+		OpGuardTableArr, OpLoadArrLen, OpGuardStrLen,
 		OpGuardUpvalInt, OpGuardUpvalFlt, OpGuardUpvalSqrt, OpGuardUpvalAbs,
-		OpGuardRegSqrt, OpGuardRegAbs, OpGuardCalleePro,
+		OpGuardUpvalStrByte, OpGuardUpvalStrSub,
+		OpGuardRegSqrt, OpGuardRegAbs, OpGuardRegStrByte, OpGuardRegStrSub,
+		OpGuardCalleePro,
 		OpGuardCalleeClosedInt, OpGuardCalleeUpvalArr, OpGuardProtoEpoch, OpGuardICCalleeAbs:
 		return true
 	}
@@ -1471,7 +1474,7 @@ func runBlockCSE(reg *LoopRegion) {
 				}
 			case OpConstInt, OpConstFloat, OpConstBool,
 				OpAddI, OpSubI, OpMulI, OpNegI, OpBNotI, OpAndI, OpOrI, OpXorI, OpShlI, OpShrI, OpSarI, OpAddIImm, OpIntToFloat,
-				OpAddF, OpSubF, OpMulF, OpDivF, OpNegF, OpSqrtF, OpAbsF, OpAbsI,
+				OpAddF, OpSubF, OpMulF, OpDivF, OpNegF, OpSqrtF, OpAbsF, OpAbsI, OpLoadStrByte,
 				OpCmpI, OpCmpF, OpNotB, OpGuardShape:
 				a0, a1 := in.Args[0], in.Args[1]
 				if isCommutative(in.Op) && a1 < a0 {
@@ -3400,8 +3403,8 @@ func hasSideEffect(in *Inst) bool {
 	}
 	switch in.Op {
 	case OpLoopCnt, OpLoopStep, OpLoopIdx,
-		OpUnboxInt, OpUnboxFloat, OpUnboxNumFloat, OpUnboxBool, OpUnboxTable,
-		OpGuardTableArr, OpGuardUpvalInt, OpGuardUpvalFlt,
+		OpUnboxInt, OpUnboxFloat, OpUnboxNumFloat, OpUnboxBool, OpUnboxTable, OpUnboxStr,
+		OpGuardTableArr, OpGuardUpvalInt, OpGuardUpvalFlt, OpGuardStrLen,
 		OpSetVar, OpStoreClosedInt,
 		OpStoreArrInt, OpStoreArrFlt, OpStoreArrGenericFlt, OpStoreArrBool,
 		OpStoreSlotFloat, OpStoreSlotInt,
@@ -3409,6 +3412,8 @@ func hasSideEffect(in *Inst) bool {
 		OpGuardInnerPoll, OpGuardDynamicRange, OpGuardDynamicRangeLen, OpGuardNotAlias,
 		OpGuardShape, OpLoadArrTable, OpGuardSlotTag, OpGuardSlotCalleePro,
 		OpGuardUpvalSqrt, OpGuardUpvalAbs, OpGuardRegSqrt, OpGuardRegAbs,
+		OpGuardUpvalStrByte, OpGuardUpvalStrSub,
+		OpGuardRegStrByte, OpGuardRegStrSub,
 		OpGuardCalleePro, OpGuardCalleeClosedInt, OpGuardCalleeUpvalArr,
 		OpGuardProtoEpoch, OpGuardICCalleeAbs, OpIDivI, OpModI,
 		OpLoadSlotFloat, OpLoadSlotInt, OpLoadSlotTable, OpGuardValArr:

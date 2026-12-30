@@ -504,7 +504,18 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 				}
 				continue
 			}
-			if w.Op() != bytecode.OP_CALL || (w.C() != 2 && w.C() != 1) || w.B() < 1 {
+			if w.Op() != bytecode.OP_CALL || (w.C() != 3 && w.C() != 2 && w.C() != 1 && w.C() != 0) || (w.B() < 1 && w.B() != 0) {
+				continue
+			}
+			// Only inspect c==0 when it's a fused string.sub(s, k, k) feeding string.byte(...).
+			if w.C() == 0 && (w.B() != 4 || pc+1 >= cand.EndPC || p.Code[pc+1].Op() != bytecode.OP_CALL || p.Code[pc+1].B() != 0 || p.Code[pc+1].C() != 2) {
+				continue
+			}
+			// Only inspect b==0 when it's an open-arg string.byte(sub(...)) call.
+			if w.B() == 0 && (w.C() != 2 || pc == cand.BodyPC) {
+				continue
+			}
+			if w.C() == 3 && w.B() < 2 {
 				continue
 			}
 			a := uint8(w.A())
@@ -512,7 +523,7 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 			// Trace backwards across OP_MOVE chains inside the loop body to find either
 			// an OP_GETUPVAL or an invariant pre-loop local register.
 			foundUV := false
-			uvIdx := -1
+						uvIdx := -1
 			cur := a
 			aborted := false
 			for back := pc - 1; back >= cand.BodyPC; back-- {
@@ -550,14 +561,23 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 				fb.ObservedNatives |= bit
 				bp.observedNatives |= bit
 			}
-			// Recognize observed math.sqrt / math.abs intrinsics (upvalue OR aliased local!).
-			if w.C() == 2 && w.B() == 2 && callee.tag == tagStaticNative {
+			// Recognize observed math.sqrt / math.abs / string.byte / string.sub / pure pcall intrinsics.
+			if callee.tag == tagStaticNative {
 				nIdx := uint32(callee.bits)
 				var ik uint8
-				if nIdx != 0 && nIdx == s.natives.sqrtIdx {
-					ik = ir.IntrinsicSqrt
-				} else if nIdx != 0 && nIdx == s.natives.absIdx {
-					ik = ir.IntrinsicAbs
+				if w.C() == 2 && w.B() == 2 && nIdx != 0 {
+					if nIdx == s.natives.sqrtIdx {
+						ik = ir.IntrinsicSqrt
+					} else if nIdx == s.natives.absIdx {
+						ik = ir.IntrinsicAbs
+					}
+				}
+				if ik == ir.IntrinsicNone && nIdx != 0 {
+					if w.C() == 2 && nIdx == s.natives.strByteIdx && (w.B() == 2 || w.B() == 3 || w.B() == 0) {
+						ik = ir.IntrinsicStrByte
+					} else if (w.C() == 2 || w.C() == 0) && nIdx == s.natives.strSubIdx && w.B() == 4 {
+						ik = ir.IntrinsicStrSub
+					}
 				}
 				if ik != ir.IntrinsicNone {
 					if fb.IntrinsicCalls == nil {
@@ -574,6 +594,9 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 					}
 					continue
 				}
+			}
+			if w.B() == 0 || w.C() == 3 || w.C() == 0 {
+				continue
 			}
 			// Specialize a single-result assert only for an observed
 			// upvalue. This is a compilation hint, not a proof of identity.

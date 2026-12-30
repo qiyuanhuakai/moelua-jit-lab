@@ -890,6 +890,47 @@ func (e *a64OptEmit) emitPreheader(fail arm64.Label) {
 			e.a.CBZ(arm64.X14, fail)
 			e.a.CMP(arm64.X12, arm64.X14)
 			e.a.BCond(arm64.NE, fail)
+		case ir.OpGuardUpvalStrByte, ir.OpGuardUpvalStrSub:
+			e.emitLoadUpvalPre(int(in.AuxIdx), arm64.X12, arm64.X13, fail)
+			e.a.CMPImm(arm64.X13, uint32(tagStaticNative))
+			e.a.BCond(arm64.NE, fail)
+			off := jitCtxStrByteIdx
+			if in.Op == ir.OpGuardUpvalStrSub {
+				off = jitCtxStrSubIdx
+			}
+			e.a.LDRW(arm64.X14, a64Ctx, off)
+			e.a.CBZ(arm64.X14, fail)
+			e.a.CMP(arm64.X12, arm64.X14)
+			e.a.BCond(arm64.NE, fail)
+		case ir.OpGuardRegStrByte, ir.OpGuardRegStrSub:
+			e.c.loadReg(int(in.Slot), arm64.X12, arm64.X13)
+			e.a.CMPImm(arm64.X13, uint32(tagStaticNative))
+			e.a.BCond(arm64.NE, fail)
+			off := jitCtxStrByteIdx
+			if in.Op == ir.OpGuardRegStrSub {
+				off = jitCtxStrSubIdx
+			}
+			e.a.LDRW(arm64.X14, a64Ctx, off)
+			e.a.CBZ(arm64.X14, fail)
+			e.a.CMP(arm64.X12, arm64.X14)
+			e.a.BCond(arm64.NE, fail)
+		case ir.OpUnboxStr:
+			if in.UpvalIdx >= 0 {
+				e.emitLoadUpvalPre(int(in.AuxIdx), arm64.X12, arm64.X13, fail)
+			} else {
+				e.c.loadReg(int(in.Slot), arm64.X12, arm64.X13)
+			}
+			e.a.CMPImm(arm64.X13, uint32(tagString))
+			e.a.BCond(arm64.NE, fail)
+			e.c.emitResolveFast(arm64.X12, arm64.X12, arm64.X14)
+			e.a.LDRB(arm64.X13, arm64.X12, jitStrFlags)
+			e.c.branchBitSet(arm64.X13, 1, fail)
+			e.storeG(loc, arm64.X12)
+		case ir.OpGuardStrLen:
+			sR := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
+			e.a.LDR(arm64.X13, sR, jitStrLen)
+			e.a.CMPImm(arm64.X13, uint32(in.ImmI))
+			e.a.BCond(arm64.LT, fail)
 		case ir.OpGuardCalleePro:
 			if in.UpvalIdx >= 0 {
 				e.emitLoadUpvalPre(int(in.UpvalIdx), arm64.X12, arm64.X13, fail)
@@ -1772,6 +1813,32 @@ func (e *a64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 			d := e.dstG(loc, arm64.X14)
 			e.a.CMPImm(l, 0)
 			e.a.CNEG(d, l, arm64.LT)
+			e.storeG(loc, d)
+
+		case ir.OpLoadStrByte:
+			sR := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
+			iR := e.loadG(e.alloc.ValLoc[in.Args[1]], arm64.X13)
+			if iR != arm64.X13 {
+				e.a.MOV(arm64.X13, iR)
+			}
+			d := e.dstG(loc, arm64.X14)
+			if !in.BCE {
+				e.a.LDR(arm64.X15, sR, jitStrLen)
+				lNonNeg := e.a.NewLabel()
+				e.a.CMPImm(arm64.X13, 0)
+				e.a.BCond(arm64.GE, lNonNeg)
+				e.a.ADD(arm64.X13, arm64.X13, arm64.X15)
+				e.a.ADDImm(arm64.X13, arm64.X13, 1)
+				e.a.Bind(lNonNeg)
+				e.a.SUBImm(arm64.X13, arm64.X13, 1)
+				e.a.CMP(arm64.X13, arm64.X15)
+				e.a.BCond(arm64.HS, e.deopt)
+				e.a.ADDImm(arm64.X15, sR, uint32(jitStrHeaderSize))
+				e.a.LDRBReg(d, arm64.X15, arm64.X13)
+			} else {
+				e.a.ADDImm(arm64.X15, sR, uint32(jitStrHeaderSize-1))
+				e.a.LDRBReg(d, arm64.X15, arm64.X13)
+			}
 			e.storeG(loc, d)
 
 		case ir.OpAddF:
@@ -4383,3 +4450,4 @@ func mapA64FPCond(c ir.CmpCond) arm64.Cond {
 		return arm64.GE
 	}
 }
+

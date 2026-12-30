@@ -882,6 +882,50 @@ func (e *x64OptEmit) emitPreheader(fail amd64.Label) {
 			e.a.JCC(amd64.E, fail)
 			e.a.CMPQ(amd64.RAX, amd64.RDX)
 			e.a.JCC(amd64.NE, fail)
+		case ir.OpGuardUpvalStrByte, ir.OpGuardUpvalStrSub:
+			e.emitLoadUpvalPre(int(in.AuxIdx), amd64.RAX, amd64.RCX, fail)
+			e.a.CMPQImm(amd64.RCX, int32(tagStaticNative))
+			e.a.JCC(amd64.NE, fail)
+			off := jitCtxStrByteIdx
+			if in.Op == ir.OpGuardUpvalStrSub {
+				off = jitCtxStrSubIdx
+			}
+			e.a.MOVLLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, off))
+			e.a.TESTL(amd64.RDX, amd64.RDX)
+			e.a.JCC(amd64.E, fail)
+			e.a.CMPQ(amd64.RAX, amd64.RDX)
+			e.a.JCC(amd64.NE, fail)
+		case ir.OpGuardRegStrByte, ir.OpGuardRegStrSub:
+			e.c.loadReg(int(in.Slot), amd64.RAX, amd64.RCX)
+			e.a.CMPQImm(amd64.RCX, int32(tagStaticNative))
+			e.a.JCC(amd64.NE, fail)
+			off := jitCtxStrByteIdx
+			if in.Op == ir.OpGuardRegStrSub {
+				off = jitCtxStrSubIdx
+			}
+			e.a.MOVLLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, off))
+			e.a.TESTL(amd64.RDX, amd64.RDX)
+			e.a.JCC(amd64.E, fail)
+			e.a.CMPQ(amd64.RAX, amd64.RDX)
+			e.a.JCC(amd64.NE, fail)
+		case ir.OpUnboxStr:
+			if in.UpvalIdx >= 0 {
+				e.emitLoadUpvalPre(int(in.AuxIdx), amd64.RAX, amd64.RCX, fail)
+			} else {
+				e.c.loadReg(int(in.Slot), amd64.RAX, amd64.RCX)
+			}
+			e.a.CMPQImm(amd64.RCX, int32(tagString))
+			e.a.JCC(amd64.NE, fail)
+			e.c.emitResolveFast(amd64.RAX, amd64.RAX, amd64.RDX)
+			e.a.MOVZXBL(amd64.RCX, amd64.BaseDisp(amd64.RAX, jitStrFlags))
+			e.a.TESTQImm(amd64.RCX, int32(jitStrFlagExternal))
+			e.a.JCC(amd64.NE, fail)
+			e.storeG(loc, amd64.RAX)
+		case ir.OpGuardStrLen:
+			sR := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
+			e.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(sR, jitStrLen))
+			e.a.CMPQImm(amd64.RCX, int32(in.ImmI))
+			e.a.JCC(amd64.L, fail)
 		case ir.OpGuardCalleePro:
 			if in.UpvalIdx >= 0 {
 				e.emitLoadUpvalPre(int(in.UpvalIdx), amd64.RAX, amd64.RCX, fail)
@@ -1925,6 +1969,29 @@ func (e *x64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 			e.a.NEGQ(amd64.RCX)
 			e.a.TESTQ(amd64.RAX, amd64.RAX)
 			e.a.CMOVQ(amd64.L, amd64.RAX, amd64.RCX)
+			e.storeG(loc, amd64.RAX)
+
+		case ir.OpLoadStrByte:
+			sR := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
+			iR := e.loadG(e.alloc.ValLoc[in.Args[1]], amd64.RCX)
+			if iR != amd64.RCX {
+				e.a.MOVQ(amd64.RCX, iR)
+			}
+			if !in.BCE {
+				e.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(sR, jitStrLen))
+				lNonNeg := e.a.NewLabel()
+				e.a.TESTQ(amd64.RCX, amd64.RCX)
+				e.a.JCC(amd64.GE, lNonNeg)
+				e.a.ADDQ(amd64.RCX, amd64.RDX)
+				e.a.ADDQImm(amd64.RCX, 1)
+				e.a.Bind(lNonNeg)
+				e.a.SUBQImm(amd64.RCX, 1)
+				e.a.CMPQ(amd64.RCX, amd64.RDX)
+				e.a.JCC(amd64.AE, e.deopt)
+				e.a.MOVZXBL(amd64.RAX, amd64.Indexed(sR, amd64.RCX, 1, jitStrHeaderSize))
+			} else {
+				e.a.MOVZXBL(amd64.RAX, amd64.Indexed(sR, amd64.RCX, 1, jitStrHeaderSize-1))
+			}
 			e.storeG(loc, amd64.RAX)
 
 		case ir.OpAddF:
@@ -4826,3 +4893,4 @@ func mapX64IntCond(c ir.CmpCond) amd64.Cond {
 		return amd64.GE
 	}
 }
+

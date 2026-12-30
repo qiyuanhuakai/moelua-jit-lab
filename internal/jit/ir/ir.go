@@ -24,6 +24,7 @@ const (
 	TArrGeneric      // hoisted (*Table -> arrBase, arrLen) for arrGeneric
 	TArrGenericFloat // hoisted (*Table -> arrBase, arrLen) for arrGeneric holding all float64
 	TShapeObj        // guarded (*Table, slotsBase) matching a known ShapeRef
+	TStr             // unboxed non-external *LuaString pointer in GPR
 )
 
 func (t Type) IsNumeric() bool { return t == TInt || t == TFloat }
@@ -178,6 +179,17 @@ const (
 	OpGuardSlotCalleePro // Args[0] = TShapeObj (slotsBase); AuxIdx = slotIdx; AuxU32 = expected protoIdx (deopt on miss)
 	OpStoreSlotFloat     // Args[0] = TShapeObj (slotsBase); AuxIdx = slotIdx; Args[1] = TFloat (0 GC barrier!)
 	OpStoreSlotInt   // Args[0] = TShapeObj (slotsBase); AuxIdx = slotIdx; Args[1] = TInt (0 GC barrier!)
+
+	// Guarded static builtins for string.byte/sub and pure pcall inlining.
+	OpGuardRegStrByte   // Slot = Lua reg; guard == staticNative(strByteIdx)
+	OpGuardUpvalStrByte // UpvalIdx = upval idx; guard == staticNative(strByteIdx)
+	OpGuardRegStrSub    // Slot = Lua reg; guard == staticNative(strSubIdx)
+	OpGuardUpvalStrSub  // UpvalIdx = upval idx; guard == staticNative(strSubIdx)
+
+	// Unboxed non-external string access (zero-alloc byte loads & fused byte(sub(s,k,k))).
+	OpUnboxStr    // Slot = Lua reg (or UpvalIdx >= 0 if from upval); guard tagString && !external -> *LuaString (TStr)
+	OpGuardStrLen // Args[0] = TStr; ImmI = minLen; deopt if s.Len < minLen
+	OpLoadStrByte // Args[0] = TStr; Args[1] = 1-based TInt idx; yields TInt byte (0..255). BCE skips bounds check; !BCE handles negative idx & deopts OOB.
 )
 
 // CmpCond identifies an integer or floating-point comparison predicate.
@@ -526,13 +538,17 @@ const (
 	IntrinsicNone uint8 = iota
 	IntrinsicSqrt
 	IntrinsicAbs
+	IntrinsicStrByte
+	IntrinsicStrSub
 )
 
 // IntrinsicCall records an observed math.sqrt / math.abs call via upvalue or invariant local.
 type IntrinsicCall struct {
-	Kind      uint8
-	FromLocal bool
-	SrcIdx    int // upval index when !FromLocal, Lua register slot when FromLocal
+	Kind        uint8
+	FromLocal   bool
+	HasTabUp    bool
+	SrcIdx      int   // upval index when !FromLocal, Lua register slot when FromLocal
+	TabUpICSlot int32 // bp.ic index when HasTabUp
 }
 
 // CalleeUpvalKind describes an observed closed upvalue captured by an inlined leaf callee.
@@ -578,7 +594,7 @@ type Feedback struct {
 	EnableSIMD      bool
 	AlgFlags        AlgFlags              // algorithmic optimizer master + per-rule flags
 	AlgSink         *AlgReport            // optional compile-time telemetry sink
-	ObservedNatives uint16                 // bitmask of runtime-resolved static builtins observed at OP_CALL sites
+	ObservedNatives uint16                // bitmask of runtime-resolved static builtins observed at OP_CALL sites
 	ArrKinds        map[uint8]uint8       // Lua reg slot -> observed arrKind (optional)
 	EmptyArrSlots  map[uint8]bool        // Lua loop-written reg slots observed with arrEmpty or arrLen == 0
 	UpvalArrs      map[int]uint8         // upval index -> observed arrKind (optional)

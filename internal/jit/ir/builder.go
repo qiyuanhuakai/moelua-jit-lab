@@ -49,6 +49,12 @@ type arrKey struct {
 	typ     Type
 }
 
+type strSubPending struct {
+	strV ValID
+	idxV ValID
+	pc   int
+}
+
 type loopBuilder struct {
 	p    *bytecode.Proto
 	code []bytecode.Instruction
@@ -93,10 +99,12 @@ type loopBuilder struct {
 	virt          *virtState // intra-iteration escape-analysis & SRA plan (nil if no virtual tables)
 
 	// Per-block current SSA map & shape CSE cache
-	curSlot   map[uint8]ValID
-	curShapes map[ValID]shapeCacheEntry
-	curSelf   map[uint8]*SelfCall
-	failed    bool
+	curSlot      map[uint8]ValID
+	curShapes    map[ValID]shapeCacheEntry
+	curSelf      map[uint8]*SelfCall
+	curStrSub    map[uint8]strSubPending
+	strUnboxSlot map[uint8]ValID
+	failed       bool
 }
 
 type shapeCacheEntry struct {
@@ -396,6 +404,8 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 			b.written[a+1] = true
 		case bytecode.OP_GETUPVAL:
 			b.written[a] = true
+		case bytecode.OP_GETTABUP:
+			return false
 		case bytecode.OP_ADDI, bytecode.OP_ADDK, bytecode.OP_SUBK, bytecode.OP_MULK,
 			bytecode.OP_DIVK, bytecode.OP_IDIVK, bytecode.OP_MODK,
 			bytecode.OP_BANDK, bytecode.OP_BORK, bytecode.OP_BXORK,
@@ -459,17 +469,35 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 				b.readInLoop[uint8(w.C())] = true
 			}
 		case bytecode.OP_CALL:
-			// Allow either recognized math.sqrt/math.abs intrinsic (B==2, C==2) OR
-			// an explicit small pure leaf Lua inline target from feedback (including 0-return empty leaf C==1).
+			// Allow recognized math.sqrt/math.abs, string.byte/fused string.sub,
+			// guarded pure pcall(leaf, ...), or explicit leaf inline target.
 			bArg, cArg := w.B(), w.C()
-			if (cArg != 2 && cArg != 1) || bArg < 1 {
+			if cArg == 0 {
+				if !b.isFusedStrSub(pc, a, bArg) {
+					return false
+				}
+				for k := 0; k < bArg; k++ {
+					b.readInLoop[a+uint8(k)] = true
+				}
+				b.written[a] = true
+				break
+			}
+			if (cArg != 2 && cArg != 1) || (bArg < 1 && bArg != 0) {
 				return false
 			}
 			if !b.isSupportedCall(pc, a, bArg) {
 				return false
 			}
-			for k := 0; k < bArg; k++ {
-				b.readInLoop[a+uint8(k)] = true
+			if bArg == 0 {
+				if pc == b.cand.BodyPC || !b.isFusedStrSub(pc-1, a+1, b.code[pc-1].B()) {
+					return false
+				}
+				b.readInLoop[a] = true
+				b.readInLoop[a+1] = true
+			} else {
+				for k := 0; k < bArg; k++ {
+					b.readInLoop[a+uint8(k)] = true
+				}
 			}
 			if cArg == 2 {
 				b.written[a] = true
@@ -790,6 +818,15 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 					continue
 				}
 				if b.fb != nil {
+					if ic, ok := b.fb.IntrinsicCalls[pc]; ok && ic.Kind == IntrinsicStrByte {
+						if b.mergeSlotType(a, TInt) {
+							changed = true
+						}
+						continue
+					}
+					if ic, ok := b.fb.IntrinsicCalls[pc]; ok && ic.Kind == IntrinsicStrSub {
+						continue
+					}
 					if tgt, ok := b.fb.InlineCalls[pc]; ok && tgt != nil {
 						if rt := inferLeafReturnTypeWithICs(tgt.Proto, nil); rt != TUnknown && b.mergeSlotType(a, rt) {
 							changed = true
@@ -1000,6 +1037,32 @@ func (b *loopBuilder) resolveCallSource(callPC int, a uint8) (fromLocal bool, sr
 	return false, -1, false
 }
 
+func (b *loopBuilder) isFusedStrSub(pc int, a uint8, bArg int) bool {
+	if b.fb == nil || bArg != 4 || pc+1 >= b.cand.EndPC {
+		return false
+	}
+	w := b.code[pc]
+	if w.Op() != bytecode.OP_CALL || (w.C() != 0 && w.C() != 2) {
+		return false
+	}
+	ic, ok := b.fb.IntrinsicCalls[pc]
+	if !ok || ic.Kind != IntrinsicStrSub || (ic.FromLocal && b.written[uint8(ic.SrcIdx)]) {
+		return false
+	}
+	nw := b.code[pc+1]
+	if nw.Op() != bytecode.OP_CALL || nw.C() != 2 {
+		return false
+	}
+	nic, ok := b.fb.IntrinsicCalls[pc+1]
+	if !ok || nic.Kind != IntrinsicStrByte || (nic.FromLocal && b.written[uint8(nic.SrcIdx)]) {
+		return false
+	}
+	if w.C() == 0 {
+		return nw.B() == 0 && uint8(nw.A())+1 == a
+	}
+	return nw.B() == 2 && uint8(nw.A())+1 == a
+}
+
 func (b *loopBuilder) isSupportedCall(pc int, a uint8, bArg int) bool {
 	if b.code[pc].C() == 1 {
 		if b.fb != nil {
@@ -1016,14 +1079,23 @@ func (b *loopBuilder) isSupportedCall(pc int, a uint8, bArg int) bool {
 		if sc := b.findSelfCallForCall(pc, a); sc != nil && canInlineLeafProtoWithICs(sc.MethodProto, sc.CalleeFieldICs, sc.HasAbsUpval, int(sc.AbsUpvalIdx)) {
 			return bArg-1 == sc.NumParams
 		}
-		if tgt, ok := b.fb.InlineCalls[pc]; ok && tgt != nil && canInlineLeafProtoTarget(tgt) {
-			return bArg-1 == tgt.NumParams
-		}
-		if ic, ok := b.fb.IntrinsicCalls[pc]; ok && ic.Kind != IntrinsicNone && bArg == 2 {
-			if ic.FromLocal {
-				return !b.written[uint8(ic.SrcIdx)]
+		if tgt, ok := b.fb.InlineCalls[pc]; ok && tgt != nil {
+			if canInlineLeafProtoTarget(tgt) {
+				return bArg-1 == tgt.NumParams
 			}
-			return true
+		}
+		if ic, ok := b.fb.IntrinsicCalls[pc]; ok && ic.Kind != IntrinsicNone {
+			if ic.FromLocal && b.written[uint8(ic.SrcIdx)] {
+				return false
+			}
+			switch ic.Kind {
+			case IntrinsicSqrt, IntrinsicAbs:
+				return bArg == 2
+			case IntrinsicStrByte:
+				return bArg == 2 || bArg == 3 || (bArg == 0 && pc > b.cand.BodyPC && b.isFusedStrSub(pc-1, a+1, b.code[pc-1].B()))
+			case IntrinsicStrSub:
+				return b.isFusedStrSub(pc, a, bArg)
+			}
 		}
 	}
 	if bArg != 2 {
@@ -2120,6 +2192,7 @@ func (b *loopBuilder) lowerBlock(blk *Block, startPC, endPC int, pcToBlock map[i
 	b.curSlot = make(map[uint8]ValID, 16)
 	b.curShapes = make(map[ValID]shapeCacheEntry, 4)
 	b.curSelf = make(map[uint8]*SelfCall, 4)
+	b.curStrSub = make(map[uint8]strSubPending, 2)
 	b.restoreVirtEntry(startPC)
 
 	// Materialize OpGetVar for LoopVars at block entry only lazily on read so unused vars aren't loaded.
@@ -2138,7 +2211,7 @@ func (b *loopBuilder) lowerBlock(blk *Block, startPC, endPC int, pcToBlock map[i
 		a := uint8(w.A())
 		switch op {
 		case bytecode.OP_MOVE:
-			if b.isCallCalleeMove(pc, a, endPC) {
+			if b.isCallCalleeMove(pc, a, endPC) || b.isStrOrPCallArgMove(pc, a, endPC) {
 				continue
 			}
 			v, ok := b.readSlot(blk, uint8(w.B()), TUnknown, pc)
@@ -2225,6 +2298,8 @@ func (b *loopBuilder) lowerBlock(blk *Block, startPC, endPC int, pcToBlock map[i
 			if !b.lowerGetUpval(blk, a, uv, pc) {
 				return false
 			}
+		case bytecode.OP_GETTABUP:
+			return false
 
 		case bytecode.OP_ADDI:
 			sc := int64(w.SC())
@@ -3213,7 +3288,7 @@ func (b *loopBuilder) lowerCall(blk *Block, a uint8, bArg, pc int) bool {
 		return true
 	}
 
-	// Case 1: Inline tiny pure or closed-upvalue leaf Lua function from feedback.
+	// Case 1: Inline tiny pure/closed-upvalue leaf Lua function OR guarded pure pcall(leaf, ...).
 	if b.fb != nil {
 		if tgt, ok := b.fb.InlineCalls[pc]; ok && tgt != nil && canInlineLeafProtoTarget(tgt) {
 			var calleeV ValID = NoVal
@@ -3273,7 +3348,14 @@ func (b *loopBuilder) lowerCall(blk *Block, a uint8, bArg, pc int) bool {
 		}
 	}
 
-	// Case 2: Hardware math.sqrt / math.abs intrinsic (1 arg, 1 return).
+	// Case 2: String byte/sub fusion (string.byte(s[, i]) and zero-alloc byte(sub(s, k, k))).
+	if b.fb != nil {
+		if ic, ok := b.fb.IntrinsicCalls[pc]; ok && (ic.Kind == IntrinsicStrSub || ic.Kind == IntrinsicStrByte) {
+			return b.lowerStringCall(blk, a, bArg, pc, ic)
+		}
+	}
+
+	// Case 3: Hardware math.sqrt / math.abs intrinsic (1 arg, 1 return).
 	if bArg != 2 {
 		return false
 	}
