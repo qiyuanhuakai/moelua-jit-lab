@@ -1187,7 +1187,7 @@ var (
 		{Name: "concat", FastFn: nativeTableConcat},
 		{Name: "move", Fn: nativeTableMove},
 		{Name: "pack", Fn: nativeTablePack},
-		{Name: "unpack", Fn: nativeTableUnpack},
+		{Name: "unpack", Fn: nativeTableUnpack, Intrinsic: intrTableUnpack},
 		{Name: "sort", Fn: nativeTableSort},
 	}
 	stdStringFuncs = [...]NativeFunc{

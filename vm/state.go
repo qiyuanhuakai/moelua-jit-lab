@@ -41,6 +41,7 @@ const (
 	intrRawLen
 	intrTableInsert
 	intrTableRemove
+	intrTableUnpack
 	intrSelect
 	intrNext
 	intrIPairsIter

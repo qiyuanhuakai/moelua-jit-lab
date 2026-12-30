@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"math"
 	"runtime"
 	"slices"
 	"unsafe"
@@ -724,6 +725,81 @@ reloadFrame:
 				ctx.entryPC = jf.pcEntries[ipc+1]
 				goto reenter
 			}
+			// Fast-reenter string.char(table.unpack(buf, i, j)) without allocating []Value or pushing onto stack.
+			if w.C() == 0 && w.B() >= 2 && w.B() <= 4 && !w.K() &&
+				w.A() >= 1 && ipc+2 < len(jf.pcEntries) &&
+				th.hookMask == 0 && !th.inHook && !th.suppressHook &&
+				s.memLimit == 0 && !s.allocCanFail() && !s.gcNeedsStep() &&
+				s.natives.strCharIdx != 0 && fn.IsNative() &&
+				s.asNative(fn).Intrinsic == intrTableUnpack {
+				wNext := ev.insns.at(ipc + 1)
+				if wNext.Op() == bytecode.OP_CALL && !wNext.K() &&
+					wNext.B() == 0 && wNext.C() == 2 && wNext.A() == w.A()-1 &&
+					regs[wNext.A()] == staticNativeValue(uint32(s.natives.strCharIdx)) &&
+					s.tryFastStringCharUnpack(th, w, regs) {
+					pagesPtr := uintptr(unsafe.Pointer(unsafe.SliceData(s.arena.PagePtrs())))
+					ctx.pagePtrs = pagesPtr
+					ctx.pageMeta = s.arena.PageMetaPtr()
+					if pagesPtr != cachedUpvalPages {
+						cachedUpvalPages = pagesPtr
+						cachedUpvalCl = ev.cl
+						if ev.cl.upvalsRef != arena.NullRef {
+							ctx.clUpvals = uintptr(s.arena.PtrSmall(ev.cl.upvalsRef))
+						} else {
+							ctx.clUpvals = 0
+						}
+					}
+					if s.collector.CanFastJITAlloc() {
+						ctx.arenaPtr = uintptr(unsafe.Pointer(s.arena))
+						if s.jit.singleByteRefs != nil {
+							ctx.byteStrsPtr = uintptr(unsafe.Pointer(&s.jit.singleByteRefs[0]))
+						}
+					} else {
+						ctx.arenaPtr = 0
+						ctx.byteStrsPtr = 0
+					}
+					ctx.pc = int64(ipc + 2)
+					ctx.entryPC = jf.pcEntries[ipc+2]
+					goto reenter
+				}
+				if s.tryFastTableUnpack(th, &ev, w, regs) {
+					ctx.pc = int64(ipc + 1)
+					ctx.entryPC = jf.pcEntries[ipc+1]
+					goto reenter
+				}
+			}
+			// Fast-reenter open-arg string.char(...) (B == 0, C == 2) without luaBufBox or ctx rebuild.
+			if w.B() == 0 && w.C() == 2 && !w.K() &&
+				ipc+1 < len(jf.pcEntries) && w.A() < len(regs) &&
+				th.hookMask == 0 && !th.inHook && !th.suppressHook &&
+				s.memLimit == 0 && !s.allocCanFail() && !s.gcNeedsStep() &&
+				s.natives.strCharIdx != 0 && fn == staticNativeValue(uint32(s.natives.strCharIdx)) &&
+				s.tryFastStringCharOpen(th, &ev, w, regs) {
+				pagesPtr := uintptr(unsafe.Pointer(unsafe.SliceData(s.arena.PagePtrs())))
+				ctx.pagePtrs = pagesPtr
+				ctx.pageMeta = s.arena.PageMetaPtr()
+				if pagesPtr != cachedUpvalPages {
+					cachedUpvalPages = pagesPtr
+					cachedUpvalCl = ev.cl
+					if ev.cl.upvalsRef != arena.NullRef {
+						ctx.clUpvals = uintptr(s.arena.PtrSmall(ev.cl.upvalsRef))
+					} else {
+						ctx.clUpvals = 0
+					}
+				}
+				if s.collector.CanFastJITAlloc() {
+					ctx.arenaPtr = uintptr(unsafe.Pointer(s.arena))
+					if s.jit.singleByteRefs != nil {
+						ctx.byteStrsPtr = uintptr(unsafe.Pointer(&s.jit.singleByteRefs[0]))
+					}
+				} else {
+					ctx.arenaPtr = 0
+					ctx.byteStrsPtr = 0
+				}
+				ctx.pc = int64(ipc + 1)
+				ctx.entryPC = jf.pcEntries[ipc+1]
+				goto reenter
+			}
 			// Fast-reenter string.char(b) for single-byte values (populates singleByteRefs on cold miss).
 			if w.B() == 2 && w.C() == 2 && !w.K() &&
 				ipc+1 < len(jf.pcEntries) && w.A() < len(regs)-1 &&
@@ -956,6 +1032,192 @@ func (s *State) tryFastStringChar(w bytecode.Instruction, regs *[256]Value) bool
 		s.jit.singleByteRefs[b] = ls.self
 	}
 	regs[a] = StringValue(ls)
+	return true
+}
+
+func (s *State) tryFastStringCharOpen(th *Thread, ev *frameEnv, w bytecode.Instruction, regs *[256]Value) bool {
+	a := w.A()
+	start := ev.base + a + 1
+	end := th.top
+	if end < start || end > len(ev.stack) {
+		return false
+	}
+	args := ev.stack[start:end]
+	n := len(args)
+	var stackBuf [256]byte
+	var buf []byte
+	if n <= len(stackBuf) {
+		buf = stackBuf[:n]
+	} else {
+		buf = make([]byte, n)
+	}
+	for i, v := range args {
+		if !v.IsInt() || uint64(v.bits) > 255 {
+			return false
+		}
+		buf[i] = byte(v.bits)
+	}
+	ls, err := s.Intern(string(buf))
+	if err != nil {
+		return false
+	}
+	if n == 1 && s.jit != nil && s.jit.enabled && !s.allocCanFail() && s.memLimit == 0 {
+		if s.jit.singleByteRefs == nil {
+			s.jit.singleByteRefs = new([256]arena.ObjRef)
+		}
+		s.jit.singleByteRefs[buf[0]] = ls.self
+	}
+	regs[a] = StringValue(ls)
+	return true
+}
+
+func (s *State) tryFastStringCharUnpack(th *Thread, w bytecode.Instruction, regs *[256]Value) bool {
+	a := w.A()
+	b := w.B()
+	if a+b-1 >= len(regs) {
+		return false
+	}
+	tv := regs[a+1]
+	if !tv.IsTable() {
+		return false
+	}
+	t := s.asTable(tv)
+	if t.hasMeta() {
+		return false
+	}
+	i := int64(1)
+	if b >= 3 && !regs[a+2].IsNil() {
+		if !regs[a+2].IsInt() {
+			return false
+		}
+		i = regs[a+2].Int()
+	}
+	var j int64
+	if b == 4 && !regs[a+3].IsNil() {
+		if !regs[a+3].IsInt() {
+			return false
+		}
+		j = regs[a+3].Int()
+	} else {
+		j = t.Len(s)
+	}
+	if i > j {
+		ls, err := s.Intern("")
+		if err != nil {
+			return false
+		}
+		regs[a-1] = StringValue(ls)
+		return true
+	}
+	un := uint64(j) - uint64(i)
+	if un >= math.MaxInt32 || i < 1 || uint64(i-1)+un >= uint64(t.arrLen) || !th.checkStack(int(un+1)) {
+		return false
+	}
+	n := int(un) + 1
+	start := int(i - 1)
+	var stackBuf [256]byte
+	var buf []byte
+	if n <= len(stackBuf) {
+		buf = stackBuf[:n]
+	} else {
+		buf = make([]byte, n)
+	}
+	switch t.arrKind {
+	case arrInt:
+		ints := t.arrIntSlice(s.arena)[start : start+n]
+		for k, v := range ints {
+			if uint64(v) > 255 {
+				return false
+			}
+			buf[k] = byte(v)
+		}
+	case arrGeneric:
+		vals := arena.SliceFast[Value](s.arena, t.arrRef, 0, int(t.arrLen))[start : start+n]
+		for k, v := range vals {
+			if !v.IsInt() || uint64(v.bits) > 255 {
+				return false
+			}
+			buf[k] = byte(v.bits)
+		}
+	default:
+		return false
+	}
+	ls, err := s.Intern(string(buf))
+	if err != nil {
+		return false
+	}
+	if n == 1 && s.jit != nil && s.jit.enabled && !s.allocCanFail() && s.memLimit == 0 {
+		if s.jit.singleByteRefs == nil {
+			s.jit.singleByteRefs = new([256]arena.ObjRef)
+		}
+		s.jit.singleByteRefs[buf[0]] = ls.self
+	}
+	regs[a-1] = StringValue(ls)
+	return true
+}
+
+func (s *State) tryFastTableUnpack(th *Thread, ev *frameEnv, w bytecode.Instruction, regs *[256]Value) bool {
+	a := w.A()
+	b := w.B()
+	if a+b-1 >= len(regs) {
+		return false
+	}
+	tv := regs[a+1]
+	if !tv.IsTable() {
+		return false
+	}
+	t := s.asTable(tv)
+	if t.hasMeta() {
+		return false
+	}
+	i := int64(1)
+	if b >= 3 && !regs[a+2].IsNil() {
+		if !regs[a+2].IsInt() {
+			return false
+		}
+		i = regs[a+2].Int()
+	}
+	var j int64
+	if b == 4 && !regs[a+3].IsNil() {
+		if !regs[a+3].IsInt() {
+			return false
+		}
+		j = regs[a+3].Int()
+	} else {
+		j = t.Len(s)
+	}
+	if i > j {
+		th.top = ev.base + a
+		return true
+	}
+	un := uint64(j) - uint64(i)
+	if un >= math.MaxInt32 || !th.checkStack(int(un+1)) {
+		return false
+	}
+	n := int(un) + 1
+	dstStart := ev.base + a
+	if dstStart+n > len(ev.stack) || i < 1 || i+int64(n)-1 > int64(t.arrLen) {
+		return false
+	}
+	start := int(i - 1)
+	dst := ev.stack[dstStart : dstStart+n]
+	switch t.arrKind {
+	case arrInt:
+		ints := t.arrIntSlice(s.arena)[start : start+n]
+		for k, v := range ints {
+			dst[k] = IntValue(v)
+		}
+	case arrFloat:
+		flts := t.arrFloatSlice(s.arena)[start : start+n]
+		for k, v := range flts {
+			dst[k] = FloatValue(v)
+		}
+	case arrGeneric:
+		copy(dst, arena.SliceFast[Value](s.arena, t.arrRef, 0, int(t.arrLen))[start:start+n])
+	default:
+		return false
+	}
+	th.top = dstStart + n
 	return true
 }
 

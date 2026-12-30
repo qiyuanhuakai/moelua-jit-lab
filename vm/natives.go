@@ -3047,12 +3047,30 @@ func radixSortFloat64Checked(fs []float64) bool {
 }
 
 func nativeStringChar(s *State, args []Value) (Value, error) {
+	if s.memLimit == 0 && !s.allocCanFail() && len(args) <= 256 {
+		var stackBuf [256]byte
+		allInt := true
+		for i, a := range args {
+			if !a.IsInt() || uint64(a.bits) > 255 {
+				allInt = false
+				break
+			}
+			stackBuf[i] = byte(a.bits)
+		}
+		if allInt {
+			ls, err := s.Intern(string(stackBuf[:len(args)]))
+			if err != nil {
+				return NilValue(), err
+			}
+			return StringValue(ls), nil
+		}
+	}
 	var box luaBufBox
 	boxBuf, err := box.initSize(s, int64(len(args)), NilValue(), NilValue())
 	if err != nil {
 		return NilValue(), box.fail(s, err)
 	}
-	var stackBuf [64]byte
+	var stackBuf [256]byte
 	var buf []byte
 	if boxBuf != nil {
 		buf = boxBuf[:len(args)]
