@@ -2228,16 +2228,77 @@ func nativeTableSort(s *State, args []Value) ([]Value, error) {
 		if n64 >= math.MaxInt32 {
 			return nil, s.badArgErr(1, "array too big")
 		}
-		// Fast path: homogeneous int64/float64 array without custom comparator or with a
-		// provably pure strict 2-arg OP_LT closure (e.g. `function(x,y) return x>y end`).
+		// Fast path: homogeneous int64/float64 array without custom comparator, with a
+		// provably pure strict 2-arg OP_LT closure (e.g. `function(x,y) return x>y end`),
+		// or with a pure counter-incrementing strict 2-arg OP_LT closure (e.g. `i=i+1; return y<x`).
 		thFast := s.cur()
 		hasComp := len(args) >= 2 && !args[1].IsNil()
 		rev := false
 		pureCmp := false
+		var countCmp countingStrictCmp
+		hasCountCmp := false
 		if OptimizeEnabled && hasComp && thFast.hookMask == 0 && args[1].IsClosure() {
 			if cl := s.asClosure(args[1]); cl != nil {
 				if bp := s.boundProtoOf(cl); bp != nil {
 					rev, pureCmp = matchPureStrictCmp(bp.proto)
+					if !pureCmp && (t.arrKind == arrInt || t.arrKind == arrFloat) && int64(t.arrLen) == n64 {
+						if cc, ok := matchCountingStrictCmp(bp.proto); ok {
+							countCmp = cc
+							hasCountCmp = true
+						}
+					}
+				}
+			}
+		}
+		if OptimizeEnabled && hasCountCmp && (thFast.hookMask&HookMaskRet == 0 || thFast.inHook || thFast.suppressHook) {
+			cl := s.asClosure(args[1])
+			bp := s.boundProtoOf(cl)
+			if cl != nil && bp != nil && countCmp.uvIdx < int(cl.nUpvals) {
+				if uv := s.closureUpval(cl, countCmp.uvIdx); uv != nil {
+					var (
+						cnt     int64
+						env     *Table
+						keyStr  *LuaString
+						canRun  bool
+						isUpval = !countCmp.isTabUp
+					)
+					if isUpval {
+						if cv := uv.Get(s); cv.IsInt() {
+							cnt = cv.Int()
+							canRun = true
+						}
+					} else if countCmp.keyConst < len(bp.consts) && bp.consts[countCmp.keyConst].IsString() {
+						if ev := uv.Get(s); ev.IsTable() {
+							env = s.asTable(ev)
+							if env != nil && !env.hasMeta() {
+								keyStr = s.asString(bp.consts[countCmp.keyConst])
+								if keyStr != nil && keyStr.IsShort() {
+									if cv := env.RawGetStr(s, keyStr); cv.IsInt() {
+										cnt = cv.Int()
+										canRun = true
+									}
+								}
+							}
+						}
+					}
+					if canRun {
+						if t.isProto() {
+							s.onProtoMutate(t)
+						}
+						pivotRng := s.intern.seed ^ 0x9e3779b9
+						var sortErr error
+						if t.arrKind == arrInt {
+							sortErr = auxSortIntCounting(t.arrIntSlice(s.arena), countCmp.rev, &cnt, countCmp.step, &pivotRng)
+						} else {
+							sortErr = auxSortFloatCounting(t.arrFloatSlice(s.arena), countCmp.rev, &cnt, countCmp.step, &pivotRng)
+						}
+						if isUpval {
+							uv.Set(s, IntValue(cnt))
+						} else {
+							env.RawSetStr(s, keyStr, IntValue(cnt))
+						}
+						return nil, sortErr
+					}
 				}
 			}
 		}
@@ -2427,6 +2488,454 @@ func matchPureStrictCmp(p *bytecode.Proto) (rev bool, ok bool) {
 		return false, false
 	}
 	return a0 == 1, true
+}
+
+type countingStrictCmp struct {
+	isTabUp  bool
+	uvIdx    int
+	keyConst int
+	step     int64
+	rev      bool
+}
+
+// matchCountingStrictCmp recognizes a side-effect-free Lua 5.5 2-parameter strict
+// less-than comparator that increments a single integer counter in an upvalue or
+// _ENV table slot by a constant signed int (e.g. `function(x,y) i=i+1; return y<x end`).
+func matchCountingStrictCmp(p *bytecode.Proto) (countingStrictCmp, bool) {
+	if p == nil || p.NumParams != 2 || p.IsVararg() || len(p.Code) < 9 {
+		return countingStrictCmp{}, false
+	}
+	w0, w1, w2, w3 := p.Code[0], p.Code[1], p.Code[2], p.Code[3]
+	var out countingStrictCmp
+	r := w0.A()
+	if r < 2 {
+		return countingStrictCmp{}, false
+	}
+	switch w0.Op() {
+	case bytecode.OP_GETTABUP:
+		if w3.Op() != bytecode.OP_SETTABUP || w3.K() {
+			return countingStrictCmp{}, false
+		}
+		if w3.A() != w0.B() || w3.B() != w0.C() || w3.C() != r {
+			return countingStrictCmp{}, false
+		}
+		out.isTabUp = true
+		out.uvIdx = w0.B()
+		out.keyConst = w0.C()
+	case bytecode.OP_GETUPVAL:
+		if w3.Op() != bytecode.OP_SETUPVAL {
+			return countingStrictCmp{}, false
+		}
+		if w3.A() != r || w3.B() != w0.B() {
+			return countingStrictCmp{}, false
+		}
+		out.isTabUp = false
+		out.uvIdx = w0.B()
+	default:
+		return countingStrictCmp{}, false
+	}
+	if w1.Op() != bytecode.OP_ADDI || w1.A() != r || w1.B() != r {
+		return countingStrictCmp{}, false
+	}
+	step := int64(w1.SC())
+	if w2.Op() != bytecode.OP_MMBINI || w2.A() != r || int64(w2.SB()) != step || w2.C() != int(TMAdd) || w2.K() {
+		return countingStrictCmp{}, false
+	}
+	w4, w5, w6, w7, w8 := p.Code[4], p.Code[5], p.Code[6], p.Code[7], p.Code[8]
+	if w4.Op() != bytecode.OP_LT || !w4.K() {
+		return countingStrictCmp{}, false
+	}
+	a4, b4 := w4.A(), w4.B()
+	if !((a4 == 0 && b4 == 1) || (a4 == 1 && b4 == 0)) {
+		return countingStrictCmp{}, false
+	}
+	if w5.Op() != bytecode.OP_JMP || w5.SJ() != 1 {
+		return countingStrictCmp{}, false
+	}
+	if w6.Op() != bytecode.OP_LFALSESKIP || w7.Op() != bytecode.OP_LOADTRUE || w8.Op() != bytecode.OP_RETURN1 {
+		return countingStrictCmp{}, false
+	}
+	res := w6.A()
+	if w7.A() != res || w8.A() != res {
+		return countingStrictCmp{}, false
+	}
+	out.step = step
+	out.rev = a4 == 1
+	return out, true
+}
+
+func sortRandPivot(lo, up int, rng *uint32) int {
+	r := *rng
+	r ^= r << 13
+	r ^= r >> 17
+	r ^= r << 5
+	if r == 0 {
+		r = 0x243f6a88
+	}
+	*rng = r
+	return chooseSortPivot(lo, up, r)
+}
+
+func auxSortIntCounting(a []int64, rev bool, cnt *int64, step int64, rng *uint32) error {
+	if rev {
+		return auxSortIntCountingRev(a, cnt, step, rng)
+	}
+	return auxSortIntCountingAsc(a, cnt, step, rng)
+}
+
+func auxSortIntCountingAsc(a []int64, cnt *int64, step int64, rng *uint32) error {
+	const ranLimit = 100
+	c := *cnt
+	defer func() { *cnt = c }()
+	var sortRange func(lo, up int, rnd uint32) error
+	sortRange = func(lo, up int, rnd uint32) error {
+		for lo < up {
+			c += step
+			if a[up] < a[lo] {
+				a[lo], a[up] = a[up], a[lo]
+			}
+			if up-lo == 1 {
+				return nil
+			}
+			var p int
+			if up-lo < ranLimit || rnd == 0 {
+				p = lo + (up-lo)/2
+			} else {
+				p = chooseSortPivot(lo+1, up+1, rnd) - 1
+			}
+			c += step
+			if a[p] < a[lo] {
+				a[p], a[lo] = a[lo], a[p]
+			} else {
+				c += step
+				if a[up] < a[p] {
+					a[p], a[up] = a[up], a[p]
+				}
+			}
+			if up-lo == 2 {
+				return nil
+			}
+			pivot := a[p]
+			a[p], a[up-1] = a[up-1], a[p]
+			i, j := lo, up-1
+			for {
+				for {
+					i++
+					c += step
+					if !(a[i] < pivot) {
+						break
+					}
+					if i == up-1 {
+						return fmt.Errorf("invalid order function for sorting")
+					}
+				}
+				for {
+					j--
+					c += step
+					if !(pivot < a[j]) {
+						break
+					}
+					if j < i {
+						return fmt.Errorf("invalid order function for sorting")
+					}
+				}
+				if j < i {
+					a[up-1], a[i] = a[i], a[up-1]
+					p = i
+					break
+				}
+				a[i], a[j] = a[j], a[i]
+			}
+			var nSmall int
+			if p-lo < up-p {
+				if err := sortRange(lo, p-1, rnd); err != nil {
+					return err
+				}
+				nSmall = p - lo
+				lo = p + 1
+			} else {
+				if err := sortRange(p+1, up, rnd); err != nil {
+					return err
+				}
+				nSmall = up - p
+				up = p - 1
+			}
+			if (up-lo)/128 > nSmall {
+				_ = sortRandPivot(lo+1, up+1, rng)
+				rnd = *rng
+			}
+		}
+		return nil
+	}
+	return sortRange(0, len(a)-1, 0)
+}
+
+func auxSortIntCountingRev(a []int64, cnt *int64, step int64, rng *uint32) error {
+	const ranLimit = 100
+	c := *cnt
+	defer func() { *cnt = c }()
+	var sortRange func(lo, up int, rnd uint32) error
+	sortRange = func(lo, up int, rnd uint32) error {
+		for lo < up {
+			c += step
+			if a[lo] < a[up] {
+				a[lo], a[up] = a[up], a[lo]
+			}
+			if up-lo == 1 {
+				return nil
+			}
+			var p int
+			if up-lo < ranLimit || rnd == 0 {
+				p = lo + (up-lo)/2
+			} else {
+				p = chooseSortPivot(lo+1, up+1, rnd) - 1
+			}
+			c += step
+			if a[lo] < a[p] {
+				a[p], a[lo] = a[lo], a[p]
+			} else {
+				c += step
+				if a[p] < a[up] {
+					a[p], a[up] = a[up], a[p]
+				}
+			}
+			if up-lo == 2 {
+				return nil
+			}
+			pivot := a[p]
+			a[p], a[up-1] = a[up-1], a[p]
+			i, j := lo, up-1
+			for {
+				for {
+					i++
+					c += step
+					if !(pivot < a[i]) {
+						break
+					}
+					if i == up-1 {
+						return fmt.Errorf("invalid order function for sorting")
+					}
+				}
+				for {
+					j--
+					c += step
+					if !(a[j] < pivot) {
+						break
+					}
+					if j < i {
+						return fmt.Errorf("invalid order function for sorting")
+					}
+				}
+				if j < i {
+					a[up-1], a[i] = a[i], a[up-1]
+					p = i
+					break
+				}
+				a[i], a[j] = a[j], a[i]
+			}
+			var nSmall int
+			if p-lo < up-p {
+				if err := sortRange(lo, p-1, rnd); err != nil {
+					return err
+				}
+				nSmall = p - lo
+				lo = p + 1
+			} else {
+				if err := sortRange(p+1, up, rnd); err != nil {
+					return err
+				}
+				nSmall = up - p
+				up = p - 1
+			}
+			if (up-lo)/128 > nSmall {
+				_ = sortRandPivot(lo+1, up+1, rng)
+				rnd = *rng
+			}
+		}
+		return nil
+	}
+	return sortRange(0, len(a)-1, 0)
+}
+
+func auxSortFloatCounting(a []float64, rev bool, cnt *int64, step int64, rng *uint32) error {
+	if rev {
+		return auxSortFloatCountingRev(a, cnt, step, rng)
+	}
+	return auxSortFloatCountingAsc(a, cnt, step, rng)
+}
+
+func auxSortFloatCountingAsc(a []float64, cnt *int64, step int64, rng *uint32) error {
+	const ranLimit = 100
+	c := *cnt
+	defer func() { *cnt = c }()
+	var sortRange func(lo, up int, rnd uint32) error
+	sortRange = func(lo, up int, rnd uint32) error {
+		for lo < up {
+			c += step
+			if a[up] < a[lo] {
+				a[lo], a[up] = a[up], a[lo]
+			}
+			if up-lo == 1 {
+				return nil
+			}
+			var p int
+			if up-lo < ranLimit || rnd == 0 {
+				p = lo + (up-lo)/2
+			} else {
+				p = chooseSortPivot(lo+1, up+1, rnd) - 1
+			}
+			c += step
+			if a[p] < a[lo] {
+				a[p], a[lo] = a[lo], a[p]
+			} else {
+				c += step
+				if a[up] < a[p] {
+					a[p], a[up] = a[up], a[p]
+				}
+			}
+			if up-lo == 2 {
+				return nil
+			}
+			pivot := a[p]
+			a[p], a[up-1] = a[up-1], a[p]
+			i, j := lo, up-1
+			for {
+				for {
+					i++
+					c += step
+					if !(a[i] < pivot) {
+						break
+					}
+					if i == up-1 {
+						return fmt.Errorf("invalid order function for sorting")
+					}
+				}
+				for {
+					j--
+					c += step
+					if !(pivot < a[j]) {
+						break
+					}
+					if j < i {
+						return fmt.Errorf("invalid order function for sorting")
+					}
+				}
+				if j < i {
+					a[up-1], a[i] = a[i], a[up-1]
+					p = i
+					break
+				}
+				a[i], a[j] = a[j], a[i]
+			}
+			var nSmall int
+			if p-lo < up-p {
+				if err := sortRange(lo, p-1, rnd); err != nil {
+					return err
+				}
+				nSmall = p - lo
+				lo = p + 1
+			} else {
+				if err := sortRange(p+1, up, rnd); err != nil {
+					return err
+				}
+				nSmall = up - p
+				up = p - 1
+			}
+			if (up-lo)/128 > nSmall {
+				_ = sortRandPivot(lo+1, up+1, rng)
+				rnd = *rng
+			}
+		}
+		return nil
+	}
+	return sortRange(0, len(a)-1, 0)
+}
+
+func auxSortFloatCountingRev(a []float64, cnt *int64, step int64, rng *uint32) error {
+	const ranLimit = 100
+	c := *cnt
+	defer func() { *cnt = c }()
+	var sortRange func(lo, up int, rnd uint32) error
+	sortRange = func(lo, up int, rnd uint32) error {
+		for lo < up {
+			c += step
+			if a[lo] < a[up] {
+				a[lo], a[up] = a[up], a[lo]
+			}
+			if up-lo == 1 {
+				return nil
+			}
+			var p int
+			if up-lo < ranLimit || rnd == 0 {
+				p = lo + (up-lo)/2
+			} else {
+				p = chooseSortPivot(lo+1, up+1, rnd) - 1
+			}
+			c += step
+			if a[lo] < a[p] {
+				a[p], a[lo] = a[lo], a[p]
+			} else {
+				c += step
+				if a[p] < a[up] {
+					a[p], a[up] = a[up], a[p]
+				}
+			}
+			if up-lo == 2 {
+				return nil
+			}
+			pivot := a[p]
+			a[p], a[up-1] = a[up-1], a[p]
+			i, j := lo, up-1
+			for {
+				for {
+					i++
+					c += step
+					if !(pivot < a[i]) {
+						break
+					}
+					if i == up-1 {
+						return fmt.Errorf("invalid order function for sorting")
+					}
+				}
+				for {
+					j--
+					c += step
+					if !(a[j] < pivot) {
+						break
+					}
+					if j < i {
+						return fmt.Errorf("invalid order function for sorting")
+					}
+				}
+				if j < i {
+					a[up-1], a[i] = a[i], a[up-1]
+					p = i
+					break
+				}
+				a[i], a[j] = a[j], a[i]
+			}
+			var nSmall int
+			if p-lo < up-p {
+				if err := sortRange(lo, p-1, rnd); err != nil {
+					return err
+				}
+				nSmall = p - lo
+				lo = p + 1
+			} else {
+				if err := sortRange(p+1, up, rnd); err != nil {
+					return err
+				}
+				nSmall = up - p
+				up = p - 1
+			}
+			if (up-lo)/128 > nSmall {
+				_ = sortRandPivot(lo+1, up+1, rng)
+				rnd = *rng
+			}
+		}
+		return nil
+	}
+	return sortRange(0, len(a)-1, 0)
 }
 
 type radixFloatBuf struct {
