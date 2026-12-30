@@ -677,6 +677,21 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 			if !b.isExitOnlyClose(pc) {
 				return false
 			}
+		case bytecode.OP_RETURN0:
+			// Zero return values; TermExit hands off to baseline OP_RETURN0.
+		case bytecode.OP_RETURN1:
+			b.readInLoop[a] = true
+			b.liveOut[a] = true
+		case bytecode.OP_RETURN:
+			bArg := w.B()
+			if bArg == 0 {
+				// Open return depends on runtime top; keep safe in baseline.
+				return false
+			}
+			for r := uint8(0); r < uint8(bArg-1); r++ {
+				b.readInLoop[a+r] = true
+				b.liveOut[a+r] = true
+			}
 		default:
 			return false
 		}
@@ -1700,10 +1715,17 @@ func (b *loopBuilder) computeLiveOut() {
 			exitLive |= liveIn[b.cand.ExitPC]
 		}
 		for pc := b.cand.BodyPC; pc <= b.cand.EndPC && pc < n; pc++ {
-			if b.code[pc].Op() == bytecode.OP_JMP {
-				tgt := pc + 1 + b.code[pc].SJ()
+			w := b.code[pc]
+			switch w.Op() {
+			case bytecode.OP_JMP:
+				tgt := pc + 1 + w.SJ()
 				if (tgt < b.cand.EntryPC || tgt >= b.cand.ExitPC) && tgt >= 0 && tgt < n {
 					exitLive |= liveIn[tgt]
+				}
+			case bytecode.OP_RETURN0, bytecode.OP_RETURN1, bytecode.OP_RETURN:
+				exitLive |= liveIn[pc]
+				if w.K() {
+					exitLive |= allBits
 				}
 			}
 		}
@@ -2147,6 +2169,10 @@ func (b *loopBuilder) findBlockStarts() []int {
 				isStart[pc+2] = true
 			}
 			pc++ // skip skipped instruction (usually OP_LOADTRUE)
+		} else if op == bytecode.OP_RETURN || op == bytecode.OP_RETURN0 || op == bytecode.OP_RETURN1 {
+			if pc+1 < b.cand.EndPC {
+				isStart[pc+1] = true
+			}
 		} else if op == bytecode.OP_CLOSE {
 			if b.isDeadClosePlaceholder(pc) {
 				continue
@@ -2884,6 +2910,27 @@ func (b *loopBuilder) lowerBlock(blk *Block, startPC, endPC int, pcToBlock map[i
 				return false
 			}
 			return b.lowerCondBranch(blk, w, b.code[jmpPC], pc, pcToBlock)
+
+		case bytecode.OP_RETURN0, bytecode.OP_RETURN1, bytecode.OP_RETURN:
+			if op == bytecode.OP_RETURN && w.B() == 0 {
+				return false
+			}
+			needForIdx := false
+			if b.cand.Kind == LoopForInt {
+				idxSlot := b.cand.ForBase + 2
+				if op == bytecode.OP_RETURN1 && a == idxSlot {
+					needForIdx = true
+				} else if op == bytecode.OP_RETURN && w.B() > 1 {
+					for r := uint8(0); r < uint8(w.B()-1); r++ {
+						if a+r == idxSlot {
+							needForIdx = true
+							break
+						}
+					}
+				}
+			}
+			blk.Term = Term{Kind: TermExit, ExitTargetPC: pc, DeoptPC: pc, NeedForIdx: needForIdx}
+			return true
 
 		case bytecode.OP_CLOSE:
 			if b.isDeadClosePlaceholder(pc) {

@@ -6631,6 +6631,10 @@ func (e *x64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []amd64.Label, lLo
 		e.a.JCC(amd64.NE, resolveTargetLbl(blk.Term.Succ[0]))
 		emitFallthrough(blk.Term.Succ[1])
 	case ir.TermExit:
+		if isFor && blk.Term.NeedForIdx && e.idxVar >= 0 {
+			idxR := e.loadG(e.alloc.VarLoc[e.idxVar], amd64.RAX)
+			e.c.storeRegTagImm(int(e.reg.ForBase+2), idxR, int32(tagInt))
+		}
 		e.emitMaterializeVars(true)
 		e.a.JMP(e.c.pcLabels[blk.Term.ExitTargetPC])
 	case ir.TermBackedge:

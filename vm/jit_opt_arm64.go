@@ -5937,6 +5937,10 @@ func (e *a64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []arm64.Label, lLo
 		e.a.CBNZ(cr, resolveTargetLbl(blk.Term.Succ[0]))
 		emitFallthrough(blk.Term.Succ[1])
 	case ir.TermExit:
+		if isFor && blk.Term.NeedForIdx && e.idxVar >= 0 {
+			idxR := e.loadG(e.alloc.VarLoc[e.idxVar], arm64.X14)
+			e.c.storeReg(int(e.reg.ForBase+2), idxR, arm64.XZR)
+		}
 		e.emitMaterializeVars(true)
 		e.a.B(e.c.pcLabels[blk.Term.ExitTargetPC])
 	case ir.TermBackedge:

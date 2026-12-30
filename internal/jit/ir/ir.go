@@ -291,6 +291,7 @@ type Term struct {
 	Succ         [2]int // Target block indices inside LoopRegion.Blocks
 	ExitTargetPC int    // Baseline bytecode PC for TermExit
 	DeoptPC      int    // Associated bytecode PC
+	NeedForIdx   bool   // True when TermExit targets OP_RETURN reading LoopForInt's index var
 }
 
 // Block is a basic block inside a LoopRegion body.
