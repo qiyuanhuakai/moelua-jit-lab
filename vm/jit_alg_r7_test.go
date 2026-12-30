@@ -248,7 +248,7 @@ return s`, true},
 local a = {0.1, 0.2, 0.3, 0.4, 0.5}
 local s = 0.0
 for i = 1, 5000 do s = s + a[((i - 1) % 5) + 1] end
-return s`, false},
+return s`, true},
 		{"neg_side_effect_call", `
 local a = {1, 2, 3, 4, 5}
 local c = 0
@@ -275,6 +275,7 @@ return run(5000) or 0`, true},
 			wantExec := tc.emit &&
 				!strings.Contains(tc.name, "wraparound_nonpow2") &&
 				!strings.Contains(tc.name, "neg_metatable") &&
+				!strings.Contains(tc.name, "neg_decimal_float_arr") &&
 				!strings.Contains(tc.name, "gt2p53_fallback") &&
 				!strings.Contains(tc.name, "mininteger_float_fallback")
 			r7CompareCase(t, tc.name, tc.src, tc.emit, wantExec)

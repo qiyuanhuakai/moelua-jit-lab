@@ -953,10 +953,10 @@ func AnalyzeAlgPlan(reg *LoopRegion, flags AlgFlags, sink *AlgReport) {
 		if tryAnalyzePeriodicStrByte(reg, flags, sink, t0) {
 			return
 		}
-		if tryAnalyzeR7PeriodicSeq(reg, flags, sink, t0) {
+		if flags&AlgR4FloatExact != 0 && tryAnalyzePeriodicAddFArr(reg, flags, sink, t0) {
 			return
 		}
-		if flags&AlgR4FloatExact != 0 && tryAnalyzePeriodicAddFArr(reg, flags, sink, t0) {
+		if tryAnalyzeR7PeriodicSeq(reg, flags, sink, t0) {
 			return
 		}
 	}

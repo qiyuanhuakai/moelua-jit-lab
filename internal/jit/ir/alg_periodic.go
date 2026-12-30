@@ -14,8 +14,9 @@ const (
 type PeriodicSrcKind uint8
 
 const (
-	PeriodicSrcStrByte PeriodicSrcKind = iota // string.byte(s, idxExpr)
-	PeriodicSrcArrInt                         // dense TArrInt a[idxExpr]
+	PeriodicSrcStrByte  PeriodicSrcKind = iota // string.byte(s, idxExpr)
+	PeriodicSrcArrInt                          // dense TArrInt a[idxExpr]
+	PeriodicSrcArrFloat                        // dense TArrFloat a[idxExpr]
 )
 
 // PeriodicOpKind identifies the associative/idempotent reduction operator.
@@ -27,6 +28,8 @@ const (
 	PeriodicOpIntMin                         // s = min(s, v) (signed int64)
 	PeriodicOpIntMax                         // s = max(s, v) (signed int64)
 	PeriodicOpFloatSum                       // s = s + float64(v) (exact integer proof <= 2^53)
+	PeriodicOpFloatMin                       // s = min(s, v) (exact non-NaN, non-(-0.0) total order)
+	PeriodicOpFloatMax                       // s = max(s, v) (exact non-NaN, non-(-0.0) total order)
 )
 
 // PeriodicSeqPlan describes a counted integer loop whose sole body effect is
@@ -155,6 +158,7 @@ func matchPeriodicSeq(reg *LoopRegion) *PeriodicSeqPlan {
 	preDefs := make(map[ValID]*Inst, len(reg.Preheader))
 	preStr := make(map[ValID]bool, 4)
 	preArrInt := make(map[ValID]bool, 4)
+	preArrFloat := make(map[ValID]bool, 4)
 	consts := make(map[ValID]int64, 16)
 	for i := range reg.Preheader {
 		pi := &reg.Preheader[i]
@@ -170,6 +174,8 @@ func matchPeriodicSeq(reg *LoopRegion) *PeriodicSeqPlan {
 		case OpGuardTableArr:
 			if pi.Type == TArrInt {
 				preArrInt[pi.ID] = true
+			} else if pi.Type == TArrFloat {
+				preArrFloat[pi.ID] = true
 			}
 		case OpConstInt:
 			consts[pi.ID] = pi.ImmI
@@ -177,10 +183,10 @@ func matchPeriodicSeq(reg *LoopRegion) *PeriodicSeqPlan {
 	}
 
 	if len(reg.Blocks) == 1 && reg.Blocks[0].Term.Kind == TermBackedge {
-		return matchPeriodicSeqSingleBlock(reg, idxVar, accVar, accType, preDefs, preStr, preArrInt, consts)
+		return matchPeriodicSeqSingleBlock(reg, idxVar, accVar, accType, preDefs, preStr, preArrInt, preArrFloat, consts)
 	}
-	if len(reg.Blocks) == 3 && accType == TInt {
-		return matchPeriodicSeqDiamondMinMax(reg, idxVar, accVar, preDefs, preStr, preArrInt, consts)
+	if len(reg.Blocks) == 3 && (accType == TInt || accType == TFloat) {
+		return matchPeriodicSeqDiamondMinMax(reg, idxVar, accVar, accType, preDefs, preStr, preArrInt, preArrFloat, consts)
 	}
 	return nil
 }
@@ -190,7 +196,7 @@ func matchPeriodicSeqSingleBlock(
 	idxVar, accVar int,
 	accType Type,
 	preDefs map[ValID]*Inst,
-	preStr, preArrInt map[ValID]bool,
+	preStr, preArrInt, preArrFloat map[ValID]bool,
 	consts map[ValID]int64,
 ) *PeriodicSeqPlan {
 	blk := reg.Blocks[0]
@@ -208,7 +214,7 @@ func matchPeriodicSeqSingleBlock(
 		switch in.Op {
 		case OpConstInt:
 			consts[in.ID] = in.ImmI
-		case OpGetVar, OpAddIImm, OpAddI, OpSubI, OpAndI, OpModI, OpXorI, OpIntToFloat, OpAddF, OpCmpI, OpSelectI:
+		case OpGetVar, OpAddIImm, OpAddI, OpSubI, OpAndI, OpModI, OpXorI, OpIntToFloat, OpAddF, OpCmpI, OpCmpF, OpNotB, OpSelectI, OpSelectF:
 		case OpLoadStrByte:
 			if loadInst != nil || !preStr[in.Args[0]] {
 				return nil
@@ -216,6 +222,11 @@ func matchPeriodicSeqSingleBlock(
 			loadInst = in
 		case OpLoadArrInt:
 			if loadInst != nil || !preArrInt[in.Args[0]] {
+				return nil
+			}
+			loadInst = in
+		case OpLoadArrFloat:
+			if loadInst != nil || !preArrFloat[in.Args[0]] {
 				return nil
 			}
 			loadInst = in
@@ -231,13 +242,16 @@ func matchPeriodicSeqSingleBlock(
 	if loadInst == nil || setAcc == nil {
 		return nil
 	}
-	opKind, ok := matchPeriodicOp(setAcc.Args[0], loadInst.ID, accVar, accType, defs)
+	isFltLoad := loadInst.Op == OpLoadArrFloat
+	opKind, ok := matchPeriodicOp(setAcc.Args[0], loadInst.ID, isFltLoad, accVar, accType, defs)
 	if !ok {
 		return nil
 	}
 	srcKind := PeriodicSrcStrByte
 	if loadInst.Op == OpLoadArrInt {
 		srcKind = PeriodicSrcArrInt
+	} else if loadInst.Op == OpLoadArrFloat {
+		srcKind = PeriodicSrcArrFloat
 	}
 	return buildPeriodicSeqPlan(reg, srcKind, opKind, loadInst.Args[0], loadInst.Args[1], idxVar, accVar, preDefs, defs, consts)
 }
@@ -245,8 +259,9 @@ func matchPeriodicSeqSingleBlock(
 func matchPeriodicSeqDiamondMinMax(
 	reg *LoopRegion,
 	idxVar, accVar int,
+	accType Type,
 	preDefs map[ValID]*Inst,
-	preStr, preArrInt map[ValID]bool,
+	preStr, preArrInt, preArrFloat map[ValID]bool,
 	consts map[ValID]int64,
 ) *PeriodicSeqPlan {
 	b0, b1, b2 := reg.Blocks[0], reg.Blocks[1], reg.Blocks[2]
@@ -322,7 +337,7 @@ func matchPeriodicSeqDiamondMinMax(
 		switch in.Op {
 		case OpConstInt:
 			consts[in.ID] = in.ImmI
-		case OpGetVar, OpAddIImm, OpAddI, OpSubI, OpAndI, OpModI, OpCmpI:
+		case OpGetVar, OpAddIImm, OpAddI, OpSubI, OpAndI, OpModI, OpCmpI, OpCmpF, OpNotB:
 		case OpSetVar:
 			vi := int(in.AuxIdx)
 			if vi == idxVar || vi == accVar {
@@ -336,6 +351,11 @@ func matchPeriodicSeqDiamondMinMax(
 			loadInst = in
 		case OpLoadArrInt:
 			if loadInst != nil || !preArrInt[in.Args[0]] {
+				return nil
+			}
+			loadInst = in
+		case OpLoadArrFloat:
+			if loadInst != nil || !preArrFloat[in.Args[0]] {
 				return nil
 			}
 			loadInst = in
@@ -355,13 +375,32 @@ func matchPeriodicSeqDiamondMinMax(
 		return nil
 	}
 	cmp := defs[b0.Term.CondVal]
-	opKind, ok := matchMinMaxCmp(cmp, loadInst.ID, accVar, !thenOnTrue, defs)
+	negated := !thenOnTrue
+	if cmp != nil && cmp.Op == OpNotB && cmp.NumArgs == 1 {
+		negated = !negated
+		cmp = defs[cmp.Args[0]]
+	}
+	var opKind PeriodicOpKind
+	var ok bool
+	if accType == TFloat {
+		if loadInst.Op != OpLoadArrFloat {
+			return nil
+		}
+		opKind, ok = matchMinMaxCmpF(cmp, loadInst.ID, accVar, negated, defs)
+	} else {
+		if loadInst.Op == OpLoadArrFloat {
+			return nil
+		}
+		opKind, ok = matchMinMaxCmp(cmp, loadInst.ID, accVar, negated, defs)
+	}
 	if !ok {
 		return nil
 	}
 	srcKind := PeriodicSrcStrByte
 	if loadInst.Op == OpLoadArrInt {
 		srcKind = PeriodicSrcArrInt
+	} else if loadInst.Op == OpLoadArrFloat {
+		srcKind = PeriodicSrcArrFloat
 	}
 	return buildPeriodicSeqPlan(reg, srcKind, opKind, loadInst.Args[0], loadInst.Args[1], idxVar, accVar, preDefs, defs, consts)
 }
@@ -371,14 +410,14 @@ func isAccGetVar(id ValID, accVar int, defs map[ValID]*Inst) bool {
 	return in != nil && !in.Dead && in.Op == OpGetVar && int(in.AuxIdx) == accVar
 }
 
-func matchPeriodicOp(valID, loadID ValID, accVar int, accType Type, defs map[ValID]*Inst) (PeriodicOpKind, bool) {
+func matchPeriodicOp(valID, loadID ValID, isFltLoad bool, accVar int, accType Type, defs map[ValID]*Inst) (PeriodicOpKind, bool) {
 	in := defs[valID]
 	if in == nil || in.Dead {
 		return 0, false
 	}
 	switch in.Op {
 	case OpAddI:
-		if accType != TInt || in.NumArgs != 2 {
+		if isFltLoad || accType != TInt || in.NumArgs != 2 {
 			return 0, false
 		}
 		if (isAccGetVar(in.Args[0], accVar, defs) && in.Args[1] == loadID) ||
@@ -386,7 +425,7 @@ func matchPeriodicOp(valID, loadID ValID, accVar int, accType Type, defs map[Val
 			return PeriodicOpIntSum, true
 		}
 	case OpXorI:
-		if accType != TInt || in.NumArgs != 2 {
+		if isFltLoad || accType != TInt || in.NumArgs != 2 {
 			return 0, false
 		}
 		if (isAccGetVar(in.Args[0], accVar, defs) && in.Args[1] == loadID) ||
@@ -398,6 +437,9 @@ func matchPeriodicOp(valID, loadID ValID, accVar int, accType Type, defs map[Val
 			return 0, false
 		}
 		isFloatLoad := func(id ValID) bool {
+			if isFltLoad {
+				return id == loadID
+			}
 			d := defs[id]
 			return d != nil && !d.Dead && d.Op == OpIntToFloat && d.NumArgs == 1 && d.Args[0] == loadID
 		}
@@ -406,7 +448,7 @@ func matchPeriodicOp(valID, loadID ValID, accVar int, accType Type, defs map[Val
 			return PeriodicOpFloatSum, true
 		}
 	case OpSelectI:
-		if accType != TInt || in.NumArgs != 3 {
+		if isFltLoad || accType != TInt || in.NumArgs != 3 {
 			return 0, false
 		}
 		cmp := defs[in.Args[0]]
@@ -416,8 +458,71 @@ func matchPeriodicOp(valID, loadID ValID, accVar int, accType Type, defs map[Val
 		if in.Args[2] == loadID && isAccGetVar(in.Args[1], accVar, defs) {
 			return matchMinMaxCmp(cmp, loadID, accVar, true, defs)
 		}
+	case OpSelectF:
+		if !isFltLoad || accType != TFloat || in.NumArgs != 3 {
+			return 0, false
+		}
+		cmp := defs[in.Args[0]]
+		neg := false
+		if cmp != nil && cmp.Op == OpNotB && cmp.NumArgs == 1 {
+			neg = true
+			cmp = defs[cmp.Args[0]]
+		}
+		if in.Args[1] == loadID && isAccGetVar(in.Args[2], accVar, defs) {
+			return matchMinMaxCmpF(cmp, loadID, accVar, neg, defs)
+		}
+		if in.Args[2] == loadID && isAccGetVar(in.Args[1], accVar, defs) {
+			return matchMinMaxCmpF(cmp, loadID, accVar, !neg, defs)
+		}
 	}
 	return 0, false
+}
+
+func matchMinMaxCmpF(cmp *Inst, loadID ValID, accVar int, negated bool, defs map[ValID]*Inst) (PeriodicOpKind, bool) {
+	if cmp == nil || cmp.Dead || cmp.Op != OpCmpF || cmp.NumArgs != 2 {
+		return 0, false
+	}
+	cc := cmp.AuxCond
+	switch {
+	case cmp.Args[0] == loadID && isAccGetVar(cmp.Args[1], accVar, defs):
+	case cmp.Args[1] == loadID && isAccGetVar(cmp.Args[0], accVar, defs):
+		switch cc {
+		case CmpLT:
+			cc = CmpGT
+		case CmpLE:
+			cc = CmpGE
+		case CmpGT:
+			cc = CmpLT
+		case CmpGE:
+			cc = CmpLE
+		default:
+			return 0, false
+		}
+	default:
+		return 0, false
+	}
+	if negated {
+		switch cc {
+		case CmpLT:
+			cc = CmpGE
+		case CmpLE:
+			cc = CmpGT
+		case CmpGT:
+			cc = CmpLE
+		case CmpGE:
+			cc = CmpLT
+		default:
+			return 0, false
+		}
+	}
+	switch cc {
+	case CmpLT, CmpLE:
+		return PeriodicOpFloatMin, true
+	case CmpGT, CmpGE:
+		return PeriodicOpFloatMax, true
+	default:
+		return 0, false
+	}
 }
 
 // matchMinMaxCmp reports whether cmp selects loadID over accVar for min or max.

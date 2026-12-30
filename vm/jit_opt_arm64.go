@@ -389,7 +389,8 @@ func (e *a64OptEmit) emitForIntLoop() {
 			e.c.algSink.RecordEmit(kind, e.a.Len()-startLen, ir.AlgRejectNone)
 		}
 	} else if ps := e.reg.PeriodicSeq; ps != nil {
-		if e.alloc.UsedSpills <= 25 {
+		lenOK := ps.SrcKind == ir.PeriodicSrcStrByte || e.alloc.LenLoc[ps.SrcVal].Phys >= 0 || e.alloc.LenLoc[ps.SrcVal].Spill >= 0
+		if e.alloc.UsedSpills <= 25 && lenOK {
 			startLen := e.a.Len()
 			e.emitPeriodicSeq(ps, lScalarLoop, lChunkDone)
 			if e.c.algSink != nil {
@@ -6454,6 +6455,7 @@ func (e *a64OptEmit) emitPeriodicSeq(ps *ir.PeriodicSeqPlan, lScalarLoop, lChunk
 	}
 
 	// 4. For FloatSum, reject non-integer / -0.0 / NaN / ±Inf acc before running period loop.
+	//    For FloatMin/FloatMax, reject NaN or -0.0 acc (strict total order without tie ambiguity).
 	accLoc := e.alloc.VarLoc[ps.AccVar]
 	if ps.OpKind == ir.PeriodicOpFloatSum {
 		accF := e.loadF(accLoc, arm64.D24)
@@ -6466,6 +6468,14 @@ func (e *a64OptEmit) emitPeriodicSeq(ps *ir.PeriodicSeqPlan, lScalarLoop, lChunk
 		e.a.FMOVToG(arm64.X17, arm64.D25)
 		e.a.CMP(arm64.X13, arm64.X17)
 		e.a.BCond(arm64.NE, lSkip)
+	} else if ps.OpKind == ir.PeriodicOpFloatMin || ps.OpKind == ir.PeriodicOpFloatMax {
+		accF := e.loadF(accLoc, arm64.D24)
+		e.a.FCMP(accF, accF)
+		e.a.BCond(arm64.VS, lSkip)
+		e.a.FMOVToG(arm64.X13, accF)
+		e.a.MOVImm64(arm64.X17, 0x8000000000000000)
+		e.a.CMP(arm64.X13, arm64.X17)
+		e.a.BCond(arm64.EQ, lSkip)
 	}
 
 	// 5. Load idx0; compute x0 = idx0 + OffDelta (overflow-checked if !IsPow2).
@@ -6550,6 +6560,18 @@ func (e *a64OptEmit) emitPeriodicSeq(ps *ir.PeriodicSeqPlan, lScalarLoop, lChunk
 		advanceR()
 		e.a.SUBSImm(arm64.X14, arm64.X14, 1)
 		e.a.BCond(arm64.EQ, lLoopDone)
+	} else if ps.OpKind == ir.PeriodicOpFloatMin || ps.OpKind == ir.PeriodicOpFloatMax {
+		loadElem(arm64.X15)
+		e.a.FMOVToF(arm64.D24, arm64.X15)
+		e.a.FCMP(arm64.D24, arm64.D24)
+		e.a.BCond(arm64.VS, lSkip)
+		e.a.MOVImm64(arm64.X16, 0x8000000000000000)
+		e.a.CMP(arm64.X15, arm64.X16)
+		e.a.BCond(arm64.EQ, lSkip)
+		e.a.STR(arm64.X15, a64Ctx, jitCtxOptSpill+30*8)
+		advanceR()
+		e.a.SUBSImm(arm64.X14, arm64.X14, 1)
+		e.a.BCond(arm64.EQ, lLoopDone)
 	}
 	lLoop := e.a.NewLabel()
 	e.a.Bind(lLoop)
@@ -6573,19 +6595,58 @@ func (e *a64OptEmit) emitPeriodicSeq(ps *ir.PeriodicSeqPlan, lScalarLoop, lChunk
 		e.a.CMP(arm64.X15, arm64.X16)
 		e.a.CSEL(arm64.X16, arm64.X15, arm64.X16, arm64.GT)
 		e.a.STR(arm64.X16, a64Ctx, jitCtxOptSpill+30*8)
-	case ir.PeriodicOpFloatSum:
-		e.a.LDR(arm64.X16, a64Ctx, jitCtxOptSpill+30*8)
-		e.a.ADD(arm64.X16, arm64.X16, arm64.X15)
-		e.a.STR(arm64.X16, a64Ctx, jitCtxOptSpill+30*8)
-		if ps.SrcKind == ir.PeriodicSrcArrInt {
-			e.a.SUB(arm64.X12, arm64.XZR, arm64.X15)
-			e.a.CMPImm(arm64.X15, 0)
-			e.a.CSEL(arm64.X15, arm64.X12, arm64.X15, arm64.LT)
+	case ir.PeriodicOpFloatMin, ir.PeriodicOpFloatMax:
+		e.a.FMOVToF(arm64.D24, arm64.X15)
+		e.a.FCMP(arm64.D24, arm64.D24)
+		e.a.BCond(arm64.VS, lSkip)
+		e.a.MOVImm64(arm64.X16, 0x8000000000000000)
+		e.a.CMP(arm64.X15, arm64.X16)
+		e.a.BCond(arm64.EQ, lSkip)
+		e.a.LDRD(arm64.D25, a64Ctx, jitCtxOptSpill+30*8)
+		e.a.FCMP(arm64.D24, arm64.D25)
+		lKeep := e.a.NewLabel()
+		if ps.OpKind == ir.PeriodicOpFloatMin {
+			e.a.BCond(arm64.GE, lKeep)
+		} else {
+			e.a.BCond(arm64.LE, lKeep)
 		}
-		e.a.LDR(arm64.X16, a64Ctx, jitCtxOptSpill+31*8)
-		e.a.ADDS(arm64.X16, arm64.X16, arm64.X15)
-		e.a.BCond(arm64.CS, lSkip)
-		e.a.STR(arm64.X16, a64Ctx, jitCtxOptSpill+31*8)
+		e.a.STR(arm64.X15, a64Ctx, jitCtxOptSpill+30*8)
+		e.a.Bind(lKeep)
+	case ir.PeriodicOpFloatSum:
+		if ps.SrcKind == ir.PeriodicSrcArrFloat {
+			e.a.FMOVToF(arm64.D24, arm64.X15)
+			e.a.FCVTZS(arm64.X12, arm64.D24)
+			e.a.SCVTF(arm64.D25, arm64.X12)
+			e.a.FMOVToG(arm64.X13, arm64.D25)
+			e.a.CMP(arm64.X15, arm64.X13)
+			e.a.BCond(arm64.NE, lSkip)
+			e.a.SUB(arm64.X13, arm64.XZR, arm64.X12)
+			e.a.CMPImm(arm64.X12, 0)
+			e.a.CSEL(arm64.X15, arm64.X13, arm64.X12, arm64.LT) // |v|
+			e.a.MOVImm64(arm64.X13, uint64(1)<<53)
+			e.a.CMP(arm64.X15, arm64.X13)
+			e.a.BCond(arm64.HI, lSkip)
+			e.a.LDR(arm64.X16, a64Ctx, jitCtxOptSpill+30*8)
+			e.a.ADD(arm64.X16, arm64.X16, arm64.X12)
+			e.a.STR(arm64.X16, a64Ctx, jitCtxOptSpill+30*8)
+			e.a.LDR(arm64.X16, a64Ctx, jitCtxOptSpill+31*8)
+			e.a.ADDS(arm64.X16, arm64.X16, arm64.X15)
+			e.a.BCond(arm64.CS, lSkip)
+			e.a.STR(arm64.X16, a64Ctx, jitCtxOptSpill+31*8)
+		} else {
+			e.a.LDR(arm64.X16, a64Ctx, jitCtxOptSpill+30*8)
+			e.a.ADD(arm64.X16, arm64.X16, arm64.X15)
+			e.a.STR(arm64.X16, a64Ctx, jitCtxOptSpill+30*8)
+			if ps.SrcKind == ir.PeriodicSrcArrInt {
+				e.a.SUB(arm64.X12, arm64.XZR, arm64.X15)
+				e.a.CMPImm(arm64.X15, 0)
+				e.a.CSEL(arm64.X15, arm64.X12, arm64.X15, arm64.LT)
+			}
+			e.a.LDR(arm64.X16, a64Ctx, jitCtxOptSpill+31*8)
+			e.a.ADDS(arm64.X16, arm64.X16, arm64.X15)
+			e.a.BCond(arm64.CS, lSkip)
+			e.a.STR(arm64.X16, a64Ctx, jitCtxOptSpill+31*8)
+		}
 	}
 	advanceR()
 	e.a.SUBSImm(arm64.X14, arm64.X14, 1)
@@ -6622,6 +6683,18 @@ func (e *a64OptEmit) emitPeriodicSeq(ps *ir.PeriodicSeqPlan, lScalarLoop, lChunk
 		e.a.CMP(arm64.X12, accR)
 		e.a.CSEL(arm64.X13, arm64.X12, accR, arm64.GT)
 		e.storeG(accLoc, arm64.X13)
+	case ir.PeriodicOpFloatMin, ir.PeriodicOpFloatMax:
+		accF := e.loadF(accLoc, arm64.D25)
+		e.a.LDRD(arm64.D24, a64Ctx, jitCtxOptSpill+30*8)
+		e.a.FCMP(arm64.D24, accF)
+		lNoUpd := e.a.NewLabel()
+		if ps.OpKind == ir.PeriodicOpFloatMin {
+			e.a.BCond(arm64.GE, lNoUpd)
+		} else {
+			e.a.BCond(arm64.LE, lNoUpd)
+		}
+		e.storeF(accLoc, arm64.D24)
+		e.a.Bind(lNoUpd)
 	case ir.PeriodicOpFloatSum:
 		// Exact integer proof: pAbs <= 2^53, nFull*pAbs <= 2^53, |acc| + nFull*pAbs <= 2^53.
 		e.a.LDR(arm64.X13, a64Ctx, jitCtxOptSpill+31*8) // pAbs
