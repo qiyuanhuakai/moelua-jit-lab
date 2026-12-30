@@ -41,6 +41,7 @@ func OptimizeRegionWithConfig(reg *LoopRegion, algFlags AlgFlags, algSink *AlgRe
 	detectInnerRowVec(reg)
 	detectInnerGatherDot(reg)
 	detectInnerRowSOR(reg)
+	detectIdempSlotStore(reg)
 	AnalyzeAlgPlan(reg, algFlags, algSink)
 	return true
 }
@@ -2780,6 +2781,73 @@ func MatchTableSwapAddF(reg *LoopRegion) (TableSwapAddF, bool) {
 	}, true
 }
 
+// detectIdempSlotStore recognizes a single-block step-±1 counted LoopForInt whose entire
+// live body is `o.x = v` where o is a Preheader OpUnboxTable and v is a Preheader TFloat/TInt.
+func detectIdempSlotStore(reg *LoopRegion) {
+	if reg == nil || reg.Kind != LoopForInt || reg.Vec != nil || reg.HasInnerFor || reg.HasInnerWhile {
+		return
+	}
+	if len(reg.Blocks) != 1 || reg.Blocks[0].Term.Kind != TermBackedge {
+		return
+	}
+	if !reg.HasConstStep || (reg.ConstStep != 1 && reg.ConstStep != -1) || len(reg.Vars) != 1 || !reg.Vars[0].IsForIdx {
+		return
+	}
+	preTbl := make(map[ValID]bool, 4)
+	preType := make(map[ValID]Type, 8)
+	for i := range reg.Preheader {
+		pi := &reg.Preheader[i]
+		if pi.Dead {
+			continue
+		}
+		preType[pi.ID] = pi.Type
+		if pi.Op == OpUnboxTable {
+			preTbl[pi.ID] = true
+		}
+	}
+	blk := reg.Blocks[0]
+	defs := make(map[ValID]*Inst, 4)
+	var store *Inst
+	for i := range blk.Insts {
+		in := &blk.Insts[i]
+		if in.Dead {
+			continue
+		}
+		defs[in.ID] = in
+		switch in.Op {
+		case OpGuardShape:
+		case OpStoreSlotFloat, OpStoreSlotInt:
+			if store != nil {
+				return
+			}
+			store = in
+		default:
+			return
+		}
+	}
+	if store == nil {
+		return
+	}
+	gs := defs[store.Args[0]]
+	if gs == nil || gs.Op != OpGuardShape || !preTbl[gs.Args[0]] {
+		return
+	}
+	valID := store.Args[1]
+	isFloat := store.Op == OpStoreSlotFloat
+	if isFloat && preType[valID] != TFloat {
+		return
+	}
+	if !isFloat && preType[valID] != TInt {
+		return
+	}
+	reg.IdempStore = &IdempSlotStorePlan{
+		TblVal:     gs.Args[0],
+		Val:        valID,
+		ValIsFloat: isFloat,
+		ShapeRef:   gs.AuxU32,
+		SlotIdx:    store.AuxIdx,
+	}
+}
 
 func isCommutative(op Op) bool {
 	switch op {

@@ -363,6 +363,8 @@ func (e *a64OptEmit) emitForIntLoop() {
 		}
 	} else if isZeroBodyLoopA64(e.reg) {
 		e.emitZeroBodyLoop(lChunkDone)
+	} else if e.reg.IdempStore != nil {
+		e.emitIdempSlotStore(e.reg.IdempStore, lChunkDone)
 		if u := canA64Unroll(e.reg); u > 0 {
 			e.emitUnrollLoop(u, lScalarLoop, lChunkDone)
 		}
@@ -2706,6 +2708,64 @@ func (e *a64OptEmit) emitSwapAddFFast(p *ir.AlgPlan, lChunkDone arm64.Label) {
 	if p.Trace {
 		e.emitAlgBumpStat(7)
 	}
+}
+
+func (e *a64OptEmit) emitIdempSlotStore(is *ir.IdempSlotStorePlan, lChunkDone arm64.Label) {
+	lSkip := e.a.NewLabel()
+	remR := e.loadG(e.alloc.ValLoc[e.cntVal], arm64.X12)
+	e.a.CMPImm(remR, 2)
+	e.a.BCond(arm64.LO, lSkip)
+
+	tblR := e.loadG(e.alloc.ValLoc[is.TblVal], arm64.X12)
+	e.a.LDRW(arm64.X13, tblR, jitTblShapeRef)
+	e.a.MOVImm32(arm64.X14, is.ShapeRef)
+	e.a.CMP(arm64.X13, arm64.X14)
+	e.a.BCond(arm64.NE, e.deopt)
+	e.a.LDRB(arm64.X13, tblR, jitTblFlags)
+	e.c.branchBitSet(arm64.X13, jitTblFlagIsProtoBit, e.deopt)
+	e.a.LDRW(arm64.X13, tblR, jitTblStorageRef)
+	lExt := e.a.NewLabel()
+	lBase := e.a.NewLabel()
+	e.a.CBNZ(arm64.X13, lExt)
+	e.a.ADDImm(arm64.X15, tblR, uint32(jitTblInlineSlots))
+	e.a.B(lBase)
+	e.a.Bind(lExt)
+	e.c.emitResolveSmall(arm64.X13, arm64.X15, arm64.X14)
+	e.a.Bind(lBase)
+
+	off := is.SlotIdx * 16
+	if off <= 504 {
+		e.a.LDR(arm64.X14, arm64.X15, off+jitValTag)
+	} else {
+		e.a.ADDImm(arm64.X15, arm64.X15, uint32(off))
+		e.a.LDR(arm64.X14, arm64.X15, jitValTag)
+		off = 0
+	}
+	// Require non-nil own slot so __newindex can never be skipped.
+	e.a.CMPImm(arm64.X14, uint32(tagNil))
+	e.a.BCond(arm64.EQ, e.deopt)
+
+	if is.ValIsFloat {
+		valF := e.loadF(e.alloc.ValLoc[is.Val], arm64.D24)
+		e.a.FMOVToG(arm64.X13, valF)
+		e.a.MOVZ(arm64.X14, uint16(tagFloat), 0)
+		e.a.STP(arm64.X13, arm64.X14, arm64.X15, off)
+	} else {
+		valR := e.loadG(e.alloc.ValLoc[is.Val], arm64.X13)
+		e.a.STP(valR, arm64.XZR, arm64.X15, off)
+	}
+
+	remR = e.loadG(e.alloc.ValLoc[e.cntVal], arm64.X12)
+	idxR := e.loadG(e.alloc.VarLoc[e.idxVar], arm64.X13)
+	if e.reg.ConstStep == 1 {
+		e.a.ADD(idxR, idxR, remR)
+	} else {
+		e.a.SUB(idxR, idxR, remR)
+	}
+	e.storeG(e.alloc.VarLoc[e.idxVar], idxR)
+	e.storeG(e.alloc.ValLoc[e.cntVal], arm64.XZR)
+	e.a.B(lChunkDone)
+	e.a.Bind(lSkip)
 }
 
 func (e *a64OptEmit) emitPureAddFInvFast(accVar int, invVal ir.ValID, trace bool, lChunkDone arm64.Label) {

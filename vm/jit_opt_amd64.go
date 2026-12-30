@@ -354,6 +354,8 @@ func (e *x64OptEmit) emitForIntLoop() {
 		}
 	} else if isZeroBodyLoop(e.reg) {
 		e.emitZeroBodyLoop(lChunkDone)
+	} else if e.reg.IdempStore != nil {
+		e.emitIdempSlotStore(e.reg.IdempStore, lChunkDone)
 		if u := canUnroll(e.reg); u > 0 {
 			e.emitUnrollLoop(u, lScalarLoop, lChunkDone)
 		}
@@ -2920,6 +2922,60 @@ func (e *x64OptEmit) emitSwapAddFFast(p *ir.AlgPlan, lChunkDone amd64.Label) {
 	if p.Trace {
 		e.emitAlgBumpStat(7)
 	}
+}
+
+func (e *x64OptEmit) emitIdempSlotStore(is *ir.IdempSlotStorePlan, lChunkDone amd64.Label) {
+	lSkip := e.a.NewLabel()
+	remR := e.loadG(e.alloc.ValLoc[e.cntVal], amd64.RDX)
+	e.a.CMPQImm(remR, 2)
+	e.a.JCC(amd64.B, lSkip)
+
+	tblR := e.loadG(e.alloc.ValLoc[is.TblVal], amd64.RAX)
+	e.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(tblR, jitTblShapeRef))
+	e.a.MOVImm64(amd64.RDX, uint64(is.ShapeRef))
+	e.a.CMPQ(amd64.RCX, amd64.RDX)
+	e.a.JCC(amd64.NE, e.deopt)
+	e.a.MOVZXBL(amd64.RCX, amd64.BaseDisp(tblR, jitTblFlags))
+	e.a.TESTQImm(amd64.RCX, 1<<jitTblFlagIsProtoBit)
+	e.a.JCC(amd64.NE, e.deopt)
+	e.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(tblR, jitTblStorageRef))
+	lExt := e.a.NewLabel()
+	lBase := e.a.NewLabel()
+	e.a.TESTL(amd64.RCX, amd64.RCX)
+	e.a.JCC(amd64.NE, lExt)
+	e.a.LEAQ(amd64.RAX, amd64.BaseDisp(tblR, jitTblInlineSlots))
+	e.a.JMP(lBase)
+	e.a.Bind(lExt)
+	e.c.emitResolveSmall(amd64.RCX, amd64.RAX, amd64.RDX)
+	e.a.Bind(lBase)
+
+	off := is.SlotIdx * 16
+	// Require non-nil own slot so __newindex can never be skipped.
+	e.a.CMPQMemImm(amd64.BaseDisp(amd64.RAX, off+jitValTag), int32(tagNil))
+	e.a.JCC(amd64.E, e.deopt)
+
+	if is.ValIsFloat {
+		valF := e.loadF(e.alloc.ValLoc[is.Val], amd64.XMM12)
+		e.a.MOVSDStore(amd64.BaseDisp(amd64.RAX, off+jitValBits), valF)
+		e.a.MOVQStoreImm32(amd64.BaseDisp(amd64.RAX, off+jitValTag), int32(tagFloat))
+	} else {
+		valR := e.loadG(e.alloc.ValLoc[is.Val], amd64.RCX)
+		e.a.MOVQStore(amd64.BaseDisp(amd64.RAX, off+jitValBits), valR)
+		e.a.MOVQStoreImm32(amd64.BaseDisp(amd64.RAX, off+jitValTag), int32(tagInt))
+	}
+
+	remR = e.loadG(e.alloc.ValLoc[e.cntVal], amd64.RDX)
+	idxR := e.loadG(e.alloc.VarLoc[e.idxVar], amd64.RAX)
+	if e.reg.ConstStep == 1 {
+		e.a.ADDQ(idxR, remR)
+	} else {
+		e.a.SUBQ(idxR, remR)
+	}
+	e.storeG(e.alloc.VarLoc[e.idxVar], idxR)
+	e.a.XORL(amd64.RDX, amd64.RDX)
+	e.storeG(e.alloc.ValLoc[e.cntVal], amd64.RDX)
+	e.a.JMP(lChunkDone)
+	e.a.Bind(lSkip)
 }
 
 func (e *x64OptEmit) emitPureAddFInvFast(accVar int, invVal ir.ValID, trace bool, lChunkDone amd64.Label) {
