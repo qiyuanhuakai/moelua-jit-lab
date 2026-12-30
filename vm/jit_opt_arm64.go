@@ -5626,7 +5626,9 @@ func (e *a64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []arm64.Label, lLo
 			lInnerPoll := e.a.NewLabel()
 			e.a.SUBSImm(a64Poll, a64Poll, uint32(e.reg.InnerWhileConstIters))
 			e.a.BCond(arm64.LE, lInnerPoll)
-			e.a.B(blockLabels[targetBlk])
+			if targetBlk != blk.ID+1 {
+				e.a.B(blockLabels[targetBlk])
+			}
 			e.c.deferred = append(e.c.deferred, func() {
 				e.a.Bind(lInnerPoll)
 				emitInnerPollExit()
@@ -5634,17 +5636,25 @@ func (e *a64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []arm64.Label, lLo
 			return
 		}
 		if e.reg.HasInnerWhile && targetBlk == e.reg.InnerWhileHeadBlk && blk.ID >= e.reg.InnerWhileHeadBlk {
+			if e.reg.InnerWhileConstIters > 0 {
+				if targetBlk != blk.ID+1 {
+					e.a.B(blockLabels[targetBlk])
+				}
+				return
+			}
 			lInnerPoll := e.a.NewLabel()
 			e.a.SUBSImm(a64Poll, a64Poll, 1)
-			e.a.BCond(arm64.LE, lInnerPoll)
-			e.a.B(blockLabels[targetBlk])
+			e.a.BCond(arm64.GT, blockLabels[targetBlk])
+			e.a.B(lInnerPoll)
 			e.c.deferred = append(e.c.deferred, func() {
 				e.a.Bind(lInnerPoll)
 				emitInnerPollExit()
 			})
 			return
 		}
-		e.a.B(blockLabels[targetBlk])
+		if targetBlk != blk.ID+1 {
+			e.a.B(blockLabels[targetBlk])
+		}
 	}
 	resolveTargetLbl := func(targetBlk int) arm64.Label {
 		if e.reg.HasInnerWhile && targetBlk == e.reg.InnerWhileHeadBlk && blk.ID < e.reg.InnerWhileHeadBlk && e.reg.InnerWhileConstIters > 0 {
@@ -5660,14 +5670,13 @@ func (e *a64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []arm64.Label, lLo
 			})
 			return lWrap
 		}
-		if e.reg.HasInnerWhile && targetBlk == e.reg.InnerWhileHeadBlk && blk.ID >= e.reg.InnerWhileHeadBlk {
+		if e.reg.HasInnerWhile && targetBlk == e.reg.InnerWhileHeadBlk && blk.ID >= e.reg.InnerWhileHeadBlk && e.reg.InnerWhileConstIters == 0 {
 			lWrap := e.a.NewLabel()
 			lInnerPoll := e.a.NewLabel()
 			e.c.deferred = append(e.c.deferred, func() {
 				e.a.Bind(lWrap)
 				e.a.SUBSImm(a64Poll, a64Poll, 1)
-				e.a.BCond(arm64.LE, lInnerPoll)
-				e.a.B(blockLabels[targetBlk])
+				e.a.BCond(arm64.GT, blockLabels[targetBlk])
 				e.a.Bind(lInnerPoll)
 				emitInnerPollExit()
 			})
@@ -5676,10 +5685,14 @@ func (e *a64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []arm64.Label, lLo
 		return blockLabels[targetBlk]
 	}
 	emitInlineInnerBackedge := func() {
+		if e.reg.InnerWhileConstIters > 0 {
+			e.a.B(blockLabels[blk.ID])
+			return
+		}
 		lInnerPoll := e.a.NewLabel()
 		e.a.SUBSImm(a64Poll, a64Poll, 1)
-		e.a.BCond(arm64.LE, lInnerPoll)
-		e.a.B(blockLabels[blk.ID])
+		e.a.BCond(arm64.GT, blockLabels[blk.ID])
+		e.a.B(lInnerPoll)
 		e.c.deferred = append(e.c.deferred, func() {
 			e.a.Bind(lInnerPoll)
 			emitInnerPollExit()
@@ -5743,13 +5756,18 @@ func (e *a64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []arm64.Label, lLo
 					} else {
 						lInnerPoll := e.a.NewLabel()
 						e.a.SUBSImm(a64Poll, a64Poll, 1)
-						e.a.BCond(arm64.LE, lInnerPoll)
-						e.a.B(blockLabels[e.reg.InnerWhileHeadBlk])
+						e.a.BCond(arm64.GT, blockLabels[e.reg.InnerWhileHeadBlk])
+						e.a.B(lInnerPoll)
 						e.c.deferred = append(e.c.deferred, func() {
 							e.a.Bind(lInnerPoll)
 							emitInnerPollExit()
 						})
 					}
+					return
+				}
+				if trueBlk == blk.ID+1 && falseBlk != blk.ID+1 {
+					e.a.CMP(l, r)
+					e.a.BCond(mapA64NegIntCond(in.AuxCond), resolveTargetLbl(falseBlk))
 					return
 				}
 				e.a.CMP(l, r)
@@ -5759,6 +5777,11 @@ func (e *a64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []arm64.Label, lLo
 			}
 			l := e.loadF(e.alloc.ValLoc[in.Args[0]], arm64.D24)
 			r := e.loadF(e.alloc.ValLoc[in.Args[1]], arm64.D25)
+			if trueBlk == blk.ID+1 && falseBlk != blk.ID+1 {
+				e.a.FCMP(l, r)
+				e.a.BCond(mapA64NegFPCond(in.AuxCond), resolveTargetLbl(falseBlk))
+				return
+			}
 			e.a.FCMP(l, r)
 			e.a.BCond(mapA64FPCond(in.AuxCond), resolveTargetLbl(trueBlk))
 			emitFallthrough(falseBlk)
@@ -5773,6 +5796,10 @@ func (e *a64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []arm64.Label, lLo
 		if inlineSelf && blk.Term.Succ[1] == blk.ID && blk.Term.Succ[0] != blk.ID {
 			e.a.CBNZ(cr, blockLabels[blk.Term.Succ[0]])
 			emitInlineInnerBackedge()
+			return
+		}
+		if blk.Term.Succ[0] == blk.ID+1 && blk.Term.Succ[1] != blk.ID+1 {
+			e.a.CBZ(cr, resolveTargetLbl(blk.Term.Succ[1]))
 			return
 		}
 		e.a.CBNZ(cr, resolveTargetLbl(blk.Term.Succ[0]))

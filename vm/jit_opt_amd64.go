@@ -6147,7 +6147,9 @@ func (e *x64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []amd64.Label, lLo
 			lInnerPoll := e.a.NewLabel()
 			e.a.SUBQImm(x64Poll, int32(e.reg.InnerWhileConstIters))
 			e.a.JCC(amd64.LE, lInnerPoll)
-			e.a.JMP(blockLabels[targetBlk])
+			if targetBlk != blk.ID+1 {
+				e.a.JMP(blockLabels[targetBlk])
+			}
 			e.c.deferred = append(e.c.deferred, func() {
 				e.a.Bind(lInnerPoll)
 				emitInnerPollExit()
@@ -6155,17 +6157,25 @@ func (e *x64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []amd64.Label, lLo
 			return
 		}
 		if e.reg.HasInnerWhile && targetBlk == e.reg.InnerWhileHeadBlk && blk.ID >= e.reg.InnerWhileHeadBlk {
+			if e.reg.InnerWhileConstIters > 0 {
+				if targetBlk != blk.ID+1 {
+					e.a.JMP(blockLabels[targetBlk])
+				}
+				return
+			}
 			lInnerPoll := e.a.NewLabel()
 			e.a.SUBQImm(x64Poll, 1)
-			e.a.JCC(amd64.LE, lInnerPoll)
-			e.a.JMP(blockLabels[targetBlk])
+			e.a.JCC(amd64.G, blockLabels[targetBlk])
+			e.a.JMP(lInnerPoll)
 			e.c.deferred = append(e.c.deferred, func() {
 				e.a.Bind(lInnerPoll)
 				emitInnerPollExit()
 			})
 			return
 		}
-		e.a.JMP(blockLabels[targetBlk])
+		if targetBlk != blk.ID+1 {
+			e.a.JMP(blockLabels[targetBlk])
+		}
 	}
 	resolveTargetLbl := func(targetBlk int) amd64.Label {
 		if e.reg.HasInnerWhile && targetBlk == e.reg.InnerWhileHeadBlk && blk.ID < e.reg.InnerWhileHeadBlk && e.reg.InnerWhileConstIters > 0 {
@@ -6181,14 +6191,13 @@ func (e *x64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []amd64.Label, lLo
 			})
 			return lWrap
 		}
-		if e.reg.HasInnerWhile && targetBlk == e.reg.InnerWhileHeadBlk && blk.ID >= e.reg.InnerWhileHeadBlk {
+		if e.reg.HasInnerWhile && targetBlk == e.reg.InnerWhileHeadBlk && blk.ID >= e.reg.InnerWhileHeadBlk && e.reg.InnerWhileConstIters == 0 {
 			lWrap := e.a.NewLabel()
 			lInnerPoll := e.a.NewLabel()
 			e.c.deferred = append(e.c.deferred, func() {
 				e.a.Bind(lWrap)
 				e.a.SUBQImm(x64Poll, 1)
-				e.a.JCC(amd64.LE, lInnerPoll)
-				e.a.JMP(blockLabels[targetBlk])
+				e.a.JCC(amd64.G, blockLabels[targetBlk])
 				e.a.Bind(lInnerPoll)
 				emitInnerPollExit()
 			})
@@ -6197,10 +6206,14 @@ func (e *x64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []amd64.Label, lLo
 		return blockLabels[targetBlk]
 	}
 	emitInlineInnerBackedge := func() {
+		if e.reg.InnerWhileConstIters > 0 {
+			e.a.JMP(blockLabels[blk.ID])
+			return
+		}
 		lInnerPoll := e.a.NewLabel()
 		e.a.SUBQImm(x64Poll, 1)
-		e.a.JCC(amd64.LE, lInnerPoll)
-		e.a.JMP(blockLabels[blk.ID])
+		e.a.JCC(amd64.G, blockLabels[blk.ID])
+		e.a.JMP(lInnerPoll)
 		e.c.deferred = append(e.c.deferred, func() {
 			e.a.Bind(lInnerPoll)
 			emitInnerPollExit()
@@ -6308,13 +6321,18 @@ func (e *x64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []amd64.Label, lLo
 					} else {
 						lInnerPoll := e.a.NewLabel()
 						e.a.SUBQImm(x64Poll, 1)
-						e.a.JCC(amd64.LE, lInnerPoll)
-						e.a.JMP(blockLabels[e.reg.InnerWhileHeadBlk])
+						e.a.JCC(amd64.G, blockLabels[e.reg.InnerWhileHeadBlk])
+						e.a.JMP(lInnerPoll)
 						e.c.deferred = append(e.c.deferred, func() {
 							e.a.Bind(lInnerPoll)
 							emitInnerPollExit()
 						})
 					}
+					return
+				}
+				if trueBlk == blk.ID+1 && falseBlk != blk.ID+1 {
+					e.a.CMPQ(l, r)
+					e.a.JCC(mapX64NegIntCond(in.AuxCond), resolveTargetLbl(falseBlk))
 					return
 				}
 				e.a.CMPQ(l, r)
@@ -6324,6 +6342,34 @@ func (e *x64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []amd64.Label, lLo
 			}
 			l := e.loadF(e.alloc.ValLoc[in.Args[0]], amd64.XMM12)
 			r := e.loadF(e.alloc.ValLoc[in.Args[1]], amd64.XMM13)
+			if trueBlk == blk.ID+1 && falseBlk != blk.ID+1 {
+				ftLbl := resolveTargetLbl(falseBlk)
+				switch in.AuxCond {
+				case ir.CmpGT:
+					e.a.UCOMISD(l, r)
+					e.a.JCC(amd64.BE, ftLbl)
+				case ir.CmpGE:
+					e.a.UCOMISD(l, r)
+					e.a.JCC(amd64.B, ftLbl)
+				case ir.CmpLT:
+					e.a.UCOMISD(r, l)
+					e.a.JCC(amd64.BE, ftLbl)
+				case ir.CmpLE:
+					e.a.UCOMISD(r, l)
+					e.a.JCC(amd64.B, ftLbl)
+				case ir.CmpEQ:
+					e.a.UCOMISD(l, r)
+					e.a.JCC(amd64.P, ftLbl)
+					e.a.JCC(amd64.NE, ftLbl)
+				case ir.CmpNE:
+					e.a.UCOMISD(l, r)
+					lSkip := e.a.NewLabel()
+					e.a.JCC(amd64.P, lSkip)
+					e.a.JCC(amd64.E, ftLbl)
+					e.a.Bind(lSkip)
+				}
+				return
+			}
 			switch in.AuxCond {
 			case ir.CmpGT:
 				e.a.UCOMISD(l, r)
@@ -6361,6 +6407,10 @@ func (e *x64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []amd64.Label, lLo
 		if inlineSelf && blk.Term.Succ[1] == blk.ID && blk.Term.Succ[0] != blk.ID {
 			e.a.JCC(amd64.NE, blockLabels[blk.Term.Succ[0]])
 			emitInlineInnerBackedge()
+			return
+		}
+		if blk.Term.Succ[0] == blk.ID+1 && blk.Term.Succ[1] != blk.ID+1 {
+			e.a.JCC(amd64.E, resolveTargetLbl(blk.Term.Succ[1]))
 			return
 		}
 		e.a.JCC(amd64.NE, resolveTargetLbl(blk.Term.Succ[0]))

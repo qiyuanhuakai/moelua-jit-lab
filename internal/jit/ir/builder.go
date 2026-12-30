@@ -2576,8 +2576,8 @@ func (b *loopBuilder) lowerBlock(blk *Block, startPC, endPC int, pcToBlock map[i
 				if !ok1 || !ok2 {
 					return false
 				}
-				if loC, isLC := b.constIntOfInBlock(blk, loV); isLC {
-					if hiC, isHC := b.constIntOfInBlock(blk, hiV); isHC && loC <= hiC && iw.ConstStep == 1 {
+				if loC, isLC := b.constIntOf(loV); isLC {
+					if hiC, isHC := b.constIntOf(hiV); isHC && loC <= hiC && iw.ConstStep == 1 {
 						// Guard against int64 overflow when computing trip count.
 						diff := uint64(hiC) - uint64(loC)
 						if diff < 256 {
