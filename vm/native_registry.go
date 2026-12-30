@@ -17,14 +17,15 @@ const (
 type nativeRegistry struct {
 	entries        []*NativeFunc
 	byFunc         map[*NativeFunc]uint32
-	sqrtIdx        uint32
-	absIdx         uint32
 	assertIdx      uint32
 	setMetaIdx     uint32
 	pcallIdx       uint32
 	strByteIdx     uint32
 	strSubIdx      uint32
 	ownedBytes     uint32 // exact State-owned metadata bytes (0 when shared with a Template)
+	sqrtIdx        uint16
+	absIdx         uint16
+	maxIdx         uint16
 	floorIdx       uint16
 	errorIdx       uint16
 	bufBoxCloseIdx uint16
@@ -93,12 +94,16 @@ func (r *nativeRegistry) commitRegister(nf *NativeFunc, plan nativeRegPlan) uint
 	r.byFunc[nf] = idx
 	switch nf.Intrinsic {
 	case intrMathSqrt:
-		if r.sqrtIdx == 0 {
-			r.sqrtIdx = idx
+		if r.sqrtIdx == 0 && idx <= 0xffff {
+			r.sqrtIdx = uint16(idx)
 		}
 	case intrMathAbs:
-		if r.absIdx == 0 {
-			r.absIdx = idx
+		if r.absIdx == 0 && idx <= 0xffff {
+			r.absIdx = uint16(idx)
+		}
+	case intrMathMax:
+		if r.maxIdx == 0 && idx <= 0xffff {
+			r.maxIdx = uint16(idx)
 		}
 	case intrMathFloor:
 		if r.floorIdx == 0 && idx <= 0xffff {

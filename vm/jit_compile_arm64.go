@@ -5048,13 +5048,63 @@ func (c *a64Baseline) emitCall(ipc int, w bytecode.Instruction) {
 	}
 	// Static builtin calls.
 	c.a.Bind(lCheckStatic)
-	if (cArg == 0 && b != 4) || (cArg != 0 && ((b < 2 && !(b == 0 && cArg == 2)) || cArg < 1 || cArg > 3)) {
+	if (cArg == 0 && b != 4 && b != 3) || (cArg != 0 && ((b < 2 && !(b == 0 && cArg == 2)) || cArg < 1 || cArg > 3)) {
 		c.a.B(c.cold(ipc))
 		return
 	}
 	c.a.CMPImm(arm64.X6, uint32(tagStaticNative))
 	c.a.BCond(arm64.NE, c.cold(ipc))
 	lDone := c.pcLabels[ipc+1]
+	// Fast inline math.max(a, b) for b==3 && (cArg==2 || cArg==0), matched strictly by intrMathMax.
+	if b == 3 && (cArg == 2 || cArg == 0) {
+		if c.callHints&hintMax != 0 {
+			lNotMax := c.a.NewLabel()
+			lMaxFloat := c.a.NewLabel()
+			lMaxStore := c.a.NewLabel()
+			lMaxKeepA := c.a.NewLabel()
+			lMaxKeepAF := c.a.NewLabel()
+			c.a.LDRW(arm64.X8, a64Ctx, jitCtxMaxIdx)
+			c.a.CBZ(arm64.X8, lNotMax)
+			c.a.CMPW(arm64.X5, arm64.X8)
+			c.a.BCond(arm64.NE, lNotMax)
+			c.loadReg(a+1, arm64.X9, arm64.X10)
+			c.loadReg(a+2, arm64.X11, arm64.X12)
+			c.a.CMP(arm64.X10, arm64.X12)
+			c.a.BCond(arm64.NE, c.cold(ipc))
+			c.a.CMPImm(arm64.X10, uint32(tagFloat))
+			c.a.BCond(arm64.EQ, lMaxFloat)
+			c.a.CBNZ(arm64.X10, c.cold(ipc))
+			// int, int: exact Lua 5.5.1 `if a < b then return b end; return a`.
+			c.a.CMP(arm64.X9, arm64.X11)
+			c.a.BCond(arm64.GE, lMaxKeepA)
+			c.a.MOV(arm64.X9, arm64.X11)
+			c.a.Bind(lMaxKeepA)
+			c.a.B(lMaxStore)
+			// float, float: NaN -> cold; else `if a < b then return b end; return a` (preserves -0.0 vs +0.0).
+			c.a.Bind(lMaxFloat)
+			c.a.FMOVToF(arm64.D0, arm64.X9)
+			c.a.FMOVToF(arm64.D1, arm64.X11)
+			c.a.FCMP(arm64.D0, arm64.D1)
+			c.a.BCond(arm64.VS, c.cold(ipc))
+			c.a.BCond(arm64.GE, lMaxKeepAF)
+			c.a.MOV(arm64.X9, arm64.X11)
+			c.a.Bind(lMaxKeepAF)
+			c.a.Bind(lMaxStore)
+			c.storeReg(a, arm64.X9, arm64.X10)
+			if cArg == 0 {
+				c.a.LDR(arm64.X8, a64Ctx, jitCtxTh)
+				c.a.LDR(arm64.X12, a64Ctx, jitCtxBase)
+				c.a.ADDImm(arm64.X12, arm64.X12, uint32(a+1))
+				c.a.STR(arm64.X12, arm64.X8, jitThTop)
+			}
+			c.a.B(lDone)
+			c.a.Bind(lNotMax)
+		}
+		if cArg == 0 {
+			c.a.B(c.cold(ipc))
+			return
+		}
+	}
 	// Fast inline 1-byte string.sub(s, i, i) for b==4 && (cArg==2 || cArg==0).
 	if b == 4 && (cArg == 2 || cArg == 0) {
 		if c.callHints&hintSub != 0 {

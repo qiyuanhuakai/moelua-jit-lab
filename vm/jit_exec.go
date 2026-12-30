@@ -342,9 +342,10 @@ func (s *State) runJIT(th *Thread, entryDepth int) error {
 	ctx.helperNewTblBuf = thp.newTblBuf
 	ctx.helperCallSetMeta = thp.callSetMeta
 	ctx.helperGetFieldDict = thp.getFieldDict
-	ctx.sqrtIdx = s.natives.sqrtIdx
-	ctx.absIdx = s.natives.absIdx
+	ctx.sqrtIdx = uint32(s.natives.sqrtIdx)
+	ctx.absIdx = uint32(s.natives.absIdx)
 	ctx.floorIdx = uint32(s.natives.floorIdx)
+	ctx.maxIdx = uint32(s.natives.maxIdx)
 	ctx.assertIdx = s.natives.assertIdx
 	ctx.setMetaIdx = s.natives.setMetaIdx
 	ctx.pcallIdx = s.natives.pcallIdx
@@ -1076,8 +1077,9 @@ func (s *State) callSortCompJIT(th *Thread, c *sortJITCache, fn, a, b Value) (bo
 		c.ctx.helperNewTblBuf = thp.newTblBuf
 		c.ctx.helperCallSetMeta = thp.callSetMeta
 		c.ctx.helperGetFieldDict = thp.getFieldDict
-		c.ctx.sqrtIdx = s.natives.sqrtIdx
-		c.ctx.absIdx = s.natives.absIdx
+		c.ctx.sqrtIdx = uint32(s.natives.sqrtIdx)
+		c.ctx.absIdx = uint32(s.natives.absIdx)
+		c.ctx.maxIdx = uint32(s.natives.maxIdx)
 		c.ctx.assertIdx = s.natives.assertIdx
 		c.ctx.setMetaIdx = s.natives.setMetaIdx
 		c.ctx.pcallIdx = s.natives.pcallIdx

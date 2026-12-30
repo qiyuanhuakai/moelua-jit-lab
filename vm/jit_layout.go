@@ -82,6 +82,7 @@ type jitExecCtx struct {
 	sqrtIdx     uint32     // staticNative idx for math.sqrt (0 if unregistered)
 	absIdx      uint32     // staticNative idx for math.abs (0 if unregistered)
 	floorIdx    uint32     // staticNative idx for math.floor (0 if unregistered)
+	maxIdx      uint32     // staticNative idx for math.max (0 if unregistered)
 	assertIdx   uint32     // State-local descriptor for the original base assert
 	setMetaIdx  uint32     // State-local descriptor for the original base setmetatable
 	pcallIdx    uint32     // State-local descriptor for the original base pcall
@@ -177,6 +178,7 @@ const (
 	jitCtxAlgStatsPtr  = int32(unsafe.Offsetof(jitExecCtx{}.algStatsPtr))
 	jitCtxAbsIdx      = int32(unsafe.Offsetof(jitExecCtx{}.absIdx))
 	jitCtxFloorIdx    = int32(unsafe.Offsetof(jitExecCtx{}.floorIdx))
+	jitCtxMaxIdx      = int32(unsafe.Offsetof(jitExecCtx{}.maxIdx))
 	jitCtxArenaPtr    = int32(unsafe.Offsetof(jitExecCtx{}.arenaPtr))
 	jitCtxCollectorPtr = int32(unsafe.Offsetof(jitExecCtx{}.collectorPtr))
 	jitCtxLedgerPtr   = int32(unsafe.Offsetof(jitExecCtx{}.ledgerPtr))
