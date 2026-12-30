@@ -2857,8 +2857,30 @@ func matchFibRecurrenceA64(reg *ir.LoopRegion) (shiftVar, addVar int, ok bool) {
 	if idxUsedInBodyA64(reg) {
 		return 0, 0, false
 	}
+	// Classify kill-before-use non-live-out loop-local TInt temporaries vs state vars.
+	firstOp := make(map[int]ir.Op, len(reg.Vars))
+	for i := range blk.Insts {
+		in := &blk.Insts[i]
+		if in.Dead {
+			continue
+		}
+		if in.Op == ir.OpGetVar || in.Op == ir.OpSetVar {
+			vi := int(in.AuxIdx)
+			if _, seen := firstOp[vi]; !seen {
+				firstOp[vi] = in.Op
+			}
+		}
+	}
+	isTemp := make(map[int]bool, len(reg.Vars))
+	for i, lv := range reg.Vars {
+		if !lv.IsForIdx && lv.Type == ir.TInt && !lv.LiveOut && firstOp[i] == ir.OpSetVar {
+			isTemp[i] = true
+		}
+	}
 	getVarOf := make(map[ir.ValID]int, 4)
 	addOf := make(map[ir.ValID][2]int, 2)
+	tempGet := make(map[int]int, len(isTemp))
+	tempAdd := make(map[int][2]int, len(isTemp))
 	var setCount int
 	var sDst, sSrc, aDst int
 	var aPair [2]int
@@ -2873,7 +2895,17 @@ func matchFibRecurrenceA64(reg *ir.LoopRegion) (shiftVar, addVar int, ok bool) {
 			if vi < 0 || vi >= len(reg.Vars) || reg.Vars[vi].IsForIdx || reg.Vars[vi].Type != ir.TInt {
 				return 0, 0, false
 			}
-			getVarOf[in.ID] = vi
+			if isTemp[vi] {
+				if sv, ok := tempGet[vi]; ok {
+					getVarOf[in.ID] = sv
+				} else if ap, ok := tempAdd[vi]; ok {
+					addOf[in.ID] = ap
+				} else {
+					return 0, 0, false
+				}
+			} else {
+				getVarOf[in.ID] = vi
+			}
 		case ir.OpAddI:
 			v0, ok0 := getVarOf[in.Args[0]]
 			v1, ok1 := getVarOf[in.Args[1]]
@@ -2882,11 +2914,23 @@ func matchFibRecurrenceA64(reg *ir.LoopRegion) (shiftVar, addVar int, ok bool) {
 			}
 			addOf[in.ID] = [2]int{v0, v1}
 		case ir.OpSetVar:
-			setCount++
 			dst := int(in.AuxIdx)
 			if dst < 0 || dst >= len(reg.Vars) || reg.Vars[dst].IsForIdx || reg.Vars[dst].Type != ir.TInt {
 				return 0, 0, false
 			}
+			if isTemp[dst] {
+				delete(tempGet, dst)
+				delete(tempAdd, dst)
+				if sv, isGet := getVarOf[in.Args[0]]; isGet {
+					tempGet[dst] = sv
+				} else if ap, isAdd := addOf[in.Args[0]]; isAdd {
+					tempAdd[dst] = ap
+				} else {
+					return 0, 0, false
+				}
+				continue
+			}
+			setCount++
 			if sv, isGet := getVarOf[in.Args[0]]; isGet {
 				sDst, sSrc = dst, sv
 			} else if ap, isAdd := addOf[in.Args[0]]; isAdd {

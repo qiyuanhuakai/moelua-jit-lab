@@ -118,3 +118,87 @@ return run(%d,%d,%d,%d,%d,%d,%d)`, x0, y0, steps, a, b, c, d, e, f0)
 		}
 	}
 }
+
+func TestJITAlgR3TempLocalStepsAndGating(t *testing.T) {
+	cases := []struct {
+		name     string
+		src      string
+		wantExec bool
+	}{
+		{"temp_local_pos_and_neg_steps", `
+local function fib_pos(n)
+  local a, b = 0, 1
+  for i = 1, n, 1 do
+    local tmp = a + b
+    a = b
+    b = tmp
+  end
+  return a..":"..b
+end
+local function fib_neg(n)
+  local a, b = 0, 1
+  for i = n, 2, -1 do
+    local tmp = a + b
+    a = b
+    b = tmp
+  end
+  return a..":"..b
+end
+local function fib_nonzero(n)
+  local a, b = 5, 11
+  for i = n, 2, -1 do
+    local tmp = a + b
+    a = b
+    b = tmp
+  end
+  return a..":"..b
+end
+return fib_pos(0)..","..fib_pos(1)..","..fib_pos(200)..","..fib_neg(1)..","..fib_neg(2)..","..fib_nonzero(200)..","..fib_neg(100000)`, true},
+		{"temp_outer_dead_and_wraparound", `
+local function f(n)
+  local a, b, tmp = 9223372036854775807, (1<<63), 0
+  for i = n, 2, -1 do
+    tmp = a + b
+    a = b
+    b = tmp
+  end
+  return a..":"..b
+end
+return f(10000)`, true},
+		{"temp_liveout_rejected", `
+local function f(n)
+  local a, b, tmp = 0, 1, 0
+  for i = n, 2, -1 do
+    tmp = a + b
+    a = b
+    b = tmp
+  end
+  return a..":"..b..":"..tmp
+end
+return f(500)`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			puc := runPUCLua(t, tc.src)
+			interp, _ := runWithAlgFlags(t, tc.src, false, 0)
+			off, repOff := runWithAlgFlags(t, tc.src, true, ir.AlgTrace)
+			dry, repDry := runWithAlgFlags(t, tc.src, true, ir.AlgEnabled|ir.AlgR3LinRec2|ir.AlgDryRun|ir.AlgTrace)
+			on, repOn := runWithAlgFlags(t, tc.src, true, ir.AlgEnabled|ir.AlgR3LinRec2|ir.AlgTrace)
+			if interp != puc || off != puc || dry != puc || on != puc {
+				t.Fatalf("parity mismatch on %s:\n  puc=%q\n  interp=%q\n  off=%q\n  dry=%q\n  on=%q", tc.name, puc, interp, off, dry, on)
+			}
+			if repOff.R3.Emitted != 0 || repOff.R3.Executed != 0 {
+				t.Fatalf("%s: expected off emitted/executed=0, got %+v", tc.name, repOff.R3)
+			}
+			if repDry.R3.Emitted != 0 || repDry.R3.Executed != 0 {
+				t.Fatalf("%s: expected dry emitted/executed=0, got %+v", tc.name, repDry.R3)
+			}
+			if tc.wantExec && (repOn.R3.Emitted == 0 || repOn.R3.Executed == 0) {
+				t.Fatalf("%s: expected R3 emitted/executed>0, got %+v", tc.name, repOn.R3)
+			}
+			if !tc.wantExec && repOn.R3.Emitted != 0 {
+				t.Fatalf("%s: expected R3 emitted=0, got %+v", tc.name, repOn.R3)
+			}
+		})
+	}
+}

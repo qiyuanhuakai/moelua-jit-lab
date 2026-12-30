@@ -990,7 +990,7 @@ func AnalyzeAlgPlan(reg *LoopRegion, flags AlgFlags, sink *AlgReport) {
 			return
 		}
 	}
-	if len(reg.Vars) == 3 {
+	if len(reg.Vars) >= 3 {
 		if flags&AlgR3LinRec2 == 0 {
 			if sink != nil {
 				sink.RecordDecision(AlgDecision{EntryPC: reg.EntryPC, Kind: AlgR3LinRec2Recur, Reason: AlgRejectDisabled})
@@ -1562,9 +1562,28 @@ func tryAnalyzeR3(reg *LoopRegion, flags AlgFlags, sink *AlgReport, t0 time.Time
 		return false
 	}
 
+	blk := reg.Blocks[0]
+
+	// Classify loop vars: exactly 1 index var, any number of kill-before-use
+	// non-live-out loop-local TInt temporaries, and exactly 2 loop-carried TInt state vars.
+	firstOp := make(map[int]Op, len(reg.Vars))
+	for i := range blk.Insts {
+		in := &blk.Insts[i]
+		if in.Dead {
+			continue
+		}
+		if in.Op == OpGetVar || in.Op == OpSetVar {
+			vi := int(in.AuxIdx)
+			if _, seen := firstOp[vi]; !seen {
+				firstOp[vi] = in.Op
+			}
+		}
+	}
+
 	idxVar := -1
 	var stateVars [2]int
 	nState := 0
+	isTemp := make(map[int]bool, len(reg.Vars))
 	for i, lv := range reg.Vars {
 		if lv.IsForIdx {
 			if idxVar >= 0 {
@@ -1573,7 +1592,14 @@ func tryAnalyzeR3(reg *LoopRegion, flags AlgFlags, sink *AlgReport, t0 time.Time
 			idxVar = i
 			continue
 		}
-		if lv.Type != TInt || !lv.Written || lv.ZeroInit || nState >= 2 {
+		if lv.Type != TInt || !lv.Written {
+			return reject(AlgRejectStateShape)
+		}
+		if !lv.LiveOut && firstOp[i] == OpSetVar {
+			isTemp[i] = true
+			continue
+		}
+		if lv.ZeroInit || nState >= 2 {
 			return reject(AlgRejectStateShape)
 		}
 		stateVars[nState] = i
@@ -1600,7 +1626,6 @@ func tryAnalyzeR3(reg *LoopRegion, flags AlgFlags, sink *AlgReport, t0 time.Time
 		return reject(AlgRejectStateShape)
 	}
 
-	blk := reg.Blocks[0]
 	vals := make(map[ValID]lin2Form, len(blk.Insts))
 	lookup := func(id ValID) (lin2Form, AlgRejectReason) {
 		if lf, ok := vals[id]; ok {
@@ -1628,6 +1653,8 @@ func tryAnalyzeR3(reg *LoopRegion, flags AlgFlags, sink *AlgReport, t0 time.Time
 	// commuted expressions, and in-place sequential updates (e.g. x=x+y; y=y+x).
 	curX := lin2Form{xCoeff: invConst(1), yCoeff: invConst(0), iCoeff: invConst(0), cTerm: invConst(0)}
 	curY := lin2Form{xCoeff: invConst(0), yCoeff: invConst(1), iCoeff: invConst(0), cTerm: invConst(0)}
+	tempForm := make(map[int]lin2Form, len(isTemp))
+	tempSet := make(map[int]bool, len(isTemp))
 	var wroteX, wroteY bool
 
 	for i := range blk.Insts {
@@ -1646,6 +1673,11 @@ func tryAnalyzeR3(reg *LoopRegion, flags AlgFlags, sink *AlgReport, t0 time.Time
 				vals[in.ID] = curX
 			} else if vi == yVar {
 				vals[in.ID] = curY
+			} else if isTemp[vi] {
+				if !tempSet[vi] {
+					return reject(AlgRejectStateShape)
+				}
+				vals[in.ID] = tempForm[vi]
 			} else {
 				return reject(AlgRejectStateShape)
 			}
@@ -1769,6 +1801,9 @@ func tryAnalyzeR3(reg *LoopRegion, flags AlgFlags, sink *AlgReport, t0 time.Time
 			} else if dst == yVar {
 				curY = v
 				wroteY = true
+			} else if isTemp[dst] {
+				tempForm[dst] = v
+				tempSet[dst] = true
 			} else {
 				return reject(AlgRejectStateShape)
 			}
