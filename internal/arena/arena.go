@@ -1939,44 +1939,106 @@ func (a *Arena) FreeScratch(ref ObjRef) {
 	}
 }
 
+// FreeNoLedger releases ref to the Arena without updating the owning Ledger,
+// returning (liveFreed, metaFreed). Callers must subsequently apply non-zero
+// deltas via ApplyFreed (or batch metaFreed==0 liveFreed via ledger.subLiveFast)
+// before any code observes ledger stats or GC debt.
+func (a *Arena) FreeNoLedger(ref ObjRef) (liveFreed, metaFreed int64) {
+	if ref == NullRef {
+		return 0, 0
+	}
+	return a.freeRaw(ref)
+}
+
+// ApplyFreed records a previously deferred (liveFreed, metaFreed) release against
+// the owning Ledger, if any.
+func (a *Arena) ApplyFreed(liveFreed, metaFreed int64) {
+	if l := a.ledger; l != nil {
+		if metaFreed == 0 {
+			l.subLiveFast(liveFreed)
+		} else {
+			l.applyDelta(-liveFreed, -metaFreed, true)
+		}
+	}
+}
+
+//go:noinline
+func panicInvalidPage() { panic("arena: Free invalid page ref") }
+
+//go:noinline
+func panicInactivePage() { panic("arena: Free on inactive or empty page") }
+
+//go:noinline
+func panicInvalidSlot() { panic("arena: invalid or double-free slab slot") }
+
 func (a *Arena) freeRaw(ref ObjRef) (liveFreed, metaFreed int64) {
 	if ref == NullRef {
 		return 0, 0
 	}
 	if ref.IsLarge() {
-		idx := largeRefIndex(ref)
-		if idx == 0 || int(idx) >= len(a.largeSpans) {
-			panic("arena: Free invalid large ref")
-		}
-		span := &a.largeSpans[idx]
-		if span.base == nil {
-			panic("arena: double-free of large span")
-		}
-		liveFreed = int64(span.size)
-		owned := a.takeLargeOwned(idx)
-		a.allocBytes -= liveFreed
-		*span = largeSpan{nextFree: a.freeLarge}
-		a.freeLarge = idx
-		a.liveObjects--
-		a.activeLarge--
-		a.largeShrinkState = a.largeShrink.onFree(a.largeShrinkState, idx, int(a.activeLarge), cap(a.largeSpans), initLargeSpanCap)
-		droppedMeta := a.freeOwnedBuf(owned)
-		return liveFreed, droppedMeta
+		return a.freeRawLarge(ref)
 	}
 	pid, wordOff := splitPageRef(ref)
 	if pid == 0 || int(pid) >= len(a.pages) {
-		panic("arena: Free invalid page ref")
+		panicInvalidPage()
 	}
 	meta := &a.pageMeta[pid]
 	if !meta.active || meta.liveCount == 0 {
-		panic("arena: Free on inactive or empty page")
+		panicInactivePage()
 	}
-	liveFreed = a.clearSlabSlot(wordOff, meta)
+	cls := meta.class
+	cw := classWords[cls]
+	slotIdx := uint32((uint64(wordOff) * uint64(classWordsInv[cls])) >> 32)
+	bits := meta.liveBits
+	bi := slotIdx >> 6
+	bitMask := uint64(1) << (slotIdx & 63)
+	if wordOff >= meta.bumpOff || uint16(slotIdx)*cw != wordOff || bi >= uint32(len(bits)) {
+		panicInvalidSlot()
+	}
+	w := bits[bi]
+	if w&bitMask == 0 {
+		panicInvalidSlot()
+	}
+	bits[bi] = w &^ bitMask
+	meta.liveCount--
+	liveFreed = int64(cw) << AlignShift
+	a.allocBytes -= liveFreed
+	a.liveObjects--
 	if meta.liveCount > 0 {
-		a.pushFreeSlabSlot(ref, pid, wordOff, meta)
+		*(*ObjRef)(unsafe.Add(a.pagePtrs[pid], uintptr(wordOff)<<AlignShift)) = meta.freeHead
+		meta.freeHead = ref
+		if !meta.inAvail && (a.res == nil || a.pageOwnerID(pid) == a.curOwnerID()) {
+			a.linkAvail(pid)
+		}
 		return liveFreed, 0
 	}
+	return liveFreed, a.reclaimEmptyPage(pid, meta)
+}
 
+//go:noinline
+func (a *Arena) freeRawLarge(ref ObjRef) (liveFreed, metaFreed int64) {
+	idx := largeRefIndex(ref)
+	if idx == 0 || int(idx) >= len(a.largeSpans) {
+		panic("arena: Free invalid large ref")
+	}
+	span := &a.largeSpans[idx]
+	if span.base == nil {
+		panic("arena: double-free of large span")
+	}
+	liveFreed = int64(span.size)
+	owned := a.takeLargeOwned(idx)
+	a.allocBytes -= liveFreed
+	*span = largeSpan{nextFree: a.freeLarge}
+	a.freeLarge = idx
+	a.liveObjects--
+	a.activeLarge--
+	a.largeShrinkState = a.largeShrink.onFree(a.largeShrinkState, idx, int(a.activeLarge), cap(a.largeSpans), initLargeSpanCap)
+	droppedMeta := a.freeOwnedBuf(owned)
+	return liveFreed, droppedMeta
+}
+
+//go:noinline
+func (a *Arena) reclaimEmptyPage(pid uint32, meta *pageMeta) (metaFreed int64) {
 	a.unlinkAvail(pid)
 	buf := a.pages[pid]
 	shared := meta.sharedSlab
@@ -2055,7 +2117,7 @@ func (a *Arena) freeRaw(ref ObjRef) (liveFreed, metaFreed int64) {
 			}
 		}
 	}
-	return liveFreed, metaFreed
+	return metaFreed
 }
 
 func (a *Arena) clearSlabSlot(wordOff uint16, meta *pageMeta) int64 {
@@ -2231,6 +2293,21 @@ func (a *Arena) PtrFast(ref ObjRef) unsafe.Pointer {
 // Header returns the 8-byte GCHeader located at offset 0 of ref.
 func (a *Arena) Header(ref ObjRef) *GCHeader {
 	return (*GCHeader)(a.Ptr(ref))
+}
+
+// HeaderFast returns the 8-byte GCHeader located at offset 0 of a live slab or large ref
+// without bounds or active-page validation.
+func (a *Arena) HeaderFast(ref ObjRef) *GCHeader {
+	return (*GCHeader)(a.PtrFast(ref))
+}
+
+// slotSizeFromClass returns the exact byte capacity of a live GC object using its
+// cached GCHeader.Class, falling back to SlotSize only for dedicated large spans.
+func (a *Arena) slotSizeFromClass(ref ObjRef, cls uint8) int64 {
+	if cls != LargeClass {
+		return int64(classSizes[cls])
+	}
+	return int64(a.SlotSize(ref))
 }
 
 // As casts ref's 8-byte-aligned arena slot to *T.

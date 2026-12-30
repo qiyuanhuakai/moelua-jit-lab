@@ -95,7 +95,9 @@ func (s *State) initCollector() {
 		IsThread:          s.gcIsThread,
 		IsOpenUpval:       s.gcIsOpenUpval,
 		MarkLeaf:          s.gcMarkLeaf,
+		MarkAndClassify:   s.gcMarkAndClassify,
 		FreeObject:        s.gcFreeObject,
+		FreeObjectFast:    s.gcFreeObjectFast,
 		CanRunFinalizer:   s.gcCanRunFinalizer,
 		RunFinalizer:      s.gcRunFinalizer,
 		CheckSizes:        s.gcCheckSizes,
@@ -115,35 +117,111 @@ func (s *State) markValue(c *arena.Collector, v Value) {
 }
 
 func (s *State) gcIsThread(ref arena.ObjRef) bool {
-	return s.arena.Header(ref).Kind == gcKindThread
+	return s.arena.HeaderFast(ref).Kind == gcKindThread
 }
 
 func (s *State) gcIsOpenUpval(ref arena.ObjRef) bool {
-	if s.arena.Header(ref).Kind != gcKindUpvalue {
+	ptr := s.arena.PtrFast(ref)
+	if (*arena.GCHeader)(ptr).Kind != gcKindUpvalue {
 		return false
 	}
-	return arena.AsSmall[Upvalue](s.arena, ref).ownerRef != arena.NullRef
+	return (*Upvalue)(ptr).ownerRef != arena.NullRef
 }
 
 func (s *State) gcMarkLeaf(c *arena.Collector, ref arena.ObjRef) bool {
-	kind := s.arena.Header(ref).Kind
+	ptr := s.arena.PtrFast(ref)
+	kind := (*arena.GCHeader)(ptr).Kind
 	if kind <= gcKindLongStr {
 		return true
 	}
 	if kind < gcKindUpvalue {
 		return false
 	}
-	return s.gcMarkLeafSlow(c, ref, kind)
+	return s.gcMarkLeafSlow(c, ptr, kind)
+}
+
+func (s *State) gcMarkAndClassify(c *arena.Collector, ref arena.ObjRef, ptr unsafe.Pointer, hdr *arena.GCHeader) bool {
+	switch hdr.Kind {
+	case gcKindShortStr:
+		hdr.SetBlack()
+		return true
+	case gcKindTable:
+		t := (*Table)(ptr)
+		if t.arrRef != arena.NullRef || t.storageRef != arena.NullRef {
+			a := s.arena
+			var aux int64
+			if t.arrRef != arena.NullRef {
+				aux += int64(a.SlotSize(t.arrRef))
+			}
+			if t.storageRef != arena.NullRef {
+				aux += int64(a.SlotSize(t.storageRef))
+				if t.hdr.Flags&tblFlagHasHash != 0 {
+					h := arena.AsSmall[tableHash](a, t.storageRef)
+					if h.nodesRef != arena.NullRef {
+						aux += int64(a.SlotSize(h.nodesRef))
+					}
+				}
+			}
+			c.AddMarked(aux)
+		}
+		return false
+	case gcKindLongStr:
+		if hdr.Flags&strFlagExternal != 0 && (*LuaString)(ptr).extHandle() != arena.NullGoHandle {
+			c.AddMarked(externalStringGoBytes)
+		}
+		hdr.SetBlack()
+		return true
+	case gcKindClosure:
+		if aux := (*Closure)(ptr).externalUpvalsRef(); aux != arena.NullRef {
+			c.AddMarked(int64(s.arena.SlotSize(aux)))
+		}
+		return false
+	case gcKindUpvalue:
+		uv := (*Upvalue)(ptr)
+		s.markValue(c, uv.Get(s))
+		if uv.ownerRef != arena.NullRef {
+			hdr.SetGray()
+		} else {
+			hdr.SetBlack()
+		}
+		return true
+	case gcKindUserdata:
+		u := (*Userdata)(ptr)
+		a := s.arena
+		var aux int64
+		if u.uvalsRef != arena.NullRef {
+			aux += int64(a.SlotSize(u.uvalsRef))
+		}
+		if u.gcRefsRef != arena.NullRef {
+			aux += int64(a.SlotSize(u.gcRefsRef))
+		}
+		if aux > 0 {
+			c.AddMarked(aux)
+		}
+		if u.nUValues == 0 && u.nGCRefs == 0 {
+			if u.metaRef != arena.NullRef {
+				c.MarkObject(u.metaRef)
+			}
+			hdr.SetBlack()
+			return true
+		}
+		return false
+	default:
+		if aux := s.gcAuxBytesPtr(s.arena, ref, ptr, hdr); aux > 0 {
+			c.AddMarked(aux)
+		}
+		return false
+	}
 }
 
 //go:noinline
-func (s *State) gcMarkLeafSlow(c *arena.Collector, ref arena.ObjRef, kind uint8) bool {
+func (s *State) gcMarkLeafSlow(c *arena.Collector, ptr unsafe.Pointer, kind uint8) bool {
 	if kind == gcKindUpvalue {
-		s.markValue(c, arena.AsSmall[Upvalue](s.arena, ref).Get(s))
+		s.markValue(c, (*Upvalue)(ptr).Get(s))
 		return true
 	}
 	if kind == gcKindUserdata {
-		u := arena.AsSmall[Userdata](s.arena, ref)
+		u := (*Userdata)(ptr)
 		if u.nUValues == 0 && u.nGCRefs == 0 {
 			if u.metaRef != arena.NullRef {
 				c.MarkObject(u.metaRef)
@@ -155,30 +233,35 @@ func (s *State) gcMarkLeafSlow(c *arena.Collector, ref arena.ObjRef, kind uint8)
 }
 
 func (s *State) gcAuxBytes(a *arena.Arena, ref arena.ObjRef) int64 {
-	switch a.Header(ref).Kind {
+	ptr := a.PtrFast(ref)
+	return s.gcAuxBytesPtr(a, ref, ptr, (*arena.GCHeader)(ptr))
+}
+
+func (s *State) gcAuxBytesPtr(a *arena.Arena, ref arena.ObjRef, ptr unsafe.Pointer, hdr *arena.GCHeader) int64 {
+	switch hdr.Kind {
 	case gcKindLongStr:
-		if a.Header(ref).Flags&strFlagExternal != 0 && arena.AsSmall[LuaString](a, ref).extHandle() != arena.NullGoHandle {
+		if hdr.Flags&strFlagExternal != 0 && (*LuaString)(ptr).extHandle() != arena.NullGoHandle {
 			return externalStringGoBytes
 		}
 		return 0
 	case gcKindTable:
-		t := arena.AsSmall[Table](a, ref)
+		t := (*Table)(ptr)
 		var total int64
 		if t.arrRef != arena.NullRef {
 			total += int64(a.SlotSize(t.arrRef))
 		}
 		if t.storageRef != arena.NullRef {
 			total += int64(a.SlotSize(t.storageRef))
-		}
-		if t.hasHash() {
-			h := arena.AsSmall[tableHash](a, t.storageRef)
-			if h.nodesRef != arena.NullRef {
-				total += int64(a.SlotSize(h.nodesRef))
+			if t.hasHash() {
+				h := arena.AsSmall[tableHash](a, t.storageRef)
+				if h.nodesRef != arena.NullRef {
+					total += int64(a.SlotSize(h.nodesRef))
+				}
 			}
 		}
 		return total
 	case gcKindShape:
-		sh := arena.AsSmall[Shape](a, ref)
+		sh := (*Shape)(ptr)
 		var total int64
 		if sh.transRef != arena.NullRef {
 			total += int64(a.SlotSize(sh.transRef))
@@ -205,13 +288,13 @@ func (s *State) gcAuxBytes(a *arena.Arena, ref arena.ObjRef) int64 {
 		}
 		return total
 	case gcKindClosure:
-		cl := arena.AsSmall[Closure](a, ref)
+		cl := (*Closure)(ptr)
 		if aux := cl.externalUpvalsRef(); aux != arena.NullRef {
 			return int64(a.SlotSize(aux))
 		}
 		return 0
 	case gcKindNative:
-		an := arena.AsSmall[ArenaNative](a, ref)
+		an := (*ArenaNative)(ptr)
 		var total int64
 		if an.upvalsRef != arena.NullRef {
 			total += int64(a.SlotSize(an.upvalsRef))
@@ -221,7 +304,7 @@ func (s *State) gcAuxBytes(a *arena.Arena, ref arena.ObjRef) int64 {
 		}
 		return total
 	case gcKindUserdata:
-		u := arena.AsSmall[Userdata](a, ref)
+		u := (*Userdata)(ptr)
 		var total int64
 		if u.uvalsRef != arena.NullRef {
 			total += int64(a.SlotSize(u.uvalsRef))
@@ -231,7 +314,7 @@ func (s *State) gcAuxBytes(a *arena.Arena, ref arena.ObjRef) int64 {
 		}
 		return total
 	case gcKindThread:
-		th := arena.AsSmall[Thread](a, ref)
+		th := (*Thread)(ptr)
 		var total int64
 		if th.stackRef != arena.NullRef {
 			total += int64(a.SlotSize(th.stackRef))
@@ -244,7 +327,7 @@ func (s *State) gcAuxBytes(a *arena.Arena, ref arena.ObjRef) int64 {
 		}
 		return total
 	case gcKindProto:
-		ap := arena.AsSmall[ArenaProto](a, ref)
+		ap := (*ArenaProto)(ptr)
 		var total int64
 		if ap.constsRef != arena.NullRef {
 			total += int64(a.SlotSize(ap.constsRef))
@@ -369,11 +452,12 @@ func (s *State) weakModeOf(t *Table) (weakK, weakV bool) {
 
 func (s *State) gcTraverse(c *arena.Collector, ref arena.ObjRef) int64 {
 	a := s.arena
-	switch a.Header(ref).Kind {
+	ptr := a.PtrFast(ref)
+	switch (*arena.GCHeader)(ptr).Kind {
 	case gcKindTable:
-		return s.gcTraverseTable(c, arena.AsSmall[Table](a, ref))
+		return s.gcTraverseTable(c, (*Table)(ptr))
 	case gcKindShape:
-		sh := arena.AsSmall[Shape](a, ref)
+		sh := (*Shape)(ptr)
 		if sh.parentRef != arena.NullRef {
 			c.MarkObject(sh.parentRef)
 		}
@@ -383,7 +467,7 @@ func (s *State) gcTraverse(c *arena.Collector, ref arena.ObjRef) int64 {
 		s.markValue(c, sh.keyVal)
 		return 1
 	case gcKindClosure:
-		cl := arena.AsSmall[Closure](a, ref)
+		cl := (*Closure)(ptr)
 		if cl.protoRef != arena.NullRef {
 			c.MarkObject(cl.protoRef)
 		}
@@ -395,14 +479,14 @@ func (s *State) gcTraverse(c *arena.Collector, ref arena.ObjRef) int64 {
 		}
 		return int64(1 + len(ups))
 	case gcKindNative:
-		an := arena.AsSmall[ArenaNative](a, ref)
+		an := (*ArenaNative)(ptr)
 		ups := an.upvalsSlice(a)
 		for _, v := range ups {
 			s.markValue(c, v)
 		}
 		return int64(1 + len(ups))
 	case gcKindUserdata:
-		u := arena.AsSmall[Userdata](a, ref)
+		u := (*Userdata)(ptr)
 		if u.metaRef != arena.NullRef {
 			c.MarkObject(u.metaRef)
 		}
@@ -416,9 +500,9 @@ func (s *State) gcTraverse(c *arena.Collector, ref arena.ObjRef) int64 {
 		}
 		return int64(1 + len(uvals) + len(grefs))
 	case gcKindThread:
-		return s.gcTraverseThread(c, arena.AsSmall[Thread](a, ref))
+		return s.gcTraverseThread(c, (*Thread)(ptr))
 	case gcKindProto:
-		ap := arena.AsSmall[ArenaProto](a, ref)
+		ap := (*ArenaProto)(ptr)
 		if ap.constsRef != arena.NullRef {
 			consts := arena.SliceFast[Value](a, ap.constsRef, 0, int(ap.nConsts))
 			for _, v := range consts {
@@ -1024,22 +1108,160 @@ func (s *State) releaseInternalUserdataData(h arena.GoHandle) {
 	}
 }
 
-func (s *State) gcFreeObject(a *arena.Arena, ref arena.ObjRef) {
-	switch a.Header(ref).Kind {
+func (s *State) gcFreeObjectFast(a *arena.Arena, ref arena.ObjRef, ptr unsafe.Pointer, hdr *arena.GCHeader) (int64, bool) {
+	var freed int64
+	switch hdr.Kind {
+	case gcKindTable:
+		t := (*Table)(ptr)
+		if t.arrRef != arena.NullRef {
+			if live, meta := a.FreeNoLedger(t.arrRef); meta == 0 {
+				freed += live
+			} else {
+				a.ApplyFreed(live, meta)
+			}
+		}
+		if t.storageRef != arena.NullRef {
+			if t.hdr.Flags&tblFlagHasHash != 0 {
+				h := arena.AsSmall[tableHash](a, t.storageRef)
+				if h.nodesRef != arena.NullRef {
+					if live, meta := a.FreeNoLedger(h.nodesRef); meta == 0 {
+						freed += live
+					} else {
+						a.ApplyFreed(live, meta)
+					}
+				}
+			}
+			if live, meta := a.FreeNoLedger(t.storageRef); meta == 0 {
+				freed += live
+			} else {
+				a.ApplyFreed(live, meta)
+			}
+		}
+		if live, meta := a.FreeNoLedger(ref); meta == 0 {
+			freed += live
+		} else {
+			a.ApplyFreed(live, meta)
+		}
+		return freed, true
 	case gcKindShortStr:
-		ls := arena.AsSmall[LuaString](a, ref)
+		s.intern.unlinkBucket(ref, (*LuaString)(ptr).Hash)
+		if live, meta := a.FreeNoLedger(ref); meta == 0 {
+			return live, true
+		} else {
+			a.ApplyFreed(live, meta)
+			return 0, true
+		}
+	case gcKindClosure:
+		if aux := (*Closure)(ptr).externalUpvalsRef(); aux != arena.NullRef {
+			if live, meta := a.FreeNoLedger(aux); meta == 0 {
+				freed += live
+			} else {
+				a.ApplyFreed(live, meta)
+			}
+		}
+		if live, meta := a.FreeNoLedger(ref); meta == 0 {
+			freed += live
+		} else {
+			a.ApplyFreed(live, meta)
+		}
+		return freed, true
+	case gcKindUpvalue:
+		if uv := (*Upvalue)(ptr); uv.ownerRef != arena.NullRef {
+			uv.unlinkOpen(a)
+		}
+		if live, meta := a.FreeNoLedger(ref); meta == 0 {
+			return live, true
+		} else {
+			a.ApplyFreed(live, meta)
+			return 0, true
+		}
+	case gcKindLongStr:
+		if hdr.Flags&strFlagExternal != 0 {
+			return 0, false
+		}
+		if live, meta := a.FreeNoLedger(ref); meta == 0 {
+			return live, true
+		} else {
+			a.ApplyFreed(live, meta)
+			return 0, true
+		}
+	case gcKindShape:
+		sh := (*Shape)(ptr)
+		if sh.transRef != arena.NullRef {
+			if h := arena.AsSmall[tableHash](a, sh.transRef); h.nodesRef != arena.NullRef {
+				if live, meta := a.FreeNoLedger(h.nodesRef); meta == 0 {
+					freed += live
+				} else {
+					a.ApplyFreed(live, meta)
+				}
+			}
+			if live, meta := a.FreeNoLedger(sh.transRef); meta == 0 {
+				freed += live
+			} else {
+				a.ApplyFreed(live, meta)
+			}
+		}
+		if sh.indexRef != arena.NullRef {
+			if live, meta := a.FreeNoLedger(sh.indexRef); meta == 0 {
+				freed += live
+			} else {
+				a.ApplyFreed(live, meta)
+			}
+		}
+		if live, meta := a.FreeNoLedger(ref); meta == 0 {
+			freed += live
+		} else {
+			a.ApplyFreed(live, meta)
+		}
+		return freed, true
+	case gcKindNative:
+		an := (*ArenaNative)(ptr)
+		if an.hdr.Flags&natFlagStaticDesc == 0 && an.goRef != arena.NullGoHandle && s.goRefs != nil {
+			return 0, false
+		}
+		if an.upvalsRef != arena.NullRef {
+			if live, meta := a.FreeNoLedger(an.upvalsRef); meta == 0 {
+				freed += live
+			} else {
+				a.ApplyFreed(live, meta)
+			}
+		}
+		if an.upvalIDsRef != arena.NullRef {
+			if live, meta := a.FreeNoLedger(an.upvalIDsRef); meta == 0 {
+				freed += live
+			} else {
+				a.ApplyFreed(live, meta)
+			}
+		}
+		if live, meta := a.FreeNoLedger(ref); meta == 0 {
+			freed += live
+		} else {
+			a.ApplyFreed(live, meta)
+		}
+		return freed, true
+	default:
+		return 0, false
+	}
+}
+
+func (s *State) gcFreeObject(a *arena.Arena, ref arena.ObjRef) {
+	ptr := a.PtrFast(ref)
+	hdr := (*arena.GCHeader)(ptr)
+	switch hdr.Kind {
+	case gcKindShortStr:
+		ls := (*LuaString)(ptr)
 		s.intern.unlinkBucket(ref, ls.Hash)
 		a.Free(ref)
 	case gcKindLongStr:
-		if a.Header(ref).Flags&strFlagExternal != 0 {
-			data, rel := s.detachExternalString(arena.AsSmall[LuaString](a, ref))
+		if hdr.Flags&strFlagExternal != 0 {
+			data, rel := s.detachExternalString((*LuaString)(ptr))
 			a.Free(ref)
 			invokeExtRelease(s, data, rel)
 		} else {
 			a.Free(ref)
 		}
 	case gcKindTable:
-		t := arena.AsSmall[Table](a, ref)
+		t := (*Table)(ptr)
 		if t.arrRef != arena.NullRef {
 			a.Free(t.arrRef)
 		}
@@ -1054,7 +1276,7 @@ func (s *State) gcFreeObject(a *arena.Arena, ref arena.ObjRef) {
 		}
 		a.Free(ref)
 	case gcKindShape:
-		sh := arena.AsSmall[Shape](a, ref)
+		sh := (*Shape)(ptr)
 		if sh.transRef != arena.NullRef {
 			if h := arena.AsSmall[tableHash](a, sh.transRef); h.nodesRef != arena.NullRef {
 				a.Free(h.nodesRef)
@@ -1066,19 +1288,19 @@ func (s *State) gcFreeObject(a *arena.Arena, ref arena.ObjRef) {
 		}
 		a.Free(ref)
 	case gcKindClosure:
-		cl := arena.AsSmall[Closure](a, ref)
+		cl := (*Closure)(ptr)
 		if aux := cl.externalUpvalsRef(); aux != arena.NullRef {
 			a.Free(aux)
 		}
 		a.Free(ref)
 	case gcKindUpvalue:
-		uv := arena.AsSmall[Upvalue](a, ref)
+		uv := (*Upvalue)(ptr)
 		if uv.ownerRef != arena.NullRef {
 			uv.unlinkOpen(a)
 		}
 		a.Free(ref)
 	case gcKindNative:
-		an := arena.AsSmall[ArenaNative](a, ref)
+		an := (*ArenaNative)(ptr)
 		if an.upvalsRef != arena.NullRef {
 			a.Free(an.upvalsRef)
 		}
@@ -1090,7 +1312,7 @@ func (s *State) gcFreeObject(a *arena.Arena, ref arena.ObjRef) {
 		}
 		a.Free(ref)
 	case gcKindUserdata:
-		u := arena.AsSmall[Userdata](a, ref)
+		u := (*Userdata)(ptr)
 		for i := range s.stdRefs {
 			if ref == s.stdRefs[i] {
 				s.stdRefs[i] = arena.NullRef
@@ -1113,7 +1335,7 @@ func (s *State) gcFreeObject(a *arena.Arena, ref arena.ObjRef) {
 		}
 		a.Free(ref)
 	case gcKindThread:
-		th := arena.AsSmall[Thread](a, ref)
+		th := (*Thread)(ptr)
 		th.closeUpvals(s, 0)
 		if th.stackRef != arena.NullRef {
 			a.Free(th.stackRef)
@@ -1134,7 +1356,7 @@ func (s *State) gcFreeObject(a *arena.Arena, ref arena.ObjRef) {
 		}
 		a.Free(ref)
 	case gcKindProto:
-		ap := arena.AsSmall[ArenaProto](a, ref)
+		ap := (*ArenaProto)(ptr)
 		if ap.icRef != arena.NullRef {
 			ics := arena.SliceFast[ICEntry](a, ap.icRef, 0, int(ap.nIC))
 			for i := range ics {
@@ -1241,13 +1463,14 @@ func (s *State) gcRunFinalizer(_ *arena.Collector, ref arena.ObjRef) bool {
 		obj Value
 		mt  *Table
 	)
-	switch s.arena.Header(ref).Kind {
+	ptr := s.arena.PtrFast(ref)
+	switch (*arena.GCHeader)(ptr).Kind {
 	case gcKindTable:
-		t := arena.AsSmall[Table](s.arena, ref)
+		t := (*Table)(ptr)
 		obj = TableValue(t)
 		mt = t.Metatable(s)
 	case gcKindUserdata:
-		u := arena.AsSmall[Userdata](s.arena, ref)
+		u := (*Userdata)(ptr)
 		obj = UserdataValue(u)
 		mt = s.UserdataMeta(u)
 	default:

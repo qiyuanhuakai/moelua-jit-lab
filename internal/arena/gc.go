@@ -169,6 +169,17 @@ type Callbacks struct {
 	// owned by ref, and frees ref from the Arena. If nil, Collector calls a.Free(ref) directly.
 	FreeObject func(a *Arena, ref ObjRef)
 
+	// MarkAndClassify optionally replaces AuxBytes + MarkLeaf + IsOpenUpval in a single call
+	// when marking ref (already resolved to ptr and hdr). Return true if ref was fully handled
+	// (caller must NOT push ref onto c.gray).
+	MarkAndClassify func(c *Collector, ref ObjRef, ptr unsafe.Pointer, hdr *GCHeader) bool
+
+	// FreeObjectFast optionally frees dead object ref (already resolved to ptr and hdr)
+	// without immediately updating the Ledger. Return (liveFreed, true) to let the caller
+	// batch Ledger updates, or (0, false) to have the caller flush pending Ledger updates
+	// and fall back to FreeObject.
+	FreeObjectFast func(a *Arena, ref ObjRef, ptr unsafe.Pointer, hdr *GCHeader) (liveFreed int64, handled bool)
+
 	// CanRunFinalizer optionally verifies before popping an entry from tobefnz that the VM
 	// has sufficient C-call depth, CallFrames, and Lua stack slots (matching ldo.c:luaD_checkminstack).
 	// Checked during normal/generational GC cycles; bypassed during FreeAll on State.Close.
@@ -344,13 +355,13 @@ func (c *Collector) UnlinkAllGC(pred func(ObjRef) bool) {
 	var prev ObjRef
 	a := c.arena
 	for cur := c.allgc; cur != NullRef; {
-		hdr := a.Header(cur)
+		hdr := a.HeaderFast(cur)
 		next := hdr.Next
 		if pred(cur) {
 			if prev == NullRef {
 				c.allgc = next
 			} else {
-				a.Header(prev).Next = next
+				a.HeaderFast(prev).Next = next
 			}
 			hdr.Next = NullRef
 		} else {
@@ -577,13 +588,21 @@ func (c *Collector) linkNewGCObject(ref ObjRef, hdr *GCHeader, cls uint8, need i
 	return ref
 }
 
+// AddMarked adds auxiliary owned bytes to the collector's marked-byte counter
+// during MarkAndClassify callbacks.
+func (c *Collector) AddMarked(bytes int64) {
+	if bytes > 0 {
+		c.gcMarked += bytes
+	}
+}
+
 // Fix moves the most recently allocated object (must be at the head of allgc) onto fixedgc
 // so it is never swept until FreeAll() (matching luaC_fix).
 func (c *Collector) Fix(ref ObjRef) {
 	if ref == NullRef || c.allgc != ref {
 		return
 	}
-	hdr := c.arena.Header(ref)
+	hdr := c.arena.HeaderFast(ref)
 	c.allgc = hdr.Next
 	hdr.SetGray()
 	hdr.SetAge(AgeOld)
@@ -593,10 +612,15 @@ func (c *Collector) Fix(ref ObjRef) {
 
 // MarkObject reports whether it marked a previously white object.
 func (c *Collector) MarkObject(ref ObjRef) bool {
-	if !c.IsWhite(ref) {
+	if ref == NullRef {
 		return false
 	}
-	c.reallyMarkObject(ref)
+	ptr := c.arena.PtrFast(ref)
+	hdr := (*GCHeader)(ptr)
+	if !hdr.IsWhite() {
+		return false
+	}
+	c.reallyMarkObjectPtr(ref, ptr, hdr)
 	return true
 }
 
@@ -611,8 +635,21 @@ func (c *Collector) link(ref ObjRef, head *ObjRef) {
 }
 
 func (c *Collector) reallyMarkObject(ref ObjRef) {
-	hdr := c.arena.Header(ref)
-	c.gcMarked += int64(c.arena.SlotSize(ref))
+	ptr := c.arena.PtrFast(ref)
+	c.reallyMarkObjectPtr(ref, ptr, (*GCHeader)(ptr))
+}
+
+func (c *Collector) reallyMarkObjectPtr(ref ObjRef, ptr unsafe.Pointer, hdr *GCHeader) {
+	c.gcMarked += c.arena.slotSizeFromClass(ref, hdr.Class)
+	if c.cb.MarkAndClassify != nil {
+		if c.cb.MarkAndClassify(c, ref, ptr, hdr) {
+			return
+		}
+		obj := (*WorkHeader)(ptr)
+		obj.SetGray()
+		obj.link, c.gray = c.gray, ref
+		return
+	}
 	if c.cb.AuxBytes != nil {
 		if aux := c.cb.AuxBytes(c.arena, ref); aux > 0 {
 			c.gcMarked += aux
@@ -626,7 +663,9 @@ func (c *Collector) reallyMarkObject(ref ObjRef) {
 		}
 		return
 	}
-	c.link(ref, &c.gray)
+	obj := (*WorkHeader)(ptr)
+	obj.SetGray()
+	obj.link, c.gray = c.gray, ref
 }
 
 // A weak table or thread may have already linked itself during traversal.
@@ -649,7 +688,7 @@ func (c *Collector) MarkGrayAgain(ref ObjRef) {
 	if ref == NullRef {
 		return
 	}
-	hdr := c.arena.Header(ref)
+	hdr := c.arena.HeaderFast(ref)
 	if hdr.IsGray() {
 		return
 	}
@@ -720,7 +759,7 @@ func (c *Collector) BarrierBack(tbl ObjRef) {
 	if tbl == NullRef {
 		return
 	}
-	hdr := c.arena.Header(tbl)
+	hdr := c.arena.HeaderFast(tbl)
 	if !hdr.IsBlack() {
 		return
 	}
@@ -741,7 +780,7 @@ func (c *Collector) RegisterFinalizer(ref ObjRef) {
 	if ref == NullRef || c.closing {
 		return
 	}
-	hdr := c.arena.Header(ref)
+	hdr := c.arena.HeaderFast(ref)
 	if hdr.IsFinalized() {
 		return
 	}
@@ -761,7 +800,7 @@ func (c *Collector) RegisterFinalizer(ref ObjRef) {
 			break
 		}
 		prev = cur
-		cur = c.arena.Header(cur).Next
+		cur = c.arena.HeaderFast(cur).Next
 	}
 	if !found {
 		return
@@ -773,7 +812,7 @@ func (c *Collector) RegisterFinalizer(ref ObjRef) {
 	if prev == NullRef {
 		c.allgc = hdr.Next
 	} else {
-		c.arena.Header(prev).Next = hdr.Next
+		c.arena.HeaderFast(prev).Next = hdr.Next
 	}
 	hdr.Next = c.finobj
 	c.finobj = ref
@@ -867,7 +906,7 @@ func (c *Collector) convergeEphemerons() {
 func (c *Collector) separateToBeFnz(all bool) {
 	// Find tail of tobefnz to append newly separated objects while preserving LIFO order.
 	var tail ObjRef
-	for cur := c.tobefnz; cur != NullRef; cur = c.arena.Header(cur).Next {
+	for cur := c.tobefnz; cur != NullRef; cur = c.arena.HeaderFast(cur).Next {
 		tail = cur
 	}
 	limit := c.finobjold1
@@ -877,7 +916,7 @@ func (c *Collector) separateToBeFnz(all bool) {
 	var prev ObjRef
 	cur := c.finobj
 	for cur != limit && cur != NullRef {
-		hdr := c.arena.Header(cur)
+		hdr := c.arena.HeaderFast(cur)
 		next := hdr.Next
 		if !all && !hdr.IsWhite() {
 			prev = cur
@@ -896,13 +935,13 @@ func (c *Collector) separateToBeFnz(all bool) {
 		if prev == NullRef {
 			c.finobj = next
 		} else {
-			c.arena.Header(prev).Next = next
+			c.arena.HeaderFast(prev).Next = next
 		}
 		hdr.Next = NullRef
 		if tail == NullRef {
 			c.tobefnz = cur
 		} else {
-			c.arena.Header(tail).Next = cur
+			c.arena.HeaderFast(tail).Next = cur
 		}
 		tail = cur
 		cur = next
@@ -910,7 +949,7 @@ func (c *Collector) separateToBeFnz(all bool) {
 }
 
 func (c *Collector) markBeingFnz() {
-	for cur := c.tobefnz; cur != NullRef; cur = c.arena.Header(cur).Next {
+	for cur := c.tobefnz; cur != NullRef; cur = c.arena.HeaderFast(cur).Next {
 		c.MarkObject(cur)
 	}
 }
@@ -984,28 +1023,53 @@ func (c *Collector) listHeadPtr(listID uint8) *ObjRef {
 func (c *Collector) sweepListStep(listID uint8, prev ObjRef, count int) (ObjRef, bool) {
 	ow := c.OtherWhite()
 	cw := c.currentWhite
+	a := c.arena
 	// Keep the incoming link only for this step. It belongs to the list
 	// head or a surviving object, never to the object being freed.
 	ptr := c.listHeadPtr(listID)
 	if prev != NullRef {
-		ptr = &c.arena.Header(prev).Next
+		ptr = &a.HeaderFast(prev).Next
 	}
 	if ptr == nil {
 		return NullRef, true
 	}
+	pagePtrs := a.pagePtrs
+	freeFast := c.cb.FreeObjectFast
+	l := a.ledger
+	var batchLive int64
 	for count > 0 && *ptr != NullRef {
 		cur := *ptr
-		hdr := AsFast[GCHeader](c.arena, cur)
+		var curPtr unsafe.Pointer
+		if !cur.IsLarge() {
+			curPtr = PtrInPages(pagePtrs, cur)
+		} else {
+			curPtr = a.PtrFast(cur)
+		}
+		hdr := (*GCHeader)(curPtr)
 		if hdr.IsDead(ow) {
 			*ptr = hdr.Next
+			if freeFast != nil {
+				if freed, batched := freeFast(a, cur, curPtr, hdr); batched {
+					batchLive += freed
+					count--
+					continue
+				}
+			}
+			if batchLive > 0 && l != nil {
+				l.subLiveFast(batchLive)
+				batchLive = 0
+			}
 			c.freeObj(cur)
+			pagePtrs = a.pagePtrs
 		} else {
-			hdr.SetWhite(cw)
-			hdr.SetAge(AgeNew)
+			hdr.Mark = (hdr.Mark &^ (MarkColorMask | AgeMask)) | cw
 			prev = cur
 			ptr = &hdr.Next
 		}
 		count--
+	}
+	if batchLive > 0 && l != nil {
+		l.subLiveFast(batchLive)
 	}
 	if *ptr == NullRef {
 		return NullRef, true
@@ -1061,7 +1125,7 @@ func (c *Collector) sweepStep(nextState GCState, nextList uint8, fast bool) {
 
 func (c *Collector) popFinalizer() ObjRef {
 	ref := c.tobefnz
-	hdr := c.arena.Header(ref)
+	hdr := c.arena.HeaderFast(ref)
 	c.tobefnz = hdr.Next
 	hdr.Next = c.allgc
 	c.allgc = ref
@@ -1141,28 +1205,49 @@ func (c *Collector) sweep2Old(head *ObjRef) {
 func (c *Collector) sweepGen(head *ObjRef, startPrev ObjRef, limit ObjRef, firstOld1 *ObjRef, addedOld *int64) ObjRef {
 	prev := startPrev
 	cw := c.currentWhite
+	a := c.arena
 	if prev != NullRef {
-		head = &c.arena.Header(prev).Next
+		head = &a.HeaderFast(prev).Next
 	}
+	pagePtrs := a.pagePtrs
+	freeFast := c.cb.FreeObjectFast
+	l := a.ledger
+	var batchLive int64
 	for *head != limit && *head != NullRef {
 		cur := *head
-		hdr := AsFast[GCHeader](c.arena, cur)
+		var curPtr unsafe.Pointer
+		if !cur.IsLarge() {
+			curPtr = PtrInPages(pagePtrs, cur)
+		} else {
+			curPtr = a.PtrFast(cur)
+		}
+		hdr := (*GCHeader)(curPtr)
 		if hdr.IsWhite() {
 			*head = hdr.Next
+			if freeFast != nil {
+				if freed, batched := freeFast(a, cur, curPtr, hdr); batched {
+					batchLive += freed
+					continue
+				}
+			}
+			if batchLive > 0 && l != nil {
+				l.subLiveFast(batchLive)
+				batchLive = 0
+			}
 			c.freeObj(cur)
+			pagePtrs = a.pagePtrs
 			continue
 		}
 		age := hdr.Age()
 		if age == AgeNew {
-			hdr.SetWhite(cw)
-			hdr.SetAge(AgeSurvival)
+			hdr.Mark = (hdr.Mark &^ (MarkColorMask | AgeMask)) | cw | (AgeSurvival << AgeShift)
 		} else {
 			nextAge := genNextAge[age]
 			hdr.SetAge(nextAge)
 			if nextAge == AgeOld1 {
-				*addedOld += int64(c.arena.SlotSize(cur))
+				*addedOld += a.slotSizeFromClass(cur, hdr.Class)
 				if c.cb.AuxBytes != nil {
-					if aux := c.cb.AuxBytes(c.arena, cur); aux > 0 {
+					if aux := c.cb.AuxBytes(a, cur); aux > 0 {
 						*addedOld += aux
 					}
 				}
@@ -1174,6 +1259,9 @@ func (c *Collector) sweepGen(head *ObjRef, startPrev ObjRef, limit ObjRef, first
 		prev = cur
 		head = &hdr.Next
 	}
+	if batchLive > 0 && l != nil {
+		l.subLiveFast(batchLive)
+	}
 	return prev
 }
 
@@ -1181,7 +1269,7 @@ func (c *Collector) nextOf(head ObjRef, prev ObjRef) ObjRef {
 	if prev == NullRef {
 		return head
 	}
-	return c.arena.Header(prev).Next
+	return c.arena.HeaderFast(prev).Next
 }
 
 func (c *Collector) correctGrayLists() {
@@ -1214,14 +1302,17 @@ func (c *Collector) correctGrayLists() {
 }
 
 func (c *Collector) markOld(from, to ObjRef) {
-	for cur := from; cur != to && cur != NullRef; cur = c.arena.Header(cur).Next {
-		hdr := c.arena.Header(cur)
+	for cur := from; cur != to && cur != NullRef; {
+		ptr := c.arena.PtrFast(cur)
+		hdr := (*GCHeader)(ptr)
+		next := hdr.Next
 		if hdr.Age() == AgeOld1 {
 			hdr.SetAge(AgeOld)
 			if hdr.IsBlack() {
-				c.reallyMarkObject(cur)
+				c.reallyMarkObjectPtr(cur, ptr, hdr)
 			}
 		}
+		cur = next
 	}
 }
 
@@ -1657,7 +1748,7 @@ func (c *Collector) FreeAll() {
 	freeList := func(head *ObjRef) {
 		for *head != NullRef {
 			cur := *head
-			*head = c.arena.Header(cur).Next
+			*head = c.arena.HeaderFast(cur).Next
 			c.freeObj(cur)
 		}
 	}
