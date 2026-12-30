@@ -2680,15 +2680,8 @@ func (c *x64Baseline) emitClosure(ipc int, w bytecode.Instruction) {
 		c.a.JMP(c.cold(ipc))
 		return
 	}
-	nStack := 0
-	for _, ud := range sub.Upvalues {
-		if ud.InStack != 0 {
-			nStack++
-		}
-	}
 	clCls, clNeed, clWords, clWordsInv := arena.ClassInfo(int(jitClSize) + nUpvals*4)
 	uvCls, uvNeed, uvWords, uvWordsInv := arena.ClassInfo(int(jitUvSize))
-	totalNeed := clNeed + nStack*uvNeed
 
 	// Guard fast JIT alloc enabled and GC debt headroom.
 	c.a.MOVQLoad(amd64.RSI, amd64.BaseDisp(x64Ctx, jitCtxArenaPtr))
@@ -2696,7 +2689,6 @@ func (c *x64Baseline) emitClosure(ipc int, w bytecode.Instruction) {
 	c.a.JCC(amd64.E, c.cold(ipc))
 	c.a.MOVQLoad(amd64.R8, amd64.BaseDisp(x64Ctx, jitCtxCollectorPtr))
 	c.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(amd64.R8, arena.JITOffCollectorDebtThresh))
-	c.a.SUBQImm(amd64.RAX, int32(totalNeed))
 	c.a.CMPQMem(amd64.RAX, amd64.BaseDisp(amd64.R8, arena.JITOffCollectorDebt))
 	c.a.JCC(amd64.LE, c.cold(ipc))
 
@@ -2870,7 +2862,6 @@ func (c *x64Baseline) emitNewTblSmallHelper() {
 	c.a.JCC(amd64.E, lFail)
 	c.a.MOVQLoad(amd64.R8, amd64.BaseDisp(x64Ctx, jitCtxCollectorPtr))
 	c.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(amd64.R8, arena.JITOffCollectorDebtThresh))
-	c.a.SUBQImm(amd64.RAX, int32(tblNeed))
 	c.a.CMPQMem(amd64.RAX, amd64.BaseDisp(amd64.R8, arena.JITOffCollectorDebt))
 	c.a.JCC(amd64.LE, lFail)
 
@@ -2997,8 +2988,6 @@ func (c *x64Baseline) emitNewTblBufHelper() {
 	c.a.JCC(amd64.E, lFail)
 	c.a.MOVQLoad(amd64.R8, amd64.BaseDisp(x64Ctx, jitCtxCollectorPtr))
 	c.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(amd64.R8, arena.JITOffCollectorDebtThresh))
-	c.a.SUBQImm(amd64.RAX, int32(tblNeed))
-	c.a.SUBQMem(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+8))
 	c.a.CMPQMem(amd64.RAX, amd64.BaseDisp(amd64.R8, arena.JITOffCollectorDebt))
 	c.a.JCC(amd64.LE, lFail)
 
