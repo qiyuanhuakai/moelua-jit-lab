@@ -535,25 +535,31 @@ func clearDeadKey(nd *hashNode) {
 
 func (s *State) gcTraverseTable(c *arena.Collector, t *Table) int64 {
 	a := s.arena
+	pagePtrs := a.PagePtrs()
 	if t.shapeRef != arena.NullRef {
-		c.MarkObject(t.shapeRef)
+		c.MarkRefFast(t.shapeRef, pagePtrs)
 	}
+	var weakK, weakV bool
 	if t.metaRef != arena.NullRef {
-		c.MarkObject(t.metaRef)
+		c.MarkRefFast(t.metaRef, pagePtrs)
+		weakK, weakV = s.weakModeOf(t)
 	}
 	var work int64 = 1
-	weakK, weakV := s.weakModeOf(t)
 	if !weakK && !weakV {
 		if t.arrKind == arrGeneric && t.arrLen > 0 {
 			arr := t.arrValSlice(a)
-			for _, v := range arr {
-				s.markValue(c, v)
+			for i := range arr {
+				if arr[i].IsGCObject() {
+					c.MarkRefFast(arr[i].Ref(), pagePtrs)
+				}
 			}
 			work += int64(len(arr))
 		}
 		if slots := t.slotsSlice(a); len(slots) > 0 {
-			for _, v := range slots {
-				s.markValue(c, v)
+			for i := range slots {
+				if slots[i].IsGCObject() {
+					c.MarkRefFast(slots[i].Ref(), pagePtrs)
+				}
 			}
 			work += int64(len(slots))
 		}
@@ -564,8 +570,12 @@ func (s *State) gcTraverseTable(c *arena.Collector, t *Table) int64 {
 				if nd.val.IsNil() {
 					clearDeadKey(nd)
 				} else {
-					s.markValue(c, nd.key)
-					s.markValue(c, nd.val)
+					if nd.key.IsGCObject() {
+						c.MarkRefFast(nd.key.Ref(), pagePtrs)
+					}
+					if nd.val.IsGCObject() {
+						c.MarkRefFast(nd.val.Ref(), pagePtrs)
+					}
 				}
 			}
 			work += int64(len(nodes))

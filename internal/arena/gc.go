@@ -624,6 +624,26 @@ func (c *Collector) MarkObject(ref ObjRef) bool {
 	return true
 }
 
+// MarkRefFast marks ref gray if white using a caller-cached pagePtrs slice
+// (valid while no arena page allocation occurs).
+func (c *Collector) MarkRefFast(ref ObjRef, pagePtrs []unsafe.Pointer) bool {
+	if ref == NullRef {
+		return false
+	}
+	var ptr unsafe.Pointer
+	if !ref.IsLarge() {
+		ptr = PtrInPages(pagePtrs, ref)
+	} else {
+		ptr = c.arena.PtrFast(ref)
+	}
+	hdr := (*GCHeader)(ptr)
+	if !hdr.IsWhite() {
+		return false
+	}
+	c.reallyMarkObjectPtr(ref, ptr, hdr)
+	return true
+}
+
 func (c *Collector) work(ref ObjRef) *WorkHeader {
 	return AsFast[WorkHeader](c.arena, ref)
 }
@@ -1037,8 +1057,9 @@ func (c *Collector) sweepListStep(listID uint8, prev ObjRef, count int) (ObjRef,
 	freeFast := c.cb.FreeObjectFast
 	l := a.ledger
 	var batchLive int64
-	for count > 0 && *ptr != NullRef {
-		cur := *ptr
+	deadRun := false
+	cur := *ptr
+	for count > 0 && cur != NullRef {
 		var curPtr unsafe.Pointer
 		if !cur.IsLarge() {
 			curPtr = PtrInPages(pagePtrs, cur)
@@ -1047,31 +1068,44 @@ func (c *Collector) sweepListStep(listID uint8, prev ObjRef, count int) (ObjRef,
 		}
 		hdr := (*GCHeader)(curPtr)
 		if hdr.IsDead(ow) {
-			*ptr = hdr.Next
+			next := hdr.Next
+			deadRun = true
 			if freeFast != nil {
 				if freed, batched := freeFast(a, cur, curPtr, hdr); batched {
 					batchLive += freed
+					cur = next
 					count--
 					continue
 				}
 			}
+			*ptr = next
+			deadRun = false
 			if batchLive > 0 && l != nil {
 				l.subLiveFast(batchLive)
 				batchLive = 0
 			}
 			c.freeObj(cur)
 			pagePtrs = a.pagePtrs
+			cur = *ptr
 		} else {
+			if deadRun {
+				*ptr = cur
+				deadRun = false
+			}
 			hdr.Mark = (hdr.Mark &^ (MarkColorMask | AgeMask)) | cw
 			prev = cur
 			ptr = &hdr.Next
+			cur = hdr.Next
 		}
 		count--
+	}
+	if deadRun {
+		*ptr = cur
 	}
 	if batchLive > 0 && l != nil {
 		l.subLiveFast(batchLive)
 	}
-	if *ptr == NullRef {
+	if cur == NullRef {
 		return NullRef, true
 	}
 	return prev, false
