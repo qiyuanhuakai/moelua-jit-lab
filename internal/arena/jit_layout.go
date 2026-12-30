@@ -20,6 +20,7 @@ const (
 
 	JITOffCollectorCurrentWhite = int32(unsafe.Offsetof(Collector{}.currentWhite))
 	JITOffCollectorAllGC        = int32(unsafe.Offsetof(Collector{}.allgc))
+	JITOffCollectorGrayAgain    = int32(unsafe.Offsetof(Collector{}.grayAgain))
 	JITOffCollectorDebt         = int32(unsafe.Offsetof(Collector{}.debt))
 	JITOffCollectorDebtThresh   = int32(unsafe.Offsetof(Collector{}.debtThresh))
 
