@@ -482,9 +482,10 @@ type LoopRegion struct {
 	VirtFieldOpsElim     int  // number of field/index reads/writes scalarized on virtual tables
 	VirtCtorInlines      int  // number of pure constructor calls inlined into virtual objects
 	VirtReaderInlines    int  // number of pure scalar reader calls inlined over virtual objects
-	HasInnerWhile        bool // true for 2-level nested repeat...until inside LoopWhile
-	InnerWhileHeadBlk    int  // block index of inner repeat...until body header
-	InnerWhileHeadPC     int  // bytecode PC of inner repeat...until body header
+	HasInnerWhile        bool  // true for 2-level nested inner loop (repeat...until, while, or step-1 for)
+	InnerWhileHeadBlk    int   // block index of inner loop body header
+	InnerWhileHeadPC     int   // bytecode PC of inner loop body header
+	InnerWhileConstIters int64 // > 0 when nested IsFor has compile-time constant trip count <= 256
 	InnerRowVec          *InnerRowVecPlan
 	InnerGatherDot       *InnerGatherDotPlan
 	InnerRowSOR          *InnerRowSORPlan
@@ -663,13 +664,26 @@ func OptimizeProto(p *bytecode.Proto, fb *Feedback, numGPR, numFP, maxSpills int
 				ConstStep:    1,
 			}
 		} else if cand.InnerWhile != nil {
-			innerCand = LoopCandidate{
-				Kind:         LoopWhile,
-				EntryPC:      cand.InnerWhile.BodyPC,
-				BodyPC:       cand.InnerWhile.BodyPC,
-				EndPC:        cand.InnerWhile.EndPC,
-				ExitPC:       cand.InnerWhile.EndPC + 1,
-				CondBackedge: true,
+			if cand.InnerWhile.IsFor {
+				innerCand = LoopCandidate{
+					Kind:         LoopForInt,
+					EntryPC:      cand.InnerWhile.EntryPC,
+					BodyPC:       cand.InnerWhile.BodyPC,
+					EndPC:        cand.InnerWhile.EndPC,
+					ExitPC:       cand.InnerWhile.EndPC + 1,
+					ForBase:      cand.InnerWhile.ForBase,
+					HasConstStep: true,
+					ConstStep:    cand.InnerWhile.ConstStep,
+				}
+			} else {
+				innerCand = LoopCandidate{
+					Kind:         LoopWhile,
+					EntryPC:      cand.InnerWhile.BodyPC,
+					BodyPC:       cand.InnerWhile.BodyPC,
+					EndPC:        cand.InnerWhile.EndPC,
+					ExitPC:       cand.InnerWhile.EndPC + 1,
+					CondBackedge: cand.InnerWhile.CondBackedge,
+				}
 			}
 		} else {
 			continue

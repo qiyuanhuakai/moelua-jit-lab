@@ -164,6 +164,12 @@ func (b *loopBuilder) build() *LoopRegion {
 	// Create LoopVars for all slots written inside the loop that are either read before write
 	// (loop-carried) or live across blocks or live out after the loop.
 	crossBlock := b.computeCrossBlockSlots(blockStarts)
+	if b.cand.InnerWhile != nil && b.cand.InnerWhile.IsFor {
+		ib := b.cand.InnerWhile.ForBase
+		crossBlock[ib] = true
+		crossBlock[ib+1] = true
+		crossBlock[ib+2] = true
+	}
 	for slot := uint8(0); slot < uint8(b.p.MaxStackSize); slot++ {
 		if !b.written[slot] {
 			continue
@@ -315,6 +321,12 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 		b.slotType[b.cand.Inner.ForBase+1] = TInt
 		b.slotType[b.cand.Inner.ForBase+2] = TInt
 	}
+	if b.cand.InnerWhile != nil && b.cand.InnerWhile.IsFor {
+		ib := b.cand.InnerWhile.ForBase
+		b.slotType[ib] = TInt
+		b.slotType[ib+1] = TInt
+		b.slotType[ib+2] = TInt
+	}
 
 	// Seed feedback array kinds for upvalues now (register slots are seeded AFTER b.written is known
 	// so outer/sibling loop registers cannot pollute a written temp slot like ab in scimark/LU).
@@ -373,6 +385,16 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 				b.readInLoop[ib+2] = true
 				b.written[ib+2] = true
 			}
+			continue
+		}
+		if b.cand.InnerWhile != nil && b.cand.InnerWhile.IsFor && (pc == b.cand.InnerWhile.EntryPC || pc == b.cand.InnerWhile.EndPC) {
+			ib := b.cand.InnerWhile.ForBase
+			b.readInLoop[ib] = true
+			b.readInLoop[ib+1] = true
+			b.readInLoop[ib+2] = true
+			b.written[ib] = true
+			b.written[ib+1] = true
+			b.written[ib+2] = true
 			continue
 		}
 		w := b.code[pc]
@@ -608,19 +630,46 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 		b.mergeSlotType(b.cand.Inner.ForBase+1, TInt)
 		b.mergeSlotType(b.cand.Inner.ForBase+2, TInt)
 	}
+	if b.cand.InnerWhile != nil && b.cand.InnerWhile.IsFor {
+		ib := b.cand.InnerWhile.ForBase
+		b.mergeSlotType(ib, TInt)
+		b.mergeSlotType(ib+1, TInt)
+		b.mergeSlotType(ib+2, TInt)
+	}
 	// Compute live-out set conservatively: any written slot < ForBase (for LoopForInt) or read after ExitPC.
 	b.computeLiveOut()
 
 	// Run fixed-point type inference over the loop body (max 6 passes).
+	// Track block-local definitely-int defs (e.g. reused temp reg holding `x << 1` after an earlier
+	// float expr in another block) so a flow-insensitive TFloat on a temp never contaminates live int vars.
+	scanBlkStarts := make(map[int]bool, 8)
+	if bs := b.findBlockStarts(); len(bs) > 0 {
+		for _, s := range bs {
+			scanBlkStarts[s] = true
+		}
+	}
 	for pass := 0; pass < 6; pass++ {
 		changed := false
+		localInt := make(map[uint8]bool, 8)
+		localTypeOf := func(slot uint8) Type {
+			if localInt[slot] {
+				return TInt
+			}
+			return b.slotType[slot]
+		}
 		for pc := b.cand.BodyPC; pc < b.cand.EndPC; pc++ {
+			if scanBlkStarts[pc] {
+				clear(localInt)
+			}
 			w := b.code[pc]
 			op := w.Op()
 			if isMMBinOp(op) || (pc > b.cand.BodyPC && isCompareOrTestOp(b.code[pc-1].Op()) && op == bytecode.OP_JMP) {
 				continue
 			}
 			a := uint8(w.A())
+			prevLocalInt := localInt[a]
+			delete(localInt, a)
+			_ = prevLocalInt
 			switch op {
 			case bytecode.OP_GETUPVAL:
 				if ak := b.upvArrKind[w.B()]; ak != TUnknown {
@@ -630,7 +679,10 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 				}
 			case bytecode.OP_MOVE:
 				bSlot := uint8(w.B())
-				if t := b.slotType[bSlot]; t != TUnknown {
+				if t := localTypeOf(bSlot); t != TUnknown {
+					if t == TInt {
+						localInt[a] = true
+					}
 					if b.mergeSlotType(a, t) {
 						changed = true
 					}
@@ -642,6 +694,7 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 					}
 				}
 			case bytecode.OP_LOADI:
+				localInt[a] = true
 				if b.mergeSlotType(a, TInt) {
 					changed = true
 				}
@@ -662,8 +715,11 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 				}
 			case bytecode.OP_LOADK:
 				k := b.p.Consts[w.Bx()]
-				if k.Kind == bytecode.ConstInt && b.mergeSlotType(a, TInt) {
-					changed = true
+				if k.Kind == bytecode.ConstInt {
+					localInt[a] = true
+					if b.mergeSlotType(a, TInt) {
+						changed = true
+					}
 				} else if k.Kind == bytecode.ConstFloat && b.mergeSlotType(a, TFloat) {
 					changed = true
 				}
@@ -674,6 +730,7 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 			case bytecode.OP_BAND, bytecode.OP_BOR, bytecode.OP_BXOR, bytecode.OP_SHL, bytecode.OP_SHR,
 				bytecode.OP_BANDK, bytecode.OP_BORK, bytecode.OP_BXORK, bytecode.OP_SHLI, bytecode.OP_SHRI,
 				bytecode.OP_BNOT:
+				localInt[a] = true
 				if b.mergeSlotType(a, TInt) {
 					changed = true
 				}
@@ -690,14 +747,17 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 					changed = true
 				}
 			case bytecode.OP_ADDI, bytecode.OP_UNM:
-				bt := b.slotType[uint8(w.B())]
+				bt := localTypeOf(uint8(w.B()))
+				if bt == TInt {
+					localInt[a] = true
+				}
 				if bt == TFloat || bt == TInt {
 					if b.mergeSlotType(a, bt) {
 						changed = true
 					}
 				}
 			case bytecode.OP_ADDK, bytecode.OP_SUBK, bytecode.OP_MULK, bytecode.OP_IDIVK, bytecode.OP_MODK:
-				bt := b.slotType[uint8(w.B())]
+				bt := localTypeOf(uint8(w.B()))
 				k := b.p.Consts[w.C()]
 				kt := TUnknown
 				if k.Kind == bytecode.ConstInt {
@@ -706,6 +766,9 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 					kt = TFloat
 				}
 				if rt := combineNumType(bt, kt); rt != TUnknown {
+					if rt == TInt {
+						localInt[a] = true
+					}
 					if b.mergeSlotType(a, rt) {
 						changed = true
 					}
@@ -719,9 +782,12 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 				}
 			case bytecode.OP_ADD, bytecode.OP_SUB, bytecode.OP_MUL, bytecode.OP_IDIV, bytecode.OP_MOD:
 				bSlot, cSlot := uint8(w.B()), uint8(w.C())
-				bt := b.slotType[bSlot]
-				ct := b.slotType[cSlot]
+				bt := localTypeOf(bSlot)
+				ct := localTypeOf(cSlot)
 				if rt := combineNumType(bt, ct); rt != TUnknown {
+					if rt == TInt {
+						localInt[a] = true
+					}
 					if b.mergeSlotType(a, rt) {
 						changed = true
 					}
@@ -923,16 +989,43 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 
 	// One final propagation pass after defaulting unknown arrays.
 	for pass := 0; pass < 3; pass++ {
+		localInt := make(map[uint8]bool, 8)
+		localTypeOf := func(slot uint8) Type {
+			if localInt[slot] {
+				return TInt
+			}
+			return b.slotType[slot]
+		}
 		for pc := b.cand.BodyPC; pc < b.cand.EndPC; pc++ {
+			if scanBlkStarts[pc] {
+				clear(localInt)
+			}
 			w := b.code[pc]
+			if isMMBinOp(w.Op()) || (pc > b.cand.BodyPC && isCompareOrTestOp(b.code[pc-1].Op()) && w.Op() == bytecode.OP_JMP) {
+				continue
+			}
 			a := uint8(w.A())
+			delete(localInt, a)
 			switch w.Op() {
+			case bytecode.OP_LOADI:
+				localInt[a] = true
+			case bytecode.OP_LOADK:
+				if k := b.p.Consts[w.Bx()]; k.Kind == bytecode.ConstInt {
+					localInt[a] = true
+				}
+			case bytecode.OP_BAND, bytecode.OP_BOR, bytecode.OP_BXOR, bytecode.OP_SHL, bytecode.OP_SHR,
+				bytecode.OP_BANDK, bytecode.OP_BORK, bytecode.OP_BXORK, bytecode.OP_SHLI, bytecode.OP_SHRI,
+				bytecode.OP_BNOT:
+				localInt[a] = true
 			case bytecode.OP_GETUPVAL:
 				if ak := b.upvArrKind[w.B()]; ak != TUnknown {
 					b.setArrKind(a, ak)
 				}
 			case bytecode.OP_MOVE:
-				if t := b.slotType[uint8(w.B())]; t != TUnknown {
+				if t := localTypeOf(uint8(w.B())); t != TUnknown {
+					if t == TInt {
+						localInt[a] = true
+					}
 					b.mergeSlotType(a, t)
 				}
 			case bytecode.OP_GETI, bytecode.OP_GETTABLE:
@@ -941,16 +1034,25 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 					if ak == TArrGeneric {
 						et = TTable
 					}
+					if et == TInt {
+						localInt[a] = true
+					}
 					if et != TUnknown {
 						b.mergeSlotType(a, et)
 					}
 				}
 			case bytecode.OP_ADD, bytecode.OP_SUB, bytecode.OP_MUL, bytecode.OP_IDIV, bytecode.OP_MOD:
-				if rt := combineNumType(b.slotType[uint8(w.B())], b.slotType[uint8(w.C())]); rt != TUnknown {
+				if rt := combineNumType(localTypeOf(uint8(w.B())), localTypeOf(uint8(w.C()))); rt != TUnknown {
+					if rt == TInt {
+						localInt[a] = true
+					}
 					b.mergeSlotType(a, rt)
 				}
 			case bytecode.OP_ADDI, bytecode.OP_UNM:
-				if bt := b.slotType[uint8(w.B())]; bt == TInt || bt == TFloat {
+				if bt := localTypeOf(uint8(w.B())); bt == TInt || bt == TFloat {
+					if bt == TInt {
+						localInt[a] = true
+					}
 					b.mergeSlotType(a, bt)
 				}
 			case bytecode.OP_ADDK, bytecode.OP_SUBK, bytecode.OP_MULK:
@@ -960,7 +1062,10 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 				} else if k.Kind == bytecode.ConstFloat {
 					kt = TFloat
 				}
-				if rt := combineNumType(b.slotType[uint8(w.B())], kt); rt != TUnknown {
+				if rt := combineNumType(localTypeOf(uint8(w.B())), kt); rt != TUnknown {
+					if rt == TInt {
+						localInt[a] = true
+					}
 					b.mergeSlotType(a, rt)
 				}
 			}
@@ -1216,7 +1321,9 @@ func (b *loopBuilder) computeLiveOut() {
 				} else {
 					useMask[pc] = rangeBits(a, a+bArg)
 				}
-				if cArg >= 2 {
+				if cArg == 0 {
+					defMask[pc] = rangeBits(a, maxS)
+				} else if cArg >= 2 {
 					defMask[pc] = rangeBits(a, a+cArg-1)
 				}
 				if pc+1 < n {
@@ -1808,6 +1915,13 @@ func (b *loopBuilder) findBlockStarts() []int {
 	isStart := make(map[int]bool, 8)
 	isStart[b.cand.BodyPC] = true
 	if b.cand.InnerWhile != nil {
+		if b.cand.InnerWhile.IsFor {
+			isStart[b.cand.InnerWhile.EntryPC] = true
+			isStart[b.cand.InnerWhile.EndPC] = true
+			if b.cand.InnerWhile.EndPC+1 < b.cand.EndPC {
+				isStart[b.cand.InnerWhile.EndPC+1] = true
+			}
+		}
 		isStart[b.cand.InnerWhile.BodyPC] = true
 	}
 	for pc := b.cand.BodyPC; pc < b.cand.EndPC; pc++ {
@@ -2253,6 +2367,76 @@ func (b *loopBuilder) lowerBlock(blk *Block, startPC, endPC int, pcToBlock map[i
 			}
 			continue
 		}
+		if b.cand.InnerWhile != nil && b.cand.InnerWhile.IsFor && (pc == b.cand.InnerWhile.EntryPC || pc == b.cand.InnerWhile.EndPC) {
+			iw := b.cand.InnerWhile
+			ib := iw.ForBase
+			ensureTarget := func(tpc int) (int, bool) {
+				if tpc >= b.cand.ExitPC {
+					nb := &Block{ID: len(b.reg.Blocks), StartPC: tpc, Term: Term{Kind: TermExit, ExitTargetPC: tpc, DeoptPC: pc}}
+					b.reg.Blocks = append(b.reg.Blocks, nb)
+					return nb.ID, true
+				}
+				if tpc == b.cand.EndPC {
+					nb := &Block{ID: len(b.reg.Blocks), StartPC: tpc, Term: Term{Kind: TermBackedge, DeoptPC: b.cand.EndPC}}
+					b.reg.Blocks = append(b.reg.Blocks, nb)
+					return nb.ID, true
+				}
+				tb, ok := pcToBlock[tpc]
+				return tb, ok
+			}
+			bodyBlk, okB := pcToBlock[iw.BodyPC]
+			afterBlk, okA := ensureTarget(iw.EndPC + 1)
+			if !okB || !okA {
+				return false
+			}
+			if pc == iw.EntryPC {
+				loV, ok1 := b.readSlot(blk, ib, TInt, pc)
+				hiV, ok2 := b.readSlot(blk, ib+1, TInt, pc)
+				if !ok1 || !ok2 {
+					return false
+				}
+				if loC, isLC := b.constIntOfInBlock(blk, loV); isLC {
+					if hiC, isHC := b.constIntOfInBlock(blk, hiV); isHC && loC <= hiC && iw.ConstStep == 1 {
+						// Guard against int64 overflow when computing trip count.
+						diff := uint64(hiC) - uint64(loC)
+						if diff < 256 {
+							b.reg.InnerWhileConstIters = int64(diff) + 1
+						}
+					}
+				}
+				oneV := b.emitBody(blk, Inst{Op: OpConstInt, Type: TInt, ImmI: iw.ConstStep, DeoptPC: pc})
+				cntV := b.emitBody(blk, Inst{Op: OpSubI, Type: TInt, Args: [3]ValID{hiV, loV, NoVal}, NumArgs: 2, DeoptPC: pc})
+				b.writeSlot(blk, ib, cntV, pc)
+				b.writeSlot(blk, ib+1, oneV, pc)
+				b.writeSlot(blk, ib+2, loV, pc)
+				cmpV := b.emitBody(blk, Inst{Op: OpCmpI, Type: TBool, AuxCond: CmpLE, Args: [3]ValID{loV, hiV, NoVal}, NumArgs: 2, DeoptPC: pc})
+				blk.Term = Term{Kind: TermCondBr, CondVal: cmpV, Succ: [2]int{bodyBlk, afterBlk}, DeoptPC: pc}
+				return true
+			}
+			// OP_FORLOOP: if cnt != 0, enter step trampoline (cnt--, idx += step) then back to BodyPC.
+			cntV, ok1 := b.readSlot(blk, ib, TInt, pc)
+			if !ok1 {
+				return false
+			}
+			zeroV := b.emitBody(blk, Inst{Op: OpConstInt, Type: TInt, ImmI: 0, DeoptPC: pc})
+			cmpV := b.emitBody(blk, Inst{Op: OpCmpI, Type: TBool, AuxCond: CmpNE, Args: [3]ValID{cntV, zeroV, NoVal}, NumArgs: 2, DeoptPC: pc})
+			stepBlk := &Block{ID: len(b.reg.Blocks), StartPC: iw.EndPC}
+			b.reg.Blocks = append(b.reg.Blocks, stepBlk)
+			cntVar, okCV := b.varIdx[ib]
+			idxVar, okIV := b.varIdx[ib+2]
+			if !okCV || !okIV {
+				return false
+			}
+			curCnt := b.emitBody(stepBlk, Inst{Op: OpGetVar, Type: TInt, AuxIdx: int32(cntVar), DeoptPC: pc})
+			nextCnt := b.emitBody(stepBlk, Inst{Op: OpAddIImm, Type: TInt, ImmI: -1, Args: [3]ValID{curCnt, NoVal, NoVal}, NumArgs: 1, DeoptPC: pc})
+			b.emitBody(stepBlk, Inst{Op: OpSetVar, Type: TInt, AuxIdx: int32(cntVar), Args: [3]ValID{nextCnt, NoVal, NoVal}, NumArgs: 1, DeoptPC: pc})
+			curIdx := b.emitBody(stepBlk, Inst{Op: OpGetVar, Type: TInt, AuxIdx: int32(idxVar), DeoptPC: pc})
+			nextIdx := b.emitBody(stepBlk, Inst{Op: OpAddIImm, Type: TInt, ImmI: iw.ConstStep, Args: [3]ValID{curIdx, NoVal, NoVal}, NumArgs: 1, DeoptPC: pc})
+			b.emitBody(stepBlk, Inst{Op: OpSetVar, Type: TInt, AuxIdx: int32(idxVar), Args: [3]ValID{nextIdx, NoVal, NoVal}, NumArgs: 1, DeoptPC: pc})
+			stepBlk.Term = Term{Kind: TermJump, Succ: [2]int{bodyBlk, -1}, DeoptPC: pc}
+			blk.Term = Term{Kind: TermCondBr, CondVal: cmpV, Succ: [2]int{stepBlk.ID, afterBlk}, DeoptPC: pc}
+			return true
+		}
 		a := uint8(w.A())
 		switch op {
 		case bytecode.OP_MOVE:
@@ -2691,6 +2875,13 @@ func (b *loopBuilder) writeSlot(blk *Block, slot uint8, v ValID, pc int) {
 			return
 		}
 		if b.valType(v) != lv.Type {
+			// Allow a pure intra-block bool temp (e.g. `if flags[i-1] then ... local k = i+i`)
+			// to reuse a non-live-out LoopVar register without clobbering the LoopVar.
+			if !lv.LiveOut && b.valType(v) == TBool && b.cand.InnerWhile != nil &&
+				pc+1 < len(b.code) && b.code[pc+1].Op() == bytecode.OP_TEST && uint8(b.code[pc+1].A()) == slot {
+				b.curSlot[slot] = v
+				return
+			}
 			b.failed = true
 			return
 		}
@@ -3571,6 +3762,61 @@ func (b *loopBuilder) localNameForSlot(slot uint8, pc int) string {
 		}
 	}
 	return ""
+}
+
+func (b *loopBuilder) constIntOfInBlock(blk *Block, id ValID) (int64, bool) {
+	if blk != nil {
+		for depth := 0; depth < 4; depth++ {
+			resolved := false
+			for i := len(blk.Insts) - 1; i >= 0; i-- {
+				in := &blk.Insts[i]
+				if in.Dead || in.ID != id {
+					continue
+				}
+				if in.Op == OpConstInt {
+					return in.ImmI, true
+				}
+				if in.Op == OpGetVar {
+					vi := in.AuxIdx
+					for j := i - 1; j >= 0; j-- {
+						sw := &blk.Insts[j]
+						if !sw.Dead && sw.Op == OpSetVar && sw.AuxIdx == vi {
+							id = sw.Args[0]
+							resolved = true
+							break
+						}
+					}
+					break
+				}
+				return 0, false
+			}
+			if !resolved {
+				break
+			}
+		}
+	}
+	return b.constIntOf(id)
+}
+
+func (b *loopBuilder) constIntOf(id ValID) (int64, bool) {
+	for i := range b.reg.Preheader {
+		in := &b.reg.Preheader[i]
+		if in.ID == id && !in.Dead && in.Op == OpConstInt {
+			return in.ImmI, true
+		}
+	}
+	for _, blk := range b.reg.Blocks {
+		if blk == nil {
+			continue
+		}
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			if in.ID == id && !in.Dead && in.Op == OpConstInt {
+				return in.ImmI, true
+			}
+		}
+	}
+	return 0, false
 }
 
 func (b *loopBuilder) instOp(id ValID) Op {
@@ -5490,12 +5736,22 @@ func (b *loopBuilder) emitCmpRR(blk *Block, op bytecode.OpCode, a, bSlot uint8, 
 	// Note: for floats, !(a < b) is NOT (a >= b) on NaN! Instead we keep the true condition and swap succs via OpNotB if needed.
 	// Wait: OpCmpF directly evaluates the IEEE-754 ordered relation for EQ/LT/LE/GT/GE, and for NE evaluates unordered-or-not-equal!
 	// For !k with LT/LE on floats, emitting OpCmpF(LT) + OpNotB preserves exact IEEE-754 NaN semantics!
-	isF := b.slotType[a] == TFloat || b.slotType[bSlot] == TFloat
+	lhs, ok1 := b.readSlot(blk, a, TUnknown, pc)
+	if !ok1 {
+		lhs, ok1 = b.readSlot(blk, a, TInt, pc)
+	}
+	rhs, ok2 := b.readSlot(blk, bSlot, TUnknown, pc)
+	if !ok2 {
+		rhs, ok2 = b.readSlot(blk, bSlot, TInt, pc)
+	}
+	if !ok1 || !ok2 {
+		return NoVal
+	}
+	lt, rt := b.valType(lhs), b.valType(rhs)
+	isF := lt == TFloat || rt == TFloat
 	if isF {
 		// Only compare as float64 when both operands are already float64 (avoid int64 > 2^53 precision loss).
-		lhs, ok1 := b.readSlot(blk, a, TUnknown, pc)
-		rhs, ok2 := b.readSlot(blk, bSlot, TUnknown, pc)
-		if !ok1 || !ok2 || b.valType(lhs) != TFloat || b.valType(rhs) != TFloat {
+		if lt != TFloat || rt != TFloat {
 			return NoVal
 		}
 		v := b.emitBody(blk, Inst{Op: OpCmpF, Type: TBool, Args: [3]ValID{lhs, rhs, NoVal}, NumArgs: 2, AuxCond: cc, DeoptPC: pc})
@@ -5504,8 +5760,12 @@ func (b *loopBuilder) emitCmpRR(blk *Block, op bytecode.OpCode, a, bSlot uint8, 
 		}
 		return v
 	}
-	lhs, ok1 := b.readSlot(blk, a, TInt, pc)
-	rhs, ok2 := b.readSlot(blk, bSlot, TInt, pc)
+	if lt != TInt {
+		lhs, ok1 = b.readSlot(blk, a, TInt, pc)
+	}
+	if rt != TInt {
+		rhs, ok2 = b.readSlot(blk, bSlot, TInt, pc)
+	}
 	if !ok1 || !ok2 {
 		return NoVal
 	}

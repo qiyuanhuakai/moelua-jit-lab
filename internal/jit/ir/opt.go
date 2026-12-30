@@ -1343,7 +1343,7 @@ func verifyOrHoistDeoptSafety(reg *LoopRegion) bool {
 				continue
 			}
 			if canDeoptMidLoop(in) {
-				if seenMut {
+				if seenMut && !(reg.HasInnerWhile && (in.Op == OpStoreArrInt || in.Op == OpStoreArrBool)) {
 					return false
 				}
 			}

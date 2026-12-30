@@ -10,10 +10,16 @@ type InnerForLoop struct {
 	ForBase uint8
 }
 
-// InnerWhileLoop describes a single-block repeat...until loop nested inside an outer LoopWhile.
+// InnerWhileLoop describes a single-entry inner loop (repeat...until, while, or step-1 for)
+// nested inside an outer LoopWhile or LoopForInt.
 type InnerWhileLoop struct {
-	BodyPC int
-	EndPC  int
+	BodyPC       int
+	EndPC        int
+	IsFor        bool  // true when inner loop is a step-1 OP_FORPREP/OP_FORLOOP
+	EntryPC      int   // OP_FORPREP PC when IsFor == true
+	ForBase      uint8 // A register of inner OP_FORPREP/OP_FORLOOP when IsFor == true
+	ConstStep    int64 // step (1) when IsFor == true
+	CondBackedge bool  // true when IsFor == false and inner loop uses conditional backedge (repeat...until)
 }
 
 // LoopCandidate describes an innermost natural loop (or 2-level nested loop) found in bytecode.Proto.Code.
@@ -178,9 +184,15 @@ func DiscoverLoops(p *bytecode.Proto) []LoopCandidate {
 					replaceIdx = k
 					continue
 				}
-				if c.InnerWhile != nil && prev.EntryPC == c.InnerWhile.BodyPC && prev.EndPC == c.InnerWhile.EndPC && replaceIdx < 0 {
-					replaceIdx = k
-					continue
+				if c.InnerWhile != nil {
+					innerEntry := c.InnerWhile.BodyPC
+					if c.InnerWhile.IsFor {
+						innerEntry = c.InnerWhile.EntryPC
+					}
+					if prev.EntryPC == innerEntry && prev.EndPC == c.InnerWhile.EndPC && replaceIdx < 0 {
+						replaceIdx = k
+						continue
+					}
 				}
 				overlap = true
 				break
@@ -270,15 +282,16 @@ func matchSimpleNestedFor(code []bytecode.Instruction, raw []LoopCandidate, idx 
 	}, true
 }
 
-// matchSimpleNestedWhile matches a LoopWhile (including repeat...until false) containing exactly one
-// single-block CondBackedge repeat...until inner LoopWhile and no external entries.
+// matchSimpleNestedWhile matches a LoopWhile or constant-step LoopForInt containing exactly one
+// single-entry inner LoopWhile (repeat...until or while) or step-1 LoopForInt (with optional
+// internal branches / early break), and no external entries.
 func matchSimpleNestedWhile(code []bytecode.Instruction, raw []LoopCandidate, idx int) (*InnerWhileLoop, bool) {
 	c := raw[idx]
-	if c.Kind != LoopWhile {
+	if c.Kind != LoopWhile && (c.Kind != LoopForInt || !c.HasConstStep || c.ConstStep == 0) {
 		return nil, false
 	}
 	endLimit := c.EndPC
-	if c.CondBackedge {
+	if c.Kind == LoopWhile && c.CondBackedge {
 		endLimit = c.EndPC - 1
 	}
 	innerIdx := -1
@@ -297,17 +310,40 @@ func matchSimpleNestedWhile(code []bytecode.Instruction, raw []LoopCandidate, id
 		return nil, false
 	}
 	in := raw[innerIdx]
-	if in.Kind != LoopWhile || !in.CondBackedge || in.BodyPC <= c.BodyPC || in.EndPC >= endLimit {
+	isFor := false
+	switch in.Kind {
+	case LoopWhile:
+		if in.BodyPC <= c.BodyPC || in.EndPC >= endLimit {
+			return nil, false
+		}
+	case LoopForInt:
+		if !in.HasConstStep || in.ConstStep != 1 || in.EntryPC <= c.BodyPC || in.EndPC >= endLimit {
+			return nil, false
+		}
+		if c.Kind == LoopForInt && in.ForBase <= c.ForBase+2 {
+			return nil, false
+		}
+		isFor = true
+	default:
 		return nil, false
 	}
-	// Ensure no other backward jumps or FORLOOP/TFORLOOP inside outer body (except inner EndPC).
+	innerEntry := in.BodyPC
+	if isFor {
+		innerEntry = in.EntryPC
+	}
+	// Ensure no other backward jumps, nested FOR/TFOR, allocations, or closures inside outer body.
 	for pc := c.BodyPC; pc < endLimit; pc++ {
-		if pc == in.EndPC {
+		if pc == in.EndPC || (isFor && pc == in.EntryPC) {
 			continue
 		}
 		w := code[pc]
 		op := w.Op()
-		if op == bytecode.OP_FORLOOP || op == bytecode.OP_TFORLOOP {
+		if isMMBinOp(op) {
+			continue
+		}
+		if op == bytecode.OP_FORPREP || op == bytecode.OP_FORLOOP ||
+			op == bytecode.OP_TFORPREP || op == bytecode.OP_TFORLOOP || op == bytecode.OP_TFORCALL ||
+			op == bytecode.OP_NEWTABLE || op == bytecode.OP_CLOSURE || op == bytecode.OP_CONCAT {
 			return nil, false
 		}
 		if op == bytecode.OP_JMP {
@@ -316,7 +352,7 @@ func matchSimpleNestedWhile(code []bytecode.Instruction, raw []LoopCandidate, id
 				return nil, false
 			}
 			// Do not allow jumps from outside inner into the middle of inner.
-			if (pc < in.BodyPC || pc > in.EndPC) && target > in.BodyPC && target <= in.EndPC {
+			if (pc < innerEntry || pc > in.EndPC) && target > innerEntry && target <= in.EndPC {
 				return nil, false
 			}
 		}
@@ -335,8 +371,13 @@ func matchSimpleNestedWhile(code []bytecode.Instruction, raw []LoopCandidate, id
 		}
 	}
 	return &InnerWhileLoop{
-		BodyPC: in.BodyPC,
-		EndPC:  in.EndPC,
+		BodyPC:       in.BodyPC,
+		EndPC:        in.EndPC,
+		IsFor:        isFor,
+		EntryPC:      in.EntryPC,
+		ForBase:      in.ForBase,
+		ConstStep:    in.ConstStep,
+		CondBackedge: in.CondBackedge,
 	}, true
 }
 

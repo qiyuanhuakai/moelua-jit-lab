@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"github.com/yuchanns/moelua/bytecode"
 	"github.com/yuchanns/moelua/internal/jit/arm64"
 	"github.com/yuchanns/moelua/internal/jit/ir"
 )
@@ -1524,7 +1525,27 @@ func (e *a64OptEmit) emitNEONVecLoop(lScalar, lChunkDone arm64.Label) {
 	// Tight 2-wide NEON loop!
 	lVecLoop := e.a.NewLabel()
 	e.a.Bind(lVecLoop)
-	for _, vi := range plan.Body {
+	for bi := 0; bi < len(plan.Body); bi++ {
+		vi := plan.Body[bi]
+		// Fuse VMulI64 immediately followed by VI64ToF64 into scalar MUL -> SCVTF (exact 64-bit wraparound).
+		if vi.Op == ir.VMulI64 && bi+1 < len(plan.Body) && plan.Body[bi+1].Op == ir.VI64ToF64 &&
+			plan.Body[bi+1].Src1 == vi.Dst && (plan.Body[bi+1].Dst == vi.Dst || a64VecRegDeadAfter(plan.Body[bi+2:], vi.Dst)) {
+			s1, s2, d2 := vreg(vi.Src1), vreg(vi.Src2), vreg(plan.Body[bi+1].Dst)
+			// Lane 1 first into D31 so d2 may alias s1 or s2 safely.
+			e.a.UMOVD1(arm64.X14, s1)
+			e.a.UMOVD1(arm64.X15, s2)
+			e.a.MUL(arm64.X14, arm64.X14, arm64.X15)
+			e.a.SCVTF(arm64.D31, arm64.X14)
+			// Lane 0 into d2, then insert lane 1.
+			e.a.FMOVToG(arm64.X14, s1)
+			e.a.FMOVToG(arm64.X15, s2)
+			e.a.MUL(arm64.X14, arm64.X14, arm64.X15)
+			e.a.SCVTF(d2, arm64.X14)
+			e.a.FMOVToG(arm64.X14, arm64.D31)
+			e.a.INSD1(d2, arm64.X14)
+			bi++
+			continue
+		}
 		switch vi.Op {
 		case ir.VLoadF64, ir.VLoadI64:
 			e.a.LDRQ(vreg(vi.Dst), ptrRegs[vi.Src1], 0)
@@ -2029,7 +2050,36 @@ func (e *a64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 			if !in.BCE {
 				lenR := e.loadG(e.alloc.LenLoc[in.Args[0]], arm64.X15)
 				e.a.CMP(arm64.X14, lenR)
-				e.a.BCond(arm64.HS, e.deopt)
+				if e.reg.HasInnerWhile && in.DeoptPC >= 0 && in.DeoptPC < len(e.c.bp.proto.Code) {
+					lStDeopt := e.a.NewLabel()
+					e.a.BCond(arm64.HS, lStDeopt)
+					inCopy := *in
+					e.c.deferred = append(e.c.deferred, func() {
+						e.a.Bind(lStDeopt)
+						w := e.c.bp.proto.Code[inCopy.DeoptPC]
+						if w.Op() == bytecode.OP_SETTABLE {
+							idxD := e.loadG(e.alloc.ValLoc[inCopy.Args[1]], arm64.X12)
+							e.c.storeReg(int(w.B()), idxD, arm64.XZR)
+							if !w.K() {
+								valD := e.loadG(e.alloc.ValLoc[inCopy.Args[2]], arm64.X12)
+								e.c.storeReg(int(w.C()), valD, arm64.XZR)
+							}
+						}
+						if e.reg.Kind == ir.LoopForInt {
+							a := int(e.reg.ForBase)
+							remD := e.loadG(e.alloc.ValLoc[e.cntVal], arm64.X12)
+							e.a.LDR(arm64.X13, a64Ctx, jitCtxOptOuterRem)
+							e.a.ADD(arm64.X12, remD, arm64.X13)
+							e.a.SUBImm(arm64.X12, arm64.X12, 1)
+							e.c.storeReg(a, arm64.X12, arm64.XZR)
+							e.emitStoreForStepAndIdx(a)
+						}
+						e.emitMaterializeVars(false)
+						e.a.B(e.c.pcLabels[inCopy.DeoptPC])
+					})
+				} else {
+					e.a.BCond(arm64.HS, e.deopt)
+				}
 			}
 			valR := e.loadG(e.alloc.ValLoc[in.Args[2]], arm64.X15)
 			e.a.STRReg(valR, baseR, arm64.X14, true)
@@ -2068,7 +2118,32 @@ func (e *a64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 			if !in.BCE {
 				lenR := e.loadG(e.alloc.LenLoc[in.Args[0]], arm64.X15)
 				e.a.CMP(arm64.X14, lenR)
-				e.a.BCond(arm64.HS, e.deopt)
+				if e.reg.HasInnerWhile && in.DeoptPC >= 0 && in.DeoptPC < len(e.c.bp.proto.Code) {
+					lStDeopt := e.a.NewLabel()
+					e.a.BCond(arm64.HS, lStDeopt)
+					inCopy := *in
+					e.c.deferred = append(e.c.deferred, func() {
+						e.a.Bind(lStDeopt)
+						w := e.c.bp.proto.Code[inCopy.DeoptPC]
+						if w.Op() == bytecode.OP_SETTABLE {
+							idxD := e.loadG(e.alloc.ValLoc[inCopy.Args[1]], arm64.X12)
+							e.c.storeReg(int(w.B()), idxD, arm64.XZR)
+						}
+						if e.reg.Kind == ir.LoopForInt {
+							a := int(e.reg.ForBase)
+							remD := e.loadG(e.alloc.ValLoc[e.cntVal], arm64.X12)
+							e.a.LDR(arm64.X13, a64Ctx, jitCtxOptOuterRem)
+							e.a.ADD(arm64.X12, remD, arm64.X13)
+							e.a.SUBImm(arm64.X12, arm64.X12, 1)
+							e.c.storeReg(a, arm64.X12, arm64.XZR)
+							e.emitStoreForStepAndIdx(a)
+						}
+						e.emitMaterializeVars(false)
+						e.a.B(e.c.pcLabels[inCopy.DeoptPC])
+					})
+				} else {
+					e.a.BCond(arm64.HS, e.deopt)
+				}
 			}
 			valR := e.loadG(e.alloc.ValLoc[in.Args[2]], arm64.X15)
 			e.a.STRBReg(valR, baseR, arm64.X14)
@@ -2943,6 +3018,33 @@ func (e *a64OptEmit) emitPureAddFInvFast(accVar int, invVal ir.ValID, trace bool
 	}
 }
 
+func a64VecRegDeadAfter(rest []ir.VecInst, vr int) bool {
+	for _, vi := range rest {
+		switch vi.Op {
+		case ir.VLoadF64, ir.VLoadI64:
+			if vi.Dst == vr {
+				return true
+			}
+		case ir.VStoreF64, ir.VStoreI64:
+			if vi.Src2 == vr {
+				return false
+			}
+		case ir.VAccumF64, ir.VAccumI64:
+			if vi.Src1 == vr {
+				return false
+			}
+		default:
+			if vi.Src1 == vr || vi.Src2 == vr {
+				return false
+			}
+			if vi.Dst == vr {
+				return true
+			}
+		}
+	}
+	return true
+}
+
 func canUnrollVec2xA64(plan *ir.VecPlan) bool {
 	if plan == nil || plan.UsesInd || len(plan.Body) == 0 || len(plan.Body) > 8 {
 		return false
@@ -3360,19 +3462,32 @@ func (e *a64OptEmit) emitInnerRowSOR(sr *ir.InnerRowSORPlan, lDone arm64.Label) 
 		e.a.FMOV(arm64.D27, arm64.D29)
 	}
 
-	lLoop2 := e.a.NewLabel()
+	lLoop4 := e.a.NewLabel()
+	lTail2 := e.a.NewLabel()
 	lTail1 := e.a.NewLabel()
+	e.a.CMPImm(arm64.X15, 4)
+	e.a.BCond(arm64.LO, lTail2)
+	e.a.Bind(lLoop4)
+	emitStep(0)
+	emitStep(8)
+	emitStep(16)
+	emitStep(24)
+	e.a.ADDImm(arm64.X12, arm64.X12, 32)
+	e.a.ADDImm(arm64.X13, arm64.X13, 32)
+	e.a.ADDImm(arm64.X14, arm64.X14, 32)
+	e.a.SUBImm(arm64.X15, arm64.X15, 4)
+	e.a.CMPImm(arm64.X15, 4)
+	e.a.BCond(arm64.HS, lLoop4)
+
+	e.a.Bind(lTail2)
 	e.a.CMPImm(arm64.X15, 2)
 	e.a.BCond(arm64.LO, lTail1)
-	e.a.Bind(lLoop2)
 	emitStep(0)
 	emitStep(8)
 	e.a.ADDImm(arm64.X12, arm64.X12, 16)
 	e.a.ADDImm(arm64.X13, arm64.X13, 16)
 	e.a.ADDImm(arm64.X14, arm64.X14, 16)
 	e.a.SUBImm(arm64.X15, arm64.X15, 2)
-	e.a.CMPImm(arm64.X15, 2)
-	e.a.BCond(arm64.HS, lLoop2)
 
 	e.a.Bind(lTail1)
 	e.a.CBZ(arm64.X15, lDone)
@@ -4297,28 +4412,82 @@ func (e *a64OptEmit) emitBackedge(lLoopTop, lChunkDone arm64.Label, isFor bool) 
 	e.a.B(lLoopTop)
 }
 
+func isA64InnerStepTrampoline(blk *ir.Block, headBlk int) bool {
+	if blk.Term.Kind != ir.TermJump || blk.Term.Succ[0] != headBlk || len(blk.Insts) > 8 {
+		return false
+	}
+	for i := range blk.Insts {
+		in := &blk.Insts[i]
+		if in.Dead {
+			continue
+		}
+		switch in.Op {
+		case ir.OpGetVar, ir.OpSetVar, ir.OpAddIImm, ir.OpConstInt:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func (e *a64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []arm64.Label, lLoopTop, lChunkDone arm64.Label, isFor bool, cmpIdx int, invert bool) {
+	emitInnerPollExit := func() {
+		if isFor {
+			a := int(e.reg.ForBase)
+			remD := e.loadG(e.alloc.ValLoc[e.cntVal], arm64.X12)
+			e.a.LDR(arm64.X13, a64Ctx, jitCtxOptOuterRem)
+			e.a.ADD(arm64.X12, remD, arm64.X13)
+			e.a.SUBImm(arm64.X12, arm64.X12, 1)
+			e.c.storeReg(a, arm64.X12, arm64.XZR)
+			e.emitStoreForStepAndIdx(a)
+		}
+		e.emitMaterializeVars(false)
+		e.a.B(e.c.poll(e.reg.InnerWhileHeadPC))
+	}
 	emitFallthrough := func(targetBlk int) {
 		if isA64EmptyBackedgeBlock(e.reg.Blocks[targetBlk]) {
 			e.emitBackedge(lLoopTop, lChunkDone, isFor)
 			return
 		}
-		if e.reg.HasInnerWhile && targetBlk == e.reg.InnerWhileHeadBlk && blk.ID == e.reg.InnerWhileHeadBlk {
+		if e.reg.HasInnerWhile && targetBlk == e.reg.InnerWhileHeadBlk && blk.ID < e.reg.InnerWhileHeadBlk && e.reg.InnerWhileConstIters > 0 {
+			lInnerPoll := e.a.NewLabel()
+			e.a.SUBSImm(a64Poll, a64Poll, uint32(e.reg.InnerWhileConstIters))
+			e.a.BCond(arm64.LE, lInnerPoll)
+			e.a.B(blockLabels[targetBlk])
+			e.c.deferred = append(e.c.deferred, func() {
+				e.a.Bind(lInnerPoll)
+				emitInnerPollExit()
+			})
+			return
+		}
+		if e.reg.HasInnerWhile && targetBlk == e.reg.InnerWhileHeadBlk && blk.ID >= e.reg.InnerWhileHeadBlk {
 			lInnerPoll := e.a.NewLabel()
 			e.a.SUBSImm(a64Poll, a64Poll, 1)
 			e.a.BCond(arm64.LE, lInnerPoll)
 			e.a.B(blockLabels[targetBlk])
 			e.c.deferred = append(e.c.deferred, func() {
 				e.a.Bind(lInnerPoll)
-				e.emitMaterializeVars(false)
-				e.a.B(e.c.poll(e.reg.InnerWhileHeadPC))
+				emitInnerPollExit()
 			})
 			return
 		}
 		e.a.B(blockLabels[targetBlk])
 	}
 	resolveTargetLbl := func(targetBlk int) arm64.Label {
-		if e.reg.HasInnerWhile && targetBlk == e.reg.InnerWhileHeadBlk && blk.ID == e.reg.InnerWhileHeadBlk {
+		if e.reg.HasInnerWhile && targetBlk == e.reg.InnerWhileHeadBlk && blk.ID < e.reg.InnerWhileHeadBlk && e.reg.InnerWhileConstIters > 0 {
+			lWrap := e.a.NewLabel()
+			lInnerPoll := e.a.NewLabel()
+			e.c.deferred = append(e.c.deferred, func() {
+				e.a.Bind(lWrap)
+				e.a.SUBSImm(a64Poll, a64Poll, uint32(e.reg.InnerWhileConstIters))
+				e.a.BCond(arm64.LE, lInnerPoll)
+				e.a.B(blockLabels[targetBlk])
+				e.a.Bind(lInnerPoll)
+				emitInnerPollExit()
+			})
+			return lWrap
+		}
+		if e.reg.HasInnerWhile && targetBlk == e.reg.InnerWhileHeadBlk && blk.ID >= e.reg.InnerWhileHeadBlk {
 			lWrap := e.a.NewLabel()
 			lInnerPoll := e.a.NewLabel()
 			e.c.deferred = append(e.c.deferred, func() {
@@ -4327,8 +4496,7 @@ func (e *a64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []arm64.Label, lLo
 				e.a.BCond(arm64.LE, lInnerPoll)
 				e.a.B(blockLabels[targetBlk])
 				e.a.Bind(lInnerPoll)
-				e.emitMaterializeVars(false)
-				e.a.B(e.c.poll(e.reg.InnerWhileHeadPC))
+				emitInnerPollExit()
 			})
 			return lWrap
 		}
@@ -4341,8 +4509,7 @@ func (e *a64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []arm64.Label, lLo
 		e.a.B(blockLabels[blk.ID])
 		e.c.deferred = append(e.c.deferred, func() {
 			e.a.Bind(lInnerPoll)
-			e.emitMaterializeVars(false)
-			e.a.B(e.c.poll(e.reg.InnerWhileHeadPC))
+			emitInnerPollExit()
 		})
 	}
 	switch blk.Term.Kind {
@@ -4394,6 +4561,24 @@ func (e *a64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []arm64.Label, lLo
 			if in.Op == ir.OpCmpI {
 				l := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
 				r := e.loadG(e.alloc.ValLoc[in.Args[1]], arm64.X13)
+				if e.reg.HasInnerWhile && blk.ID > e.reg.InnerWhileHeadBlk && isA64InnerStepTrampoline(e.reg.Blocks[trueBlk], e.reg.InnerWhileHeadBlk) {
+					e.a.CMP(l, r)
+					e.a.BCond(mapA64NegIntCond(in.AuxCond), blockLabels[falseBlk])
+					e.emitBlockInsts(e.reg.Blocks[trueBlk], -1, -1)
+					if e.reg.InnerWhileConstIters > 0 {
+						e.a.B(blockLabels[e.reg.InnerWhileHeadBlk])
+					} else {
+						lInnerPoll := e.a.NewLabel()
+						e.a.SUBSImm(a64Poll, a64Poll, 1)
+						e.a.BCond(arm64.LE, lInnerPoll)
+						e.a.B(blockLabels[e.reg.InnerWhileHeadBlk])
+						e.c.deferred = append(e.c.deferred, func() {
+							e.a.Bind(lInnerPoll)
+							emitInnerPollExit()
+						})
+					}
+					return
+				}
 				e.a.CMP(l, r)
 				e.a.BCond(mapA64IntCond(in.AuxCond), resolveTargetLbl(trueBlk))
 				emitFallthrough(falseBlk)
