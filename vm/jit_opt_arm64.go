@@ -562,6 +562,15 @@ func (e *a64OptEmit) emitWhileLoop() {
 
 func (e *a64OptEmit) emitMaterializeVars(onlyLiveOut bool) {
 	for i, lv := range e.reg.Vars {
+		if lv.IsClosedUV {
+			if !lv.Written {
+				continue
+			}
+			uvR := e.loadG(e.alloc.ValLoc[lv.ClosedUV], arm64.X12)
+			vR := e.loadG(e.alloc.VarLoc[i], arm64.X13)
+			e.a.STR(vR, uvR, 0)
+			continue
+		}
 		if lv.IsForIdx || lv.Synthetic || lv.Type.IsArray() || !lv.Written {
 			continue
 		}
@@ -1074,6 +1083,12 @@ func (e *a64OptEmit) emitPreheader(fail arm64.Label) {
 			lenLoc := e.alloc.LenLoc[in.ID]
 			if lenLoc.Phys >= 0 || lenLoc.Spill >= 0 {
 				e.storeG(lenLoc, arm64.X15)
+			}
+		case ir.OpLoadClosedInt:
+			uvR := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
+			e.a.LDR(arm64.X13, uvR, 0)
+			if hasLoc {
+				e.storeG(loc, arm64.X13)
 			}
 		case ir.OpGuardArrMinLen:
 			lenR := e.loadG(e.alloc.LenLoc[in.Args[0]], arm64.X12)

@@ -549,6 +549,15 @@ func (e *x64OptEmit) emitWhileLoop() {
 
 func (e *x64OptEmit) emitMaterializeVars(onlyLiveOut bool) {
 	for i, lv := range e.reg.Vars {
+		if lv.IsClosedUV {
+			if !lv.Written {
+				continue
+			}
+			uvR := e.loadG(e.alloc.ValLoc[lv.ClosedUV], amd64.RCX)
+			vR := e.loadG(e.alloc.VarLoc[i], amd64.RAX)
+			e.a.MOVQStore(amd64.BaseDisp(uvR, 0), vR)
+			continue
+		}
 		if lv.IsForIdx || lv.Synthetic || lv.Type.IsArray() || !lv.Written {
 			continue
 		}
@@ -1073,6 +1082,12 @@ func (e *x64OptEmit) emitPreheader(fail amd64.Label) {
 			e.a.TESTL(amd64.RAX, amd64.RAX)
 			e.a.JCC(amd64.E, fail)
 			e.c.emitResolveFast(amd64.RAX, amd64.RAX, amd64.RDX)
+			if hasLoc {
+				e.storeG(loc, amd64.RAX)
+			}
+		case ir.OpLoadClosedInt:
+			uvR := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
+			e.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(uvR, 0))
 			if hasLoc {
 				e.storeG(loc, amd64.RAX)
 			}

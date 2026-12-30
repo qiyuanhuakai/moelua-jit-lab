@@ -192,6 +192,11 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 	// 2. Identify which preheader values are actually used inside the loop body (vs preheader-only).
 	usedInBody := make([]bool, nVals)
 	needsDynLen := make([]bool, nVals)
+	for i := range reg.Vars {
+		if reg.Vars[i].IsClosedUV && reg.Vars[i].Written && reg.Vars[i].ClosedUV != NoVal && int(reg.Vars[i].ClosedUV) < nVals {
+			usedInBody[reg.Vars[i].ClosedUV] = true
+		}
+	}
 	for _, blk := range reg.Blocks {
 		if blk.Term.CondVal != NoVal {
 			usedInBody[blk.Term.CondVal] = true

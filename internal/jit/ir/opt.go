@@ -43,7 +43,104 @@ func OptimizeRegionWithConfig(reg *LoopRegion, algFlags AlgFlags, algSink *AlgRe
 	detectInnerGatherDot(reg)
 	detectInnerRowSOR(reg)
 	AnalyzeAlgPlan(reg, algFlags, algSink)
+	if reg.Alg == nil && reg.Vec == nil && reg.InnerRowVec == nil && reg.InnerGatherDot == nil && reg.InnerRowSOR == nil {
+		promoteClosedUpvals(reg)
+	}
 	return true
+}
+
+// promoteClosedUpvals promotes a single non-aliasing closed/open tagInt upvalue
+// accessed via OpLoadClosedInt/OpStoreClosedInt into a scalar GPR LoopVar loaded
+// once in the preheader and written back on loop exit, poll, and post-mutation deopt.
+func promoteClosedUpvals(reg *LoopRegion) {
+	if reg == nil || len(reg.Blocks) == 0 {
+		return
+	}
+	preUV := make(map[ValID]bool, 4)
+	for i := range reg.Preheader {
+		in := &reg.Preheader[i]
+		if !in.Dead && in.Op == OpGuardCalleeClosedInt {
+			preUV[in.ID] = true
+		}
+	}
+	if len(preUV) == 0 {
+		return
+	}
+	var targetUV ValID = NoVal
+	loads, stores := 0, 0
+	for _, blk := range reg.Blocks {
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			if in.Dead {
+				continue
+			}
+			if in.Op != OpLoadClosedInt && in.Op != OpStoreClosedInt {
+				continue
+			}
+			uv := in.Args[0]
+			if !preUV[uv] {
+				return
+			}
+			if targetUV == NoVal {
+				targetUV = uv
+			} else if targetUV != uv {
+				// Multiple distinct upvalue pointers might alias the same *Upvalue slot.
+				return
+			}
+			if in.Op == OpStoreClosedInt {
+				stores++
+			} else {
+				loads++
+			}
+		}
+	}
+	// Require a single unaliased guarded upvalue pointer (no other OpGuardCalleeClosedInt in preheader)
+	// and either at least one store or repeated loads.
+	if targetUV == NoVal || len(preUV) != 1 || (stores == 0 && loads < 2) {
+		return
+	}
+	initID := reg.newVal()
+	reg.Preheader = append(reg.Preheader, Inst{
+		ID:       initID,
+		Op:       OpLoadClosedInt,
+		Type:     TInt,
+		Args:     [3]ValID{targetUV, NoVal, NoVal},
+		NumArgs:  1,
+		UpvalIdx: -1,
+	})
+	vi := len(reg.Vars)
+	reg.Vars = append(reg.Vars, LoopVar{
+		Type:       TInt,
+		InitVal:    initID,
+		LiveOut:    stores > 0,
+		Written:    stores > 0,
+		Synthetic:  true,
+		IsClosedUV: true,
+		ClosedUV:   targetUV,
+	})
+	for _, blk := range reg.Blocks {
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			if in.Dead {
+				continue
+			}
+			switch in.Op {
+			case OpLoadClosedInt:
+				in.Op = OpGetVar
+				in.Type = TInt
+				in.Args = [3]ValID{NoVal, NoVal, NoVal}
+				in.NumArgs = 0
+				in.AuxIdx = int32(vi)
+			case OpStoreClosedInt:
+				val := in.Args[1]
+				in.Op = OpSetVar
+				in.Type = TInt
+				in.Args = [3]ValID{val, NoVal, NoVal}
+				in.NumArgs = 1
+				in.AuxIdx = int32(vi)
+			}
+		}
+	}
 }
 
 // detectInnerRowSOR recognizes `v[x] = om4*((vp[x]+vn[x])+(v[x-1]+v[x+1])) + om1*v[x]`

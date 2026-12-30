@@ -257,6 +257,8 @@ type LoopVar struct {
 	ZeroInit      bool  // True when written-before-read and initialized with synthetic 0 instead of unboxing regs[Slot]
 	IsForIdx      bool  // True for R[forBase+2] loop induction variable
 	Synthetic     bool  // True for internal IR-only carried values (e.g. inner row array base/len); never materialized to Lua regs
+	IsClosedUV    bool  // True for a promoted closed/open tagInt upvalue scalar LoopVar
+	ClosedUV      ValID // Preheader OpGuardCalleeClosedInt pointer when IsClosedUV is true
 }
 
 // TermKind describes how a loop body basic block terminates.
