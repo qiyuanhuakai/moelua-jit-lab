@@ -120,3 +120,64 @@ func TestAlgR3RecognitionAndRejections(t *testing.T) {
 		})
 	}
 }
+
+func TestAlgR3KillBeforeUseTempElimination(t *testing.T) {
+	mk := func(liveOut bool) *LoopRegion {
+		return &LoopRegion{
+			Kind:         LoopForInt,
+			HasConstStep: true,
+			ConstStep:    -1,
+			Vars: []LoopVar{
+				{Slot: 0, Type: TInt, IsForIdx: true},
+				{Slot: 1, Type: TInt, Written: true},
+				{Slot: 2, Type: TInt, Written: true, LiveOut: true},
+				{Slot: 3, Type: TInt, Written: true, ZeroInit: true, LiveOut: liveOut},
+			},
+			Blocks: []*Block{{
+				Term: Term{Kind: TermBackedge},
+				Insts: []Inst{
+					{ID: 1, Op: OpGetVar, AuxIdx: 1, Type: TInt},
+					{ID: 2, Op: OpGetVar, AuxIdx: 2, Type: TInt},
+					{ID: 3, Op: OpAddI, Args: [3]ValID{1, 2, NoVal}, Type: TInt},
+					{ID: 4, Op: OpSetVar, Args: [3]ValID{3, NoVal, NoVal}, AuxIdx: 3},
+					{ID: 5, Op: OpSetVar, Args: [3]ValID{2, NoVal, NoVal}, AuxIdx: 1},
+					{ID: 6, Op: OpGetVar, AuxIdx: 3, Type: TInt},
+					{ID: 7, Op: OpSetVar, Args: [3]ValID{6, NoVal, NoVal}, AuxIdx: 2},
+				},
+			}},
+		}
+	}
+	regOK := mk(false)
+	var sinkOK AlgReport
+	AnalyzeAlgPlan(regOK, AlgEnabled|AlgR3LinRec2, &sinkOK)
+	if regOK.Alg == nil || regOK.Alg.Kind != AlgR3LinRec2Recur || sinkOK.R3.Identified != 1 {
+		t.Fatalf("expected kill-before-use temp accepted, got alg=%+v R3=%+v", regOK.Alg, sinkOK.R3)
+	}
+	// Off / dry must emit no plan.
+	regOff := mk(false)
+	AnalyzeAlgPlan(regOff, 0, nil)
+	if regOff.Alg != nil {
+		t.Fatalf("expected nil Alg under off, got %+v", regOff.Alg)
+	}
+	regDry := mk(false)
+	var sinkDry AlgReport
+	AnalyzeAlgPlan(regDry, AlgEnabled|AlgR3LinRec2|AlgDryRun, &sinkDry)
+	if regDry.Alg != nil || sinkDry.R3.Rejected[AlgRejectDryRun] != 1 {
+		t.Fatalf("expected dry rejection, got alg=%+v R3=%+v", regDry.Alg, sinkDry.R3)
+	}
+	// Live-out temp must be rejected.
+	regLO := mk(true)
+	var sinkLO AlgReport
+	AnalyzeAlgPlan(regLO, AlgEnabled|AlgR3LinRec2, &sinkLO)
+	if regLO.Alg != nil || sinkLO.R3.Identified != 0 {
+		t.Fatalf("expected live-out temp rejected, got alg=%+v R3=%+v", regLO.Alg, sinkLO.R3)
+	}
+	// Read-before-write temp must be rejected.
+	regRBW := mk(false)
+	regRBW.Blocks[0].Insts = append([]Inst{{ID: 99, Op: OpGetVar, AuxIdx: 3, Type: TInt}}, regRBW.Blocks[0].Insts...)
+	var sinkRBW AlgReport
+	AnalyzeAlgPlan(regRBW, AlgEnabled|AlgR3LinRec2, &sinkRBW)
+	if regRBW.Alg != nil || sinkRBW.R3.Identified != 0 {
+		t.Fatalf("expected read-before-write temp rejected, got alg=%+v R3=%+v", regRBW.Alg, sinkRBW.R3)
+	}
+}
