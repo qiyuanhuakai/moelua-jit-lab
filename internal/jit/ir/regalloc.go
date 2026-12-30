@@ -539,6 +539,7 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 	}
 
 	// 3. Per-block linear-scan allocation for body SSA temporaries using the remaining unpinned regs!
+	preSpills := nextSpill
 	for _, blk := range reg.Blocks {
 		// Compute last use index within this block for each body-defined ValID.
 		lastUse := make(map[ValID]int, len(blk.Insts))
@@ -562,10 +563,9 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 		fpBusy := make([]bool, numFP)
 		copy(fpBusy, fpPinned)
 		spillBusy := make([]bool, maxSpills)
-		for s := 0; s < nextSpill && s < maxSpills; s++ {
+		for s := 0; s < preSpills && s < maxSpills; s++ {
 			spillBusy[s] = true
 		}
-		preSpills := nextSpill
 		allocSpill := func() (int8, bool) {
 			for s := preSpills; s < maxSpills; s++ {
 				if !spillBusy[s] {
