@@ -733,10 +733,21 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 		b.mergeSlotType(b.cand.Inner.ForBase+2, TInt)
 	}
 	if b.cand.InnerWhile != nil && b.cand.InnerWhile.IsFor {
-		ib := b.cand.InnerWhile.ForBase
+		iw := b.cand.InnerWhile
+		ib := iw.ForBase
 		b.mergeSlotType(ib, TInt)
 		b.mergeSlotType(ib+1, TInt)
 		b.mergeSlotType(ib+2, TInt)
+		lo := max(b.cand.BodyPC, iw.EntryPC-4)
+		for pc := lo; pc < iw.EntryPC; pc++ {
+			w := b.code[pc]
+			if w.Op() == bytecode.OP_MOVE && (uint8(w.A()) == ib || uint8(w.A()) == ib+1) {
+				src := uint8(w.B())
+				if !b.written[src] && b.slotType[src] == TUnknown {
+					b.slotType[src] = TInt
+				}
+			}
+		}
 	}
 	// Compute live-out set conservatively: any written slot < ForBase (for LoopForInt) or read after ExitPC.
 	b.computeLiveOut()
@@ -6000,6 +6011,8 @@ func (b *loopBuilder) buildNestedFor() *LoopRegion {
 				initVal = b.emitPre(Inst{Op: OpConstFloat, Type: TFloat, ImmU: 0})
 			case TBool:
 				initVal = b.emitPre(Inst{Op: OpConstBool, Type: TBool, ImmI: 0})
+			case TTable:
+				initVal = b.emitPre(Inst{Op: OpConstInt, Type: TInt, ImmI: 0})
 			}
 		}
 		b.varIdx[slot] = len(b.reg.Vars)

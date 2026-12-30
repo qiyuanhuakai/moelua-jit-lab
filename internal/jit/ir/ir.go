@@ -106,6 +106,8 @@ const (
 	OpGuardCalleeUpvalArr     // Args[0] = callee *Closure, AuxIdx = uvIdx; Type = TArrInt/TArrFloat/TArrGenericFloat; yields arrBase (Len in LenLoc)
 	OpGuardArrMinLen          // Args[0] = arrVal, ImmI = minLen; guards arrLen >= ImmI
 	OpGuardArrGenericAllFloat // Args[0] = arrVal, ImmI = minLen; guards arrLen >= ImmI and slots 0..ImmI-1 are all tagFloat
+	OpGuardArrUniformShape    // Args[0] = arrVal, AuxU32 = shapeRef, ImmU = floatSlotMask, ImmI = needNoMeta, ImmI2 = maxLen
+	OpGuardIntLELen           // Args[0] = arrVal, Args[1] = hiVal; guards uint64(hiVal) <= uint64(arrLen)
 	OpGuardIntRange           // Args[0] = *Upvalue (from OpGuardCalleeClosedInt), ImmI = min, ImmI2 = max; guards min <= closed.int <= max
 	OpGuardProtoEpoch         // ImmU = expected s.protoEpoch (for metatable-backed method inlining)
 	OpGuardICCalleeAbs        // AuxIdx = icSlot, AuxU32 = MethodProtoIdx, ImmI = absUpvalIdx, ImmI2 = shapeRef

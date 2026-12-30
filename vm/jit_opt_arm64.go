@@ -654,9 +654,18 @@ func (e *a64OptEmit) emitMaterializeVars(onlyLiveOut bool) {
 			e.c.storeReg(int(lv.Slot), arm64.XZR, arm64.X13)
 		case ir.TTable:
 			r := e.loadG(loc, arm64.X12)
-			e.a.LDRW(arm64.X12, r, jitTblSelf)
-			e.a.MOVZ(arm64.X13, uint16(tagTable), 0)
-			e.c.storeReg(int(lv.Slot), arm64.X12, arm64.X13)
+			if lv.ZeroInit {
+				lSkipTbl := e.a.NewLabel()
+				e.a.CBZ(r, lSkipTbl)
+				e.a.LDRW(arm64.X12, r, jitTblSelf)
+				e.a.MOVZ(arm64.X13, uint16(tagTable), 0)
+				e.c.storeReg(int(lv.Slot), arm64.X12, arm64.X13)
+				e.a.Bind(lSkipTbl)
+			} else {
+				e.a.LDRW(arm64.X12, r, jitTblSelf)
+				e.a.MOVZ(arm64.X13, uint16(tagTable), 0)
+				e.c.storeReg(int(lv.Slot), arm64.X12, arm64.X13)
+			}
 		}
 	}
 }
@@ -1366,6 +1375,72 @@ func (e *a64OptEmit) emitPreheader(fail arm64.Label) {
 			e.a.MOVImm64(arm64.X14, uint64(in.ImmI2))
 			e.a.CMP(arm64.X13, arm64.X14)
 			e.a.BCond(arm64.GT, fail)
+		case ir.OpGuardIntLELen:
+			lenR := e.loadG(e.alloc.LenLoc[in.Args[0]], arm64.X13)
+			hiR := e.loadG(e.alloc.ValLoc[in.Args[1]], arm64.X12)
+			e.a.CMP(hiR, lenR)
+			e.a.BCond(arm64.HI, fail)
+		case ir.OpGuardArrUniformShape:
+			if e.alloc.UsedSpills > 30 {
+				e.a.B(fail)
+				continue
+			}
+			lenR := e.loadG(e.alloc.LenLoc[in.Args[0]], arm64.X13)
+			e.a.CBZ(lenR, fail)
+			e.a.MOVImm64(arm64.X14, uint64(in.ImmI2))
+			e.a.CMP(lenR, arm64.X14)
+			e.a.BCond(arm64.HI, fail)
+			e.a.STR(lenR, a64Ctx, jitCtxOptSpill+31*8)
+			baseR := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
+			e.a.STR(baseR, a64Ctx, jitCtxOptSpill+30*8)
+			lLoop := e.a.NewLabel()
+			lExt := e.a.NewLabel()
+			lSlots := e.a.NewLabel()
+			e.a.Bind(lLoop)
+			e.a.LDR(arm64.X12, a64Ctx, jitCtxOptSpill+30*8)
+			e.a.LDP(arm64.X14, arm64.X15, arm64.X12, 0)
+			e.a.CMPImm(arm64.X15, uint32(tagTable))
+			e.a.BCond(arm64.NE, fail)
+			e.c.emitResolveSmall(arm64.X14, arm64.X14, arm64.X15)
+			e.a.LDRW(arm64.X15, arm64.X14, jitTblShapeRef)
+			e.a.MOVImm32(arm64.X16, in.AuxU32)
+			e.a.CMP(arm64.X15, arm64.X16)
+			e.a.BCond(arm64.NE, fail)
+			e.a.LDRB(arm64.X15, arm64.X14, jitTblFlags)
+			e.c.branchBitSet(arm64.X15, jitTblFlagIsProtoBit, fail)
+			if in.ImmI != 0 {
+				e.a.LDRW(arm64.X15, arm64.X14, jitTblMetaRef)
+				e.a.CBNZ(arm64.X15, fail)
+			}
+			e.a.LDRW(arm64.X15, arm64.X14, jitTblStorageRef)
+			e.a.CBNZ(arm64.X15, lExt)
+			e.a.ADDImm(arm64.X14, arm64.X14, uint32(jitTblInlineSlots))
+			e.a.B(lSlots)
+			e.a.Bind(lExt)
+			e.c.emitResolveSmall(arm64.X15, arm64.X14, arm64.X16)
+			e.a.Bind(lSlots)
+			mask := in.ImmU
+			for s := int32(0); s < 64 && mask != 0; s++ {
+				if mask&(1<<uint(s)) != 0 {
+					off := s*16 + jitValTag
+					if off <= 32760 {
+						e.a.LDR(arm64.X15, arm64.X14, off)
+					} else {
+						e.a.MOVImm32(arm64.X16, uint32(off))
+						e.a.LDRReg(arm64.X15, arm64.X14, arm64.X16, false)
+					}
+					e.a.CMPImm(arm64.X15, uint32(tagFloat))
+					e.a.BCond(arm64.NE, fail)
+					mask &^= 1 << uint(s)
+				}
+			}
+			e.a.LDR(arm64.X12, a64Ctx, jitCtxOptSpill+30*8)
+			e.a.ADDImm(arm64.X12, arm64.X12, 16)
+			e.a.STR(arm64.X12, a64Ctx, jitCtxOptSpill+30*8)
+			e.a.LDR(arm64.X13, a64Ctx, jitCtxOptSpill+31*8)
+			e.a.SUBSImm(arm64.X13, arm64.X13, 1)
+			e.a.STR(arm64.X13, a64Ctx, jitCtxOptSpill+31*8)
+			e.a.BCond(arm64.NE, lLoop)
 		case ir.OpGuardProtoEpoch:
 			e.a.LDR(arm64.X12, a64Ctx, jitCtxProtoEpoch)
 			e.a.MOVImm64(arm64.X13, in.ImmU)
@@ -2504,9 +2579,13 @@ func (e *a64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 				e.a.BCond(arm64.HS, e.deopt)
 			}
 			e.a.ADDShift(arm64.X14, baseR, arm64.X14, arm64.ShiftLSL, 4)
-			e.a.LDP(arm64.X15, arm64.X16, arm64.X14, 0)
-			e.a.CMPImm(arm64.X16, uint32(tagTable))
-			e.a.BCond(arm64.NE, e.deopt)
+			if !in.BCE {
+				e.a.LDP(arm64.X15, arm64.X16, arm64.X14, 0)
+				e.a.CMPImm(arm64.X16, uint32(tagTable))
+				e.a.BCond(arm64.NE, e.deopt)
+			} else {
+				e.a.LDR(arm64.X15, arm64.X14, 0)
+			}
 			d := e.dstG(loc, arm64.X15)
 			e.c.emitResolveSmall(arm64.X15, d, arm64.X16)
 			e.storeG(loc, d)
@@ -2692,17 +2771,19 @@ func (e *a64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 
 		case ir.OpGuardShape:
 			tblR := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
-			e.a.LDRW(arm64.X13, tblR, jitTblShapeRef)
-			e.a.MOVImm32(arm64.X14, in.AuxU32)
-			e.a.CMP(arm64.X13, arm64.X14)
-			e.a.BCond(arm64.NE, e.deopt)
-			// Also ensure non-prototype table (hdr.Flags & 1 == 0) so field writes never need protoEpoch bump.
-			e.a.LDRB(arm64.X13, tblR, jitTblFlags)
-			e.c.branchBitSet(arm64.X13, jitTblFlagIsProtoBit, e.deopt)
-			if in.ImmI != 0 {
-				// Reject tables with metatables before any OpStoreSlot* (preserves __newindex on nil own slots).
-				e.a.LDRW(arm64.X13, tblR, jitTblMetaRef)
-				e.a.CBNZ(arm64.X13, e.deopt)
+			if !in.BCE {
+				e.a.LDRW(arm64.X13, tblR, jitTblShapeRef)
+				e.a.MOVImm32(arm64.X14, in.AuxU32)
+				e.a.CMP(arm64.X13, arm64.X14)
+				e.a.BCond(arm64.NE, e.deopt)
+				// Also ensure non-prototype table (hdr.Flags & 1 == 0) so field writes never need protoEpoch bump.
+				e.a.LDRB(arm64.X13, tblR, jitTblFlags)
+				e.c.branchBitSet(arm64.X13, jitTblFlagIsProtoBit, e.deopt)
+				if in.ImmI != 0 {
+					// Reject tables with metatables before any OpStoreSlot* (preserves __newindex on nil own slots).
+					e.a.LDRW(arm64.X13, tblR, jitTblMetaRef)
+					e.a.CBNZ(arm64.X13, e.deopt)
+				}
 			}
 			// Resolve slotsBase pointer once (inlineSlots or PtrSmall(slotsRef))!
 			d := e.dstG(loc, arm64.X15)

@@ -35,6 +35,7 @@ func OptimizeRegionWithConfig(reg *LoopRegion, algFlags AlgFlags, algSink *AlgRe
 	}
 	runStrByteBCE(reg)
 	runDCE(reg)
+	runUniformShapeBCE(reg)
 	if !verifyOrHoistDeoptSafety(reg) {
 		return false
 	}
@@ -1362,10 +1363,498 @@ func markWrittenShapes(reg *LoopRegion) {
 	}
 }
 
+// runUniformShapeBCE proves that a single TArrGeneric array (arrLen <= 256) contains
+// only non-proto tables of one shapeRef whose loop-accessed slots are all tagFloat,
+// hoisting the check once to the preheader (OpGuardArrUniformShape) so nested loops
+// like NBody can compile cleanly with zero mid-loop deopts or per-element tag checks.
+func runUniformShapeBCE(reg *LoopRegion) {
+	if reg == nil || reg.Kind != LoopForInt || !reg.HasConstStep || reg.ConstStep != 1 || reg.HasInnerFor {
+		return
+	}
+	isPre := make(map[ValID]bool, len(reg.Preheader))
+	preDef := make(map[ValID]*Inst, len(reg.Preheader))
+	var arrVal ValID = NoVal
+	for i := range reg.Preheader {
+		in := &reg.Preheader[i]
+		if in.Dead {
+			continue
+		}
+		isPre[in.ID] = true
+		preDef[in.ID] = in
+		if in.Op == OpGuardTableArr && in.Type == TArrGeneric {
+			if arrVal != NoVal {
+				// Stick to single generic array for clear, conservative proof.
+				return
+			}
+			arrVal = in.ID
+		}
+	}
+	if arrVal == NoVal {
+		return
+	}
+	// Reject if any store mutates arrVal or could alias/change slot tags or table elements.
+	for _, blk := range reg.Blocks {
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			if in.Dead {
+				continue
+			}
+			switch in.Op {
+			case OpStoreArrInt, OpStoreArrFlt, OpStoreArrGenericFlt, OpStoreArrBool:
+				if in.Args[0] == arrVal {
+					return
+				}
+			case OpStoreArrTable, OpStoreSlotInt:
+				return
+			}
+		}
+	}
+	outerIdxVar := -1
+	for i, lv := range reg.Vars {
+		if lv.IsForIdx {
+			outerIdxVar = i
+			break
+		}
+	}
+	constIntOf := func(v ValID, def map[ValID]*Inst) (int64, bool) {
+		if in := def[v]; in != nil && in.Op == OpConstInt {
+			return in.ImmI, true
+		}
+		if in := preDef[v]; in != nil && in.Op == OpConstInt {
+			return in.ImmI, true
+		}
+		return 0, false
+	}
+	// Map inner-for idxVar -> preheader hiVal if HasInnerWhile.
+	type innerBound struct {
+		hiVal ValID
+	}
+	innerBounds := make(map[int]innerBound)
+	if reg.HasInnerWhile && outerIdxVar >= 0 {
+		blkByID := make(map[int]*Block, len(reg.Blocks))
+		preds := make(map[int][]int, len(reg.Blocks))
+		for _, blk := range reg.Blocks {
+			blkByID[blk.ID] = blk
+			switch blk.Term.Kind {
+			case TermJump:
+				preds[blk.Term.Succ[0]] = append(preds[blk.Term.Succ[0]], blk.ID)
+			case TermCondBr:
+				preds[blk.Term.Succ[0]] = append(preds[blk.Term.Succ[0]], blk.ID)
+				preds[blk.Term.Succ[1]] = append(preds[blk.Term.Succ[1]], blk.ID)
+			}
+		}
+		for _, entryBlk := range reg.Blocks {
+			if entryBlk.Term.Kind != TermCondBr || len(preds[entryBlk.ID]) != 1 {
+				continue
+			}
+			predBlk := blkByID[preds[entryBlk.ID][0]]
+			if predBlk == nil || predBlk.Term.Kind != TermJump || predBlk.Term.Succ[0] != entryBlk.ID || predBlk.ID == entryBlk.ID {
+				continue
+			}
+			// Track last assignment to each LoopVar in predBlk (only single-pred jump into entryBlk).
+			lastOuterOffset := make(map[int]bool)
+			lastPreVal := make(map[int]ValID)
+			predDef := make(map[ValID]*Inst, len(predBlk.Insts))
+			for i := range predBlk.Insts {
+				in := &predBlk.Insts[i]
+				if in.Dead {
+					continue
+				}
+				predDef[in.ID] = in
+				if in.Op != OpSetVar {
+					continue
+				}
+				vi := int(in.AuxIdx)
+				delete(lastOuterOffset, vi)
+				delete(lastPreVal, vi)
+				if isPre[in.Args[0]] {
+					lastPreVal[vi] = in.Args[0]
+					continue
+				}
+				src := predDef[in.Args[0]]
+				if src == nil {
+					continue
+				}
+				if src.Op == OpGetVar && int(src.AuxIdx) == outerIdxVar {
+					lastOuterOffset[vi] = true
+				} else if src.Op == OpAddIImm && src.ImmI >= 0 && src.ImmI <= (1<<20) {
+					if base := predDef[src.Args[0]]; base != nil && base.Op == OpGetVar && int(base.AuxIdx) == outerIdxVar {
+						lastOuterOffset[vi] = true
+					}
+				}
+			}
+			// Inspect entryBlk for OP_FORPREP shape: CmpLE(loV, hiV) -> (bodyBlk, exitBlk),
+			// SetVar(idxVar, loV), SetVar(cntVar, SubI(hiV, loV)).
+			def := make(map[ValID]*Inst, len(entryBlk.Insts))
+			writtenInEntry := make(map[int]bool)
+			valOuterOffset := make(map[ValID]bool)
+			valPreID := make(map[ValID]ValID)
+			var condInst *Inst
+			loOK := false
+			var loV, hiV, hiPre ValID = NoVal, NoVal, NoVal
+			for i := range entryBlk.Insts {
+				in := &entryBlk.Insts[i]
+				if in.Dead {
+					continue
+				}
+				def[in.ID] = in
+				switch in.Op {
+				case OpGetVar:
+					vi := int(in.AuxIdx)
+					if !writtenInEntry[vi] {
+						if vi == outerIdxVar || lastOuterOffset[vi] {
+							valOuterOffset[in.ID] = true
+						}
+						if pv, ok := lastPreVal[vi]; ok {
+							valPreID[in.ID] = pv
+						}
+					}
+				case OpAddIImm:
+					if in.ImmI >= 0 && in.ImmI <= (1<<20) && valOuterOffset[in.Args[0]] {
+						valOuterOffset[in.ID] = true
+					}
+				case OpCmpI:
+					if in.AuxCond == CmpLE && in.ID == entryBlk.Term.CondVal {
+						condInst = in
+						loV, hiV = in.Args[0], in.Args[1]
+						loOK = valOuterOffset[loV]
+						if isPre[hiV] {
+							hiPre = hiV
+						} else if pv, ok := valPreID[hiV]; ok {
+							hiPre = pv
+						}
+					}
+				case OpSetVar:
+					writtenInEntry[int(in.AuxIdx)] = true
+				}
+			}
+			if condInst == nil || !loOK || hiPre == NoVal {
+				continue
+			}
+			// Find unique SetVar(idxVar, loV) and SetVar(cntVar, SubI(hiV, loV)) in entryBlk.
+			idxVar, cntVar := -1, -1
+			idxWrites, cntWrites := 0, 0
+			for i := range entryBlk.Insts {
+				in := &entryBlk.Insts[i]
+				if in.Dead || in.Op != OpSetVar {
+					continue
+				}
+				vi := int(in.AuxIdx)
+				if in.Args[0] == loV && vi != outerIdxVar {
+					idxVar = vi
+					idxWrites++
+				} else if sub := def[in.Args[0]]; sub != nil && sub.Op == OpSubI && sub.Args[0] == hiV && sub.Args[1] == loV && vi != outerIdxVar {
+					cntVar = vi
+					cntWrites++
+				}
+			}
+			if idxVar < 0 || cntVar < 0 || idxVar == cntVar || idxWrites != 1 || cntWrites != 1 {
+				continue
+			}
+			// Verify bodyBlk has exactly 2 preds: entryBlk and stepBlk.
+			bodyID := entryBlk.Term.Succ[0]
+			if len(preds[bodyID]) != 2 {
+				continue
+			}
+			stepID := -1
+			if preds[bodyID][0] == entryBlk.ID {
+				stepID = preds[bodyID][1]
+			} else if preds[bodyID][1] == entryBlk.ID {
+				stepID = preds[bodyID][0]
+			} else {
+				continue
+			}
+			stepBlk := blkByID[stepID]
+			if stepBlk == nil || stepBlk.Term.Kind != TermJump || stepBlk.Term.Succ[0] != bodyID || len(preds[stepID]) != 1 {
+				continue
+			}
+			loopBlk := blkByID[preds[stepID][0]]
+			if loopBlk == nil || loopBlk.Term.Kind != TermCondBr || loopBlk.Term.Succ[0] != stepID {
+				continue
+			}
+			// Verify loopBlk branches to stepBlk only when cntVar != 0 (or cntVar > 0).
+			loopDef := make(map[ValID]*Inst, len(loopBlk.Insts))
+			var loopCond *Inst
+			for i := range loopBlk.Insts {
+				in := &loopBlk.Insts[i]
+				if in.Dead {
+					continue
+				}
+				loopDef[in.ID] = in
+				if in.ID == loopBlk.Term.CondVal {
+					loopCond = in
+				}
+			}
+			if loopCond == nil || loopCond.Op != OpCmpI || (loopCond.AuxCond != CmpNE && loopCond.AuxCond != CmpGT) {
+				continue
+			}
+			c0 := loopDef[loopCond.Args[0]]
+			z, okZ := constIntOf(loopCond.Args[1], loopDef)
+			if c0 == nil || c0.Op != OpGetVar || int(c0.AuxIdx) != cntVar || !okZ || z != 0 {
+				continue
+			}
+			// Verify stepBlk updates cntVar = cntVar - 1 and idxVar = idxVar + 1 (once each).
+			stepDef := make(map[ValID]*Inst, len(stepBlk.Insts))
+			stepIdxOK, stepCntOK := false, false
+			stepIdxW, stepCntW := 0, 0
+			for i := range stepBlk.Insts {
+				in := &stepBlk.Insts[i]
+				if in.Dead {
+					continue
+				}
+				stepDef[in.ID] = in
+				if in.Op != OpSetVar {
+					continue
+				}
+				vi := int(in.AuxIdx)
+				if vi == idxVar {
+					stepIdxW++
+					src := stepDef[in.Args[0]]
+					if src != nil && src.Op == OpAddIImm && src.ImmI == 1 {
+						if g := stepDef[src.Args[0]]; g != nil && g.Op == OpGetVar && int(g.AuxIdx) == idxVar {
+							stepIdxOK = true
+						}
+					} else if src != nil && src.Op == OpAddI {
+						g := stepDef[src.Args[0]]
+						one, okOne := constIntOf(src.Args[1], stepDef)
+						if g != nil && g.Op == OpGetVar && int(g.AuxIdx) == idxVar && okOne && one == 1 {
+							stepIdxOK = true
+						}
+					}
+				} else if vi == cntVar {
+					stepCntW++
+					src := stepDef[in.Args[0]]
+					if src != nil && src.Op == OpAddIImm && src.ImmI == -1 {
+						if g := stepDef[src.Args[0]]; g != nil && g.Op == OpGetVar && int(g.AuxIdx) == cntVar {
+							stepCntOK = true
+						}
+					} else if src != nil && src.Op == OpSubI {
+						g := stepDef[src.Args[0]]
+						one, okOne := constIntOf(src.Args[1], stepDef)
+						if g != nil && g.Op == OpGetVar && int(g.AuxIdx) == cntVar && okOne && one == 1 {
+							stepCntOK = true
+						}
+					}
+				}
+			}
+			if !stepIdxOK || !stepCntOK || stepIdxW != 1 || stepCntW != 1 {
+				continue
+			}
+			// Verify no other block (except predBlk, entryBlk, stepBlk) writes idxVar or cntVar,
+			// and entryBlk writes each of them only once.
+			otherWrite := false
+			for _, blk := range reg.Blocks {
+				if blk.ID == predBlk.ID || blk.ID == stepBlk.ID {
+					continue
+				}
+				iw, cw := 0, 0
+				for i := range blk.Insts {
+					in := &blk.Insts[i]
+					if !in.Dead && in.Op == OpSetVar {
+						if int(in.AuxIdx) == idxVar {
+							iw++
+						} else if int(in.AuxIdx) == cntVar {
+							cw++
+						}
+					}
+				}
+				if blk.ID == entryBlk.ID {
+					if iw != 1 || cw != 1 {
+						otherWrite = true
+						break
+					}
+				} else if iw > 0 || cw > 0 {
+					otherWrite = true
+					break
+				}
+			}
+			if otherWrite {
+				continue
+			}
+			innerBounds[idxVar] = innerBound{hiVal: hiPre}
+		}
+	}
+	// Require outer arrVal to have OpGuardRange(arrVal, 0, 0) so outerIdx >= 1 is proven for delta >= 0.
+	hasOuterRange := false
+	for i := range reg.Preheader {
+		in := &reg.Preheader[i]
+		if !in.Dead && in.Op == OpGuardRange && in.Args[0] == arrVal && in.NumArgs == 1 && in.ImmI == 0 && in.ImmI2 == 0 {
+			hasOuterRange = true
+			break
+		}
+	}
+	if !hasOuterRange {
+		return
+	}
+	// Collect OpLoadArrTable(arrVal, idx) and track derived table ValIDs (including TTable LoopVars).
+	var loads []*Inst
+	var neededHi []ValID
+	seenHi := make(map[ValID]bool)
+	tblFromArr := make(map[ValID]bool)
+	varFromArr := make(map[int]bool)
+	for _, blk := range reg.Blocks {
+		def := make(map[ValID]*Inst, len(blk.Insts))
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			if in.Dead {
+				continue
+			}
+			def[in.ID] = in
+			if in.Op != OpLoadArrTable || in.Args[0] != arrVal {
+				continue
+			}
+			if !in.BCE {
+				iv, ok := def[in.Args[1]]
+				if !ok || iv.Op != OpGetVar {
+					return
+				}
+				ib, ok := innerBounds[int(iv.AuxIdx)]
+				if !ok {
+					return
+				}
+				if !seenHi[ib.hiVal] {
+					seenHi[ib.hiVal] = true
+					neededHi = append(neededHi, ib.hiVal)
+				}
+			}
+			loads = append(loads, in)
+			tblFromArr[in.ID] = true
+		}
+	}
+	if len(loads) == 0 {
+		return
+	}
+	// Propagate table provenance through TTable LoopVars.
+	for pass := 0; pass < 3; pass++ {
+		changed := false
+		for _, blk := range reg.Blocks {
+			for i := range blk.Insts {
+				in := &blk.Insts[i]
+				if in.Dead {
+					continue
+				}
+				if in.Op == OpSetVar && tblFromArr[in.Args[0]] && int(in.AuxIdx) >= 0 && int(in.AuxIdx) < len(reg.Vars) && reg.Vars[in.AuxIdx].Type == TTable {
+					if !varFromArr[int(in.AuxIdx)] {
+						varFromArr[int(in.AuxIdx)] = true
+						changed = true
+					}
+				} else if in.Op == OpGetVar && varFromArr[int(in.AuxIdx)] {
+					if !tblFromArr[in.ID] {
+						tblFromArr[in.ID] = true
+						changed = true
+					}
+				}
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+	// Collect all OpGuardShape on derived tables; require one shapeRef and non-poly mode.
+	var shapeRef uint32
+	needNoMeta := false
+	var guards []*Inst
+	shapeObjs := make(map[ValID]bool)
+	for _, blk := range reg.Blocks {
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			if in.Dead || in.Op != OpGuardShape || !tblFromArr[in.Args[0]] {
+				continue
+			}
+			if in.ImmI2 != 0 {
+				return
+			}
+			if len(guards) == 0 {
+				shapeRef = in.AuxU32
+			} else if in.AuxU32 != shapeRef {
+				return
+			}
+			if in.ImmI != 0 {
+				needNoMeta = true
+			}
+			guards = append(guards, in)
+			shapeObjs[in.ID] = true
+		}
+	}
+	if len(guards) == 0 {
+		return
+	}
+	// Ensure every slot access on shapeObjs is float64 (slot < 64).
+	var floatSlotMask uint64
+	var slotLoads []*Inst
+	for _, blk := range reg.Blocks {
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			if in.Dead {
+				continue
+			}
+			switch in.Op {
+			case OpLoadSlotFloat:
+				if shapeObjs[in.Args[0]] {
+					if in.AuxIdx < 0 || in.AuxIdx >= 64 {
+						return
+					}
+					floatSlotMask |= 1 << uint(in.AuxIdx)
+					slotLoads = append(slotLoads, in)
+				}
+			case OpStoreSlotFloat:
+				if shapeObjs[in.Args[0]] {
+					if in.AuxIdx < 0 || in.AuxIdx >= 64 {
+						return
+					}
+					floatSlotMask |= 1 << uint(in.AuxIdx)
+				}
+			case OpLoadSlotNumFloat, OpLoadSlotInt, OpLoadSlotTable, OpStoreSlotInt, OpGuardSlotTag:
+				if shapeObjs[in.Args[0]] {
+					return
+				}
+			}
+		}
+	}
+	// Emit preheader guards.
+	for _, hiV := range neededHi {
+		reg.Preheader = append(reg.Preheader, Inst{
+			ID:       reg.newVal(),
+			Op:       OpGuardIntLELen,
+			Type:     TUnknown,
+			Args:     [3]ValID{arrVal, hiV, NoVal},
+			NumArgs:  2,
+			UpvalIdx: -1,
+		})
+	}
+	noMetaI := int64(0)
+	if needNoMeta {
+		noMetaI = 1
+	}
+	reg.Preheader = append(reg.Preheader, Inst{
+		ID:       reg.newVal(),
+		Op:       OpGuardArrUniformShape,
+		Type:     TUnknown,
+		Args:     [3]ValID{arrVal, NoVal, NoVal},
+		NumArgs:  1,
+		UpvalIdx: -1,
+		AuxU32:   shapeRef,
+		ImmU:     floatSlotMask,
+		ImmI:     noMetaI,
+		ImmI2:    256,
+	})
+	for _, ld := range loads {
+		ld.BCE = true
+	}
+	for _, g := range guards {
+		g.BCE = true
+	}
+	for _, sl := range slotLoads {
+		sl.BCE = true
+	}
+}
+
 func canDeoptMidLoop(in *Inst) bool {
 	switch in.Op {
-	case OpLenTable, OpLoadArrTable, OpGuardShape, OpLoadSlotTable, OpGuardValArr, OpGuardSlotTag, OpGuardSlotCalleePro, OpGuardDynamicRange, OpGuardDynamicRangeLen, OpGuardNotAlias, OpUnboxStr, OpGuardStrLen, OpLoadStrByte, OpGuardMetaNewIndexInc, OpNewTableSmall:
+	case OpLenTable, OpLoadSlotTable, OpGuardValArr, OpGuardSlotTag, OpGuardSlotCalleePro, OpGuardDynamicRange, OpGuardDynamicRangeLen, OpGuardNotAlias, OpUnboxStr, OpGuardStrLen, OpLoadStrByte, OpGuardMetaNewIndexInc, OpNewTableSmall:
 		return true
+	case OpLoadArrTable, OpGuardShape:
+		return !in.BCE
 	case OpGuardInnerPoll:
 		return in.ImmI != 0
 	case OpIDivI, OpModI:
@@ -3821,7 +4310,7 @@ func hasSideEffect(in *Inst) bool {
 		OpStoreArrInt, OpStoreArrFlt, OpStoreArrGenericFlt, OpStoreArrBool, OpStoreArrTable,
 		OpNewTableSmall, OpGuardICAddChain,
 		OpStoreSlotFloat, OpStoreSlotInt,
-		OpGuardRange, OpGuardMaskBound, OpGuardArrMinLen, OpGuardArrGenericAllFloat, OpGuardIntRange,
+		OpGuardRange, OpGuardMaskBound, OpGuardArrMinLen, OpGuardArrGenericAllFloat, OpGuardArrUniformShape, OpGuardIntLELen, OpGuardIntRange,
 		OpGuardInnerPoll, OpGuardDynamicRange, OpGuardDynamicRangeLen, OpGuardNotAlias,
 		OpGuardShape, OpLoadArrTable, OpGuardSlotTag, OpGuardSlotCalleePro,
 		OpGuardUpvalSqrt, OpGuardUpvalAbs, OpGuardRegSqrt, OpGuardRegAbs,
