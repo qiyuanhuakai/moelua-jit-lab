@@ -192,3 +192,64 @@ func TestSuperoptExactIdentitiesAndIEEE754Preservation(t *testing.T) {
 		t.Fatalf("expected -(-x) -> x")
 	}
 }
+
+func TestMatchPeriodicAddFArrAfterSuperoptStride2(t *testing.T) {
+	// Case 1: OpMulI(idx-1, 2) strength-reduced by runSuperopt to OpAddI(x, x)
+	buildStride2 := func(useAdd bool) *LoopRegion {
+		pre := []Inst{
+			{ID: 0, Op: OpLoopIdx, Type: TInt, UpvalIdx: -1},
+			{ID: 1, Op: OpUnboxFloat, Type: TFloat, UpvalIdx: -1},
+			{ID: 2, Op: OpGuardTableArr, Type: TArrFloat, UpvalIdx: -1},
+			{ID: 3, Op: OpGuardMaskBound, Type: TUnknown, Args: [3]ValID{2, NoVal, NoVal}, NumArgs: 1, ImmI: 2047, UpvalIdx: -1},
+			{ID: 4, Op: OpConstInt, Type: TInt, ImmI: 2, UpvalIdx: -1},
+			{ID: 5, Op: OpConstInt, Type: TInt, ImmI: 2047, UpvalIdx: -1},
+		}
+		vars := []LoopVar{
+			{Slot: 0, Type: TInt, InitVal: 0, IsForIdx: true},
+			{Slot: 1, Type: TFloat, InitVal: 1, Written: true, LiveOut: true},
+		}
+		mulOrAdd := Inst{ID: 12, Op: OpMulI, Type: TInt, Args: [3]ValID{11, 4, NoVal}, NumArgs: 2, UpvalIdx: -1}
+		if useAdd {
+			mulOrAdd = Inst{ID: 12, Op: OpAddI, Type: TInt, Args: [3]ValID{11, 11, NoVal}, NumArgs: 2, UpvalIdx: -1}
+		}
+		b0 := &Block{
+			ID: 0,
+			Insts: []Inst{
+				{ID: 10, Op: OpGetVar, Type: TInt, AuxIdx: 0, UpvalIdx: -1},
+				{ID: 11, Op: OpAddIImm, Type: TInt, Args: [3]ValID{10, NoVal, NoVal}, NumArgs: 1, ImmI: -1, UpvalIdx: -1},
+				mulOrAdd,
+				{ID: 13, Op: OpAndI, Type: TInt, Args: [3]ValID{12, 5, NoVal}, NumArgs: 2, UpvalIdx: -1},
+				{ID: 14, Op: OpAddIImm, Type: TInt, Args: [3]ValID{13, NoVal, NoVal}, NumArgs: 1, ImmI: 1, UpvalIdx: -1},
+				{ID: 15, Op: OpLoadArrFloat, Type: TFloat, Args: [3]ValID{2, 14, NoVal}, NumArgs: 2, BCE: true, UpvalIdx: -1},
+				{ID: 16, Op: OpGetVar, Type: TFloat, AuxIdx: 1, UpvalIdx: -1},
+				{ID: 17, Op: OpAddF, Type: TFloat, Args: [3]ValID{16, 15, NoVal}, NumArgs: 2, UpvalIdx: -1},
+				{ID: 18, Op: OpSetVar, Type: TFloat, AuxIdx: 1, Args: [3]ValID{17, NoVal, NoVal}, NumArgs: 1, UpvalIdx: -1},
+			},
+			Term: Term{Kind: TermBackedge},
+		}
+		reg := newTestForRegion(vars, pre, []*Block{b0})
+		reg.HasConstStep = true
+		reg.ConstStep = 1
+		return reg
+	}
+
+	for _, tc := range []struct {
+		name   string
+		useAdd bool
+	}{
+		{"mul2_after_superopt", false},
+		{"direct_add_self", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := buildStride2(tc.useAdd)
+			runSuperopt(reg)
+			pa, ok := MatchPeriodicAddFArr(reg)
+			if !ok {
+				t.Fatalf("expected MatchPeriodicAddFArr to succeed for %s", tc.name)
+			}
+			if pa.Stride != 2 || pa.Period != 1024 || pa.PeriodShift != 10 {
+				t.Fatalf("unexpected periodic plan: %+v", pa)
+			}
+		})
+	}
+}

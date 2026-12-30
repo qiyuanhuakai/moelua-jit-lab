@@ -1095,6 +1095,12 @@ func MatchPeriodicAddFArr(reg *LoopRegion) (PeriodicAddFArr, bool) {
 			} else {
 				return zero, false
 			}
+		case OpAddI:
+			if in.Args[0] == in.Args[1] && isIdxPlusConst(in.Args[0]) {
+				shift = 1
+			} else {
+				return zero, false
+			}
 		default:
 			return zero, false
 		}

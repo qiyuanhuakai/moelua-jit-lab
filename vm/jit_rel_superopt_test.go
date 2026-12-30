@@ -113,6 +113,49 @@ local function f(n)
   return s
 end
 return f(2000)`},
+		{"periodic_stride2_mul_and_add_self", `
+local a = {}
+for i = 1, 2048 do
+  a[i] = (i % 17 - 8) * 0.125
+end
+a[1] = -0.0
+local function run_mul(n)
+  local s = 0.0
+  for i = 1, n do
+    s = s + a[((i - 1) * 2) % 2048 + 1]
+  end
+  return s
+end
+local function run_add(n)
+  local s = 0.0
+  for i = 1, n do
+    s = s + a[((i - 1) + (i - 1)) % 2048 + 1]
+  end
+  return s
+end
+local function fmt(v)
+  if v ~= v then return "NaN" end
+  local b = string.pack(">d", v)
+  return string.format("%02x%02x%02x%02x%02x%02x%02x%02x", string.byte(b, 1, 8))
+end
+local r1 = fmt(run_mul(524288))
+local r2 = fmt(run_add(524288))
+-- Edge float values: -0.0 and NaN / Inf in stride-2 periodic array
+local b = {}
+for i = 1, 2048 do b[i] = 0.0 end
+b[1] = -0.0
+b[3] = math.huge
+local function run_edge(arr, n)
+  local s = -0.0
+  for i = 1, n do
+    s = s + arr[((i - 1) * 2) % 2048 + 1]
+  end
+  return fmt(s)
+end
+local r3 = run_edge(b, 1)
+b[3] = 0.0 / 0.0
+local r4 = run_edge(b, 4)
+return r1 .. "|" .. r2 .. "|" .. r3 .. "|" .. r4`},
 	}
 
 	for _, tc := range cases {
