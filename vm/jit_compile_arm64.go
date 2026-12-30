@@ -120,6 +120,9 @@ func getJITTrampoline() (entry, epilogue uintptr, ok bool) {
 		callSetMetaOff := a.Len()
 		tc.emitCallSetMetaHelper()
 
+		getFieldDictOff := a.Len()
+		tc.emitGetFieldDictHelper()
+
 		code, err := a.Finish()
 		if err != nil {
 			return
@@ -140,6 +143,7 @@ func getJITTrampoline() (entry, epilogue uintptr, ok bool) {
 			newTblSmall: base + uintptr(newTblSmallOff),
 			newTblBuf:   base + uintptr(newTblBufOff),
 			callSetMeta: base + uintptr(callSetMetaOff),
+			getFieldDict: base + uintptr(getFieldDictOff),
 		}
 		a64TrampOK = true
 	})
@@ -3034,6 +3038,16 @@ func (c *a64Baseline) emitGetField(ipc int, w bytecode.Instruction, isSelf bool)
 
 	// Polymorphic IC loop (up to 4 entries)
 	c.a.Bind(lPoly)
+	lDict := c.a.NewLabel()
+	c.a.CBZ(arm64.X3, lDict)
+	c.deferred = append(c.deferred, func() {
+		c.a.Bind(lDict)
+		c.a.MOVImm32(arm64.X3, uint32(w.C()))
+		c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperGetFieldDict)
+		c.a.BLR(arm64.X16)
+		c.a.CBNZ(arm64.X9, lStore)
+		c.a.B(c.cold(ipc))
+	})
 	c.a.LDRW(arm64.X5, arm64.X4, jitICPolyRef)
 	c.a.CBZ(arm64.X5, c.cold(ipc))
 	c.a.LDRB(arm64.X9, arm64.X4, jitICPolyCount)
@@ -4462,6 +4476,82 @@ func (c *a64Baseline) emitCallSetMetaHelper() {
 
 	c.a.Bind(lPoll)
 	c.a.MOVZ(arm64.X11, 2, 0)
+	c.a.RET()
+}
+
+// emitGetFieldDictHelper performs an exact short-string hash lookup on a shape-less
+// dict/hash table (t.shapeRef == 0 && t.hasHash()), matching Table.hashFindStrSlot.
+// Entry: X2 = *Table, X3 = constIdx.
+// Exit:  X9 = 1 (hit: X0 = val.bits, X1 = val.tag) or X9 = 0 (miss -> cold).
+func (c *a64Baseline) emitGetFieldDictHelper() {
+	lMiss := c.a.NewLabel()
+	lLoop := c.a.NewLabel()
+	lNext := c.a.NewLabel()
+	lHit := c.a.NewLabel()
+
+	c.a.LDRB(arm64.X9, arm64.X2, jitTblFlags)
+	c.a.TSTImm(arm64.X9, uint64(1)<<jitTblFlagHashBit)
+	c.a.BCond(arm64.EQ, lMiss)
+	c.a.LDRW(arm64.X5, arm64.X2, jitTblStorageRef)
+	c.a.CBZ(arm64.X5, lMiss)
+	c.a.TBNZ(arm64.X5, jitArenaLargeBit, lMiss)
+	c.a.LDRW(arm64.X4, arm64.X2, jitTblMetaRef)
+
+	c.emitResolveSmall(arm64.X5, arm64.X7, arm64.X9) // X7 = *tableHash
+	c.a.LDRW(arm64.X5, arm64.X7, jitThashNodesRef)
+	c.a.CBZ(arm64.X5, lMiss)
+	c.a.LDRB(arm64.X6, arm64.X7, jitThashLsize)
+	c.a.MOVZ(arm64.X8, 1, 0)
+	c.a.LSL(arm64.X6, arm64.X8, arm64.X6)
+	c.a.SUBImm(arm64.X6, arm64.X6, 1) // X6 = mask
+	c.emitResolveFast(arm64.X5, arm64.X5, arm64.X9) // X5 = &nodes[0]
+
+	// Resolve constant short string key from consts[X3].
+	c.a.ADDShift(arm64.X10, a64Consts, arm64.X3, arm64.ShiftLSL, 4)
+	c.a.LDP(arm64.X7, arm64.X11, arm64.X10, 0)
+	c.a.CMPImm(arm64.X11, uint32(tagString))
+	c.a.BCond(arm64.NE, lMiss)
+	c.a.CBZ(arm64.X7, lMiss)
+	c.a.TBNZ(arm64.X7, jitArenaLargeBit, lMiss)
+	c.emitResolveSmall(arm64.X7, arm64.X10, arm64.X9) // X10 = *LuaString
+	c.a.LDRB(arm64.X9, arm64.X10, jitStrKind)
+	c.a.CMPImm(arm64.X9, uint32(jitKindShortStr))
+	c.a.BCond(arm64.NE, lMiss)
+	c.a.LDRB(arm64.X9, arm64.X10, jitStrFlags)
+	c.branchBitSet(arm64.X9, jitStrFlagUnhashedBit, lMiss)
+	c.a.LDRW(arm64.X9, arm64.X10, jitStrSelf)
+	c.a.CBZ(arm64.X9, lMiss)
+	c.a.CMPW(arm64.X9, arm64.X7)
+	c.a.BCond(arm64.NE, lMiss)
+	c.a.LDRW(arm64.X8, arm64.X10, jitStrHash)
+	c.a.AND(arm64.X8, arm64.X8, arm64.X6) // X8 = idx
+
+	c.a.Bind(lLoop)
+	c.a.CMP(arm64.X8, arm64.X6)
+	c.a.BCond(arm64.HI, lMiss)
+	c.a.ADDShift(arm64.X10, arm64.X8, arm64.X8, arm64.ShiftLSL, 2)
+	c.a.ADDShift(arm64.X10, arm64.X5, arm64.X10, arm64.ShiftLSL, 3) // &nodes[idx] (40B stride)
+	c.a.LDP(arm64.X11, arm64.X12, arm64.X10, jitHNodeKey)
+	c.a.CMPImm(arm64.X12, uint32(tagString))
+	c.a.BCond(arm64.NE, lNext)
+	c.a.CMPW(arm64.X11, arm64.X7)
+	c.a.BCond(arm64.NE, lNext)
+	c.a.LDP(arm64.X0, arm64.X1, arm64.X10, jitHNodeVal)
+	c.a.CMPImm(arm64.X1, uint32(tagNil))
+	c.a.BCond(arm64.NE, lHit)
+	c.a.CBNZ(arm64.X4, lMiss)
+	c.a.Bind(lHit)
+	c.a.MOVZ(arm64.X9, 1, 0)
+	c.a.RET()
+
+	c.a.Bind(lNext)
+	c.a.LDRSW(arm64.X11, arm64.X10, jitHNodeNext)
+	c.a.CBZ(arm64.X11, lMiss)
+	c.a.ADD(arm64.X8, arm64.X8, arm64.X11)
+	c.a.B(lLoop)
+
+	c.a.Bind(lMiss)
+	c.a.MOVZ(arm64.X9, 0, 0)
 	c.a.RET()
 }
 

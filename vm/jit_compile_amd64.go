@@ -101,6 +101,9 @@ func getJITTrampoline() (entry, epilogue uintptr, ok bool) {
 		callSetMetaOff := a.Len()
 		tc.emitCallSetMetaHelper()
 
+		getFieldDictOff := a.Len()
+		tc.emitGetFieldDictHelper()
+
 		code, err := a.Finish()
 		if err != nil {
 			return
@@ -121,6 +124,7 @@ func getJITTrampoline() (entry, epilogue uintptr, ok bool) {
 			newTblSmall: base + uintptr(newTblSmallOff),
 			newTblBuf:   base + uintptr(newTblBufOff),
 			callSetMeta: base + uintptr(callSetMetaOff),
+			getFieldDict: base + uintptr(getFieldDictOff),
 		}
 		x64TrampOK = true
 	})
@@ -3115,6 +3119,18 @@ func (c *x64Baseline) emitGetField(ipc int, w bytecode.Instruction, isSelf bool)
 
 	// Polymorphic IC loop
 	c.a.Bind(lPoly)
+	lDict := c.a.NewLabel()
+	c.a.TESTL(amd64.R9, amd64.R9)
+	c.a.JCC(amd64.E, lDict)
+	c.deferred = append(c.deferred, func() {
+		c.a.Bind(lDict)
+		c.a.MOVImm32(amd64.RDI, uint32(w.C()))
+		c.a.MOVQLoad(amd64.R11, amd64.BaseDisp(x64Ctx, jitCtxHelperGetFieldDict))
+		c.a.CALLReg(amd64.R11)
+		c.a.TESTL(amd64.RCX, amd64.RCX)
+		c.a.JCC(amd64.NE, lStore)
+		c.a.JMP(c.cold(ipc))
+	})
 	c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.R8, jitICPolyRef))
 	c.a.TESTL(amd64.RCX, amd64.RCX)
 	c.a.JCC(amd64.E, c.cold(ipc))
@@ -4554,6 +4570,95 @@ func (c *x64Baseline) emitCallSetMetaHelper() {
 
 	c.a.Bind(lPoll)
 	c.a.MOVImm32(amd64.RDX, 2)
+	c.a.RET()
+}
+
+// emitGetFieldDictHelper performs an exact short-string hash lookup on a shape-less
+// dict/hash table (t.shapeRef == 0 && t.hasHash()), matching Table.hashFindStrSlot.
+// Entry: RSI = *Table, RDI = constIdx.
+// Exit:  RCX = 1 (hit: RAX = val.bits, RDX = val.tag) or RCX = 0 (miss -> cold).
+func (c *x64Baseline) emitGetFieldDictHelper() {
+	lMiss := c.a.NewLabel()
+	lLoop := c.a.NewLabel()
+	lNext := c.a.NewLabel()
+	lHit := c.a.NewLabel()
+
+	c.a.MOVZXBL(amd64.RCX, amd64.BaseDisp(amd64.RSI, jitTblFlags))
+	c.a.TESTQImm(amd64.RCX, 1<<jitTblFlagHashBit)
+	c.a.JCC(amd64.E, lMiss)
+	c.a.MOVLLoad(amd64.R8, amd64.BaseDisp(amd64.RSI, jitTblStorageRef))
+	c.a.TESTL(amd64.R8, amd64.R8)
+	c.a.JCC(amd64.E, lMiss)
+	c.a.TESTQImm(amd64.R8, -1<<31)
+	c.a.JCC(amd64.NE, lMiss)
+	c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.RSI, jitTblMetaRef))
+	c.a.MOVLStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill), amd64.RCX)
+
+	c.emitResolveSmall(amd64.R8, amd64.R9, amd64.RCX) // R9 = *tableHash
+	c.a.MOVLLoad(amd64.R8, amd64.BaseDisp(amd64.R9, jitThashNodesRef))
+	c.a.TESTL(amd64.R8, amd64.R8)
+	c.a.JCC(amd64.E, lMiss)
+	c.a.MOVZXBL(amd64.RCX, amd64.BaseDisp(amd64.R9, jitThashLsize))
+	c.a.MOVImm32(amd64.R11, 1)
+	c.a.SHLQCL(amd64.R11)
+	c.a.SUBQImm(amd64.R11, 1) // R11 = mask
+	c.emitResolveFast(amd64.R8, amd64.R8, amd64.RCX) // R8 = &nodes[0]
+
+	// Resolve constant short string key from consts[RDI].
+	c.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxConsts))
+	c.a.SHLQImm(amd64.RDI, 4)
+	c.a.ADDQ(amd64.RDI, amd64.RAX)
+	c.a.CMPQMemImm(amd64.BaseDisp(amd64.RDI, jitValTag), int32(tagString))
+	c.a.JCC(amd64.NE, lMiss)
+	c.a.MOVLLoad(amd64.R9, amd64.BaseDisp(amd64.RDI, jitValBits))
+	c.a.TESTL(amd64.R9, amd64.R9)
+	c.a.JCC(amd64.E, lMiss)
+	c.a.TESTQImm(amd64.R9, -1<<31)
+	c.a.JCC(amd64.NE, lMiss)
+	c.emitResolveSmall(amd64.R9, amd64.R10, amd64.RCX) // R10 = *LuaString
+	c.a.CMPBMemImm(amd64.BaseDisp(amd64.R10, jitStrKind), uint8(jitKindShortStr))
+	c.a.JCC(amd64.NE, lMiss)
+	c.a.MOVZXBL(amd64.RCX, amd64.BaseDisp(amd64.R10, jitStrFlags))
+	c.a.TESTQImm(amd64.RCX, 1<<jitStrFlagUnhashedBit)
+	c.a.JCC(amd64.NE, lMiss)
+	c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.R10, jitStrSelf))
+	c.a.TESTL(amd64.RCX, amd64.RCX)
+	c.a.JCC(amd64.E, lMiss)
+	c.a.CMPL(amd64.RCX, amd64.R9)
+	c.a.JCC(amd64.NE, lMiss)
+	c.a.MOVLLoad(amd64.RDX, amd64.BaseDisp(amd64.R10, jitStrHash))
+	c.a.ANDQ(amd64.RDX, amd64.R11) // RDX = idx
+
+	c.a.Bind(lLoop)
+	c.a.CMPQ(amd64.RDX, amd64.R11)
+	c.a.JCC(amd64.A, lMiss)
+	c.a.LEAQ(amd64.R10, amd64.Indexed(amd64.RDX, amd64.RDX, 4, 0))
+	c.a.SHLQImm(amd64.R10, 3) // idx * 40 (jitHNodeSize)
+	c.a.ADDQ(amd64.R10, amd64.R8)
+	c.a.CMPQMemImm(amd64.BaseDisp(amd64.R10, jitHNodeKey+jitValTag), int32(tagString))
+	c.a.JCC(amd64.NE, lNext)
+	c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.R10, jitHNodeKey+jitValBits))
+	c.a.CMPL(amd64.RCX, amd64.R9)
+	c.a.JCC(amd64.NE, lNext)
+	c.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(amd64.R10, jitHNodeVal+jitValBits))
+	c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(amd64.R10, jitHNodeVal+jitValTag))
+	c.a.CMPQImm(amd64.RDX, int32(tagNil))
+	c.a.JCC(amd64.NE, lHit)
+	c.a.CMPLMemImm(amd64.BaseDisp(x64Ctx, jitCtxOptSpill), 0)
+	c.a.JCC(amd64.NE, lMiss)
+	c.a.Bind(lHit)
+	c.a.MOVImm32(amd64.RCX, 1)
+	c.a.RET()
+
+	c.a.Bind(lNext)
+	c.a.MOVSLQ(amd64.RCX, amd64.BaseDisp(amd64.R10, jitHNodeNext))
+	c.a.TESTQ(amd64.RCX, amd64.RCX)
+	c.a.JCC(amd64.E, lMiss)
+	c.a.ADDQ(amd64.RDX, amd64.RCX)
+	c.a.JMP(lLoop)
+
+	c.a.Bind(lMiss)
+	c.a.XORL(amd64.RCX, amd64.RCX)
 	c.a.RET()
 }
 

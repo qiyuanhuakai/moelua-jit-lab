@@ -315,6 +315,7 @@ func (s *State) runJIT(th *Thread, entryDepth int) error {
 	ctx.helperNewTblSmall = thp.newTblSmall
 	ctx.helperNewTblBuf = thp.newTblBuf
 	ctx.helperCallSetMeta = thp.callSetMeta
+	ctx.helperGetFieldDict = thp.getFieldDict
 	ctx.sqrtIdx = s.natives.sqrtIdx
 	ctx.absIdx = s.natives.absIdx
 	ctx.floorIdx = uint32(s.natives.floorIdx)
@@ -660,6 +661,15 @@ reloadFrame:
 				}
 			}
 		}
+		// Fast-reenter own-slot OP_SETFIELD on black tables (avoids ctx rebuild & stepAsmCold).
+		if w.Op() == bytecode.OP_SETFIELD && jf != nil && ipc+1 < len(jf.pcEntries) &&
+			th.hookMask == 0 && !th.inHook && !th.suppressHook &&
+			s.intrFlag == nil && !s.closeSelfPending && !s.needsHookedRun(th) &&
+			s.tryFastSetFieldBlack(ev.bp, ipc, w, regs) {
+			ctx.pc = int64(ipc + 1)
+			ctx.entryPC = jf.pcEntries[ipc+1]
+			goto reenter
+		}
 		// Resume at the instruction following EXTRAARG only for an active
 		// slab hit. All paths that can change roots or run GC use stepAsmCold.
 		if w.Op() == bytecode.OP_NEWTABLE && !w.K() && w.VC() == 0 && w.VB() <= 2 &&
@@ -751,6 +761,57 @@ reloadFrame:
 			jf = s.jit.getOrCompileJIT(s, ev.bp)
 		}
 	}
+}
+
+// tryFastSetFieldBlack executes an own-slot OP_SETFIELD on a black non-proto table
+// (primary or polymorphic IC) without going through stepAsmCold or rebuilding ctx.
+func (s *State) tryFastSetFieldBlack(bp *boundProto, ipc int, w bytecode.Instruction, regs *[256]Value) bool {
+	if ipc >= len(bp.icSlots) {
+		return false
+	}
+	ic := icAt(bp.ic, bp.icSlots[ipc])
+	if ic == nil {
+		return false
+	}
+	ra := regs[w.A()]
+	if !ra.IsTable() {
+		return false
+	}
+	t := s.asTable(ra)
+	if t.shapeRef == arena.NullRef || t.hdr.Flags&tblFlagIsProto != 0 || t.tmFlags != 0 || !t.hdr.IsBlack() {
+		return false
+	}
+	var slot int32 = -1
+	var noMeta, protoAbsent bool
+	var epoch uint64
+	if ic.kind == icOwnSlot && ic.shapeRef == t.shapeRef {
+		slot, noMeta, protoAbsent, epoch = ic.slot, ic.noMeta, ic.protoAbsent, ic.epoch
+	} else if ic.polyRef != arena.NullRef && ic.polyCount > 0 {
+		poly := (*[4]polyEntry)(s.arena.PtrSmall(ic.polyRef))
+		for pi := range int(ic.polyCount) {
+			pe := &poly[pi]
+			if pe.kind == icOwnSlot && pe.shapeRef == t.shapeRef {
+				slot, noMeta, protoAbsent, epoch = pe.slot, pe.noMeta, pe.protoAbsent, pe.epoch
+				break
+			}
+		}
+	}
+	if slot < 0 || int(slot) >= int(t.slotsLen) {
+		return false
+	}
+	sp := t.slotPtr(s.arena, int(slot))
+	if sp.IsNil() && !noMeta && !(protoAbsent && epoch == s.protoEpoch) {
+		return false
+	}
+	var val Value
+	if w.K() {
+		val = bp.consts[w.C()]
+	} else {
+		val = regs[w.C()]
+	}
+	*sp = val
+	s.barrierTableVal(t, val)
+	return true
 }
 
 // tryNewBufferedTable handles a record with external slots or a table
@@ -911,6 +972,7 @@ func (s *State) callSortCompJIT(th *Thread, c *sortJITCache, fn, a, b Value) (bo
 		c.ctx.helperNewTblSmall = thp.newTblSmall
 		c.ctx.helperNewTblBuf = thp.newTblBuf
 		c.ctx.helperCallSetMeta = thp.callSetMeta
+		c.ctx.helperGetFieldDict = thp.getFieldDict
 		c.ctx.sqrtIdx = s.natives.sqrtIdx
 		c.ctx.absIdx = s.natives.absIdx
 		c.ctx.assertIdx = s.natives.assertIdx

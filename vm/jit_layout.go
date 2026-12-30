@@ -20,6 +20,7 @@ type jitTrampHelpers struct {
 	newTblSmall uintptr
 	newTblBuf   uintptr
 	callSetMeta uintptr
+	getFieldDict uintptr
 }
 
 // jitExitCode values returned by native JIT code through internal/jit/call.Call.
@@ -66,6 +67,7 @@ type jitExecCtx struct {
 	helperNewTblSmall uintptr
 	helperNewTblBuf   uintptr
 	helperCallSetMeta uintptr
+	helperGetFieldDict uintptr
 	jitEntries  uintptr    // &s.jit.entries[0] (0 if empty)
 	jitPCTables uintptr    // &s.jit.pcTables[0] (0 if empty)
 	jitProtoCap int64      // len(s.jit.entries)
@@ -131,6 +133,7 @@ const (
 	jitCtxHelperNewTblSmall = int32(unsafe.Offsetof(jitExecCtx{}.helperNewTblSmall))
 	jitCtxHelperNewTblBuf   = int32(unsafe.Offsetof(jitExecCtx{}.helperNewTblBuf))
 	jitCtxHelperCallSetMeta = int32(unsafe.Offsetof(jitExecCtx{}.helperCallSetMeta))
+	jitCtxHelperGetFieldDict = int32(unsafe.Offsetof(jitExecCtx{}.helperGetFieldDict))
 	jitCtxJITEntries  = int32(unsafe.Offsetof(jitExecCtx{}.jitEntries))
 	jitCtxJITPCTables = int32(unsafe.Offsetof(jitExecCtx{}.jitPCTables))
 	jitCtxJITProtoCap = int32(unsafe.Offsetof(jitExecCtx{}.jitProtoCap))
@@ -189,8 +192,17 @@ const (
 	// tableHash & hashNode layout
 	jitThashNodesRef = int32(unsafe.Offsetof(tableHash{}.nodesRef))
 	jitThashDictGen  = int32(unsafe.Offsetof(tableHash{}.dictGen))
+	jitThashLsize    = int32(unsafe.Offsetof(tableHash{}.lsize))
 	jitHNodeSize     = int32(unsafe.Sizeof(hashNode{}))
+	jitHNodeKey      = int32(unsafe.Offsetof(hashNode{}.key))
 	jitHNodeVal      = int32(unsafe.Offsetof(hashNode{}.val))
+	jitHNodeNext     = int32(unsafe.Offsetof(hashNode{}.next))
+
+	// LuaString layout for dict/hash GETFIELD
+	jitStrHash            = int32(unsafe.Offsetof(LuaString{}.Hash))
+	jitStrSelf            = int32(unsafe.Offsetof(LuaString{}.self))
+	jitStrFlagUnhashedBit = 7
+	jitKindShortStr       = gcKindShortStr
 
 	// Closure layout
 	jitClSize                  = int32(unsafe.Sizeof(Closure{}))
