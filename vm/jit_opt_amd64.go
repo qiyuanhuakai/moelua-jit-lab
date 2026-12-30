@@ -4340,6 +4340,102 @@ func (e *x64OptEmit) emitPeriodicAddFArrFast(pa ir.PeriodicAddFArr, lChunkDone a
 	e.a.JCC(amd64.A, lFallback)
 
 	baseR := x64OptGPRs[e.alloc.ValLoc[pa.ArrVal].Phys]
+	lScalarScan := e.a.NewLabel()
+	lAccCheck := e.a.NewLabel()
+
+	if !pa.IsTableField && (pa.Stride == 1 || pa.Stride == 2) && pa.Period >= 4 && pa.Period%2 == 0 {
+		// 2-wide SSE2 branchless fast scan for homogeneous exact-dyadic periods:
+		// verifies every element has low36 == 0 and exponent == e0 in [500, 1500].
+		// Any 0, -0.0, NaN, Inf, subnormal, non-dyadic, or mixed exponent falls through
+		// cleanly to lScalarScan (exact original semantics).
+		lVecLoop := e.a.NewLabel()
+		lVecFail := e.a.NewLabel()
+		e.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(baseR, 0))
+		e.a.TESTQ(amd64.RAX, amd64.RAX)
+		e.a.JCC(amd64.E, lScalarScan)
+		e.a.MOVImm64(amd64.RDX, 0xFFFFFFFFF)
+		e.a.TESTQ(amd64.RAX, amd64.RDX)
+		e.a.JCC(amd64.NE, lFallback)
+		e.a.SHRQImm(amd64.RAX, 52)
+		e.a.ANDLImm(amd64.RAX, 0x7FF)
+		e.a.LEAQ(amd64.RDX, amd64.BaseDisp(amd64.RAX, -500))
+		e.a.CMPQImm(amd64.RDX, 1000)
+		e.a.JCC(amd64.A, lFallback)
+		e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptVecTmp), amd64.RAX)
+
+		saveBytes := int32(32)
+		if pa.Stride == 2 {
+			saveBytes = 48
+		}
+		e.a.SUBQImm(amd64.RSP, saveBytes)
+		e.a.MOVDQUStore(amd64.BaseDisp(amd64.RSP, 0), amd64.XMM0)
+		e.a.MOVDQUStore(amd64.BaseDisp(amd64.RSP, 16), amd64.XMM1)
+		if pa.Stride == 2 {
+			e.a.MOVDQUStore(amd64.BaseDisp(amd64.RSP, 32), amd64.XMM2)
+		}
+
+		// XMM0 = {expAndLowMask, expAndLowMask}, XMM1 = {e0<<52, e0<<52}
+		// XMM13 = bad bits, XMM14 = 2-lane float64 sum.
+		e.a.MOVImm64(amd64.RDX, uint64(0x7FF0000FFFFFFFFF))
+		e.a.MOVQToX(amd64.XMM0, amd64.RDX)
+		e.a.PUNPCKLQDQ(amd64.XMM0, amd64.XMM0)
+		e.a.SHLQImm(amd64.RAX, 52)
+		e.a.MOVQToX(amd64.XMM1, amd64.RAX)
+		e.a.PUNPCKLQDQ(amd64.XMM1, amd64.XMM1)
+		e.a.PXOR(amd64.XMM13, amd64.XMM13)
+		e.a.XORPD(amd64.XMM14, amd64.XMM14)
+		e.a.XORL(amd64.RCX, amd64.RCX)
+
+		e.a.Bind(lVecLoop)
+		if pa.Stride == 1 {
+			e.a.MOVUPDLoad(amd64.XMM12, amd64.Indexed(baseR, amd64.RCX, 1, 0))
+		} else {
+			// Load exact two 8-byte scalars (zero over-read past element (Period-1)*2).
+			e.a.MOVSDLoad(amd64.XMM12, amd64.Indexed(baseR, amd64.RCX, 1, 0))
+			e.a.MOVSDLoad(amd64.XMM2, amd64.Indexed(baseR, amd64.RCX, 1, 16))
+			e.a.UNPCKLPD(amd64.XMM12, amd64.XMM2)
+		}
+		e.a.ADDPD(amd64.XMM14, amd64.XMM12)
+		e.a.PAND(amd64.XMM12, amd64.XMM0)
+		e.a.PXOR(amd64.XMM12, amd64.XMM1)
+		e.a.POR(amd64.XMM13, amd64.XMM12)
+		if pa.Stride == 1 {
+			e.a.ADDQImm(amd64.RCX, 16)
+			e.a.CMPQImm(amd64.RCX, int32(pa.Period*8))
+		} else {
+			e.a.ADDQImm(amd64.RCX, 32)
+			e.a.CMPQImm(amd64.RCX, int32(pa.Period*16))
+		}
+		e.a.JCC(amd64.B, lVecLoop)
+
+		e.a.MOVQFromX(amd64.RAX, amd64.XMM13)
+		e.a.PUNPCKHQDQ(amd64.XMM13, amd64.XMM13)
+		e.a.MOVQFromX(amd64.RDX, amd64.XMM13)
+		e.a.ORQ(amd64.RAX, amd64.RDX)
+		e.a.JCC(amd64.NE, lVecFail)
+
+		e.a.MOVAPD(amd64.XMM12, amd64.XMM14)
+		e.a.UNPCKHPD(amd64.XMM12, amd64.XMM12)
+		e.a.ADDSD(amd64.XMM14, amd64.XMM12)
+		e.a.MOVDQULoad(amd64.XMM0, amd64.BaseDisp(amd64.RSP, 0))
+		e.a.MOVDQULoad(amd64.XMM1, amd64.BaseDisp(amd64.RSP, 16))
+		if pa.Stride == 2 {
+			e.a.MOVDQULoad(amd64.XMM2, amd64.BaseDisp(amd64.RSP, 32))
+		}
+		e.a.ADDQImm(amd64.RSP, saveBytes)
+		e.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxOptVecTmp))
+		e.a.JMP(lAccCheck)
+
+		e.a.Bind(lVecFail)
+		e.a.MOVDQULoad(amd64.XMM0, amd64.BaseDisp(amd64.RSP, 0))
+		e.a.MOVDQULoad(amd64.XMM1, amd64.BaseDisp(amd64.RSP, 16))
+		if pa.Stride == 2 {
+			e.a.MOVDQULoad(amd64.XMM2, amd64.BaseDisp(amd64.RSP, 32))
+		}
+		e.a.ADDQImm(amd64.RSP, saveBytes)
+	}
+
+	e.a.Bind(lScalarScan)
 	e.a.XORPD(amd64.XMM14, amd64.XMM14)
 	e.a.MOVQStoreImm32(amd64.BaseDisp(x64Ctx, jitCtxOptVecTmp), -1)
 	e.a.XORL(amd64.RCX, amd64.RCX)
@@ -4417,6 +4513,8 @@ func (e *x64OptEmit) emitPeriodicAddFArrFast(pa ir.PeriodicAddFArr, lChunkDone a
 	e.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxOptVecTmp))
 	e.a.CMPQImm(amd64.RAX, -1)
 	e.a.JCC(amd64.E, lFallback)
+
+	e.a.Bind(lAccCheck)
 
 	sF := e.loadF(e.alloc.VarLoc[pa.AccVar], amd64.XMM13)
 	e.a.MOVQFromX(amd64.RCX, sF)

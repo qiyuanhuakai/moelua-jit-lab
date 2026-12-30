@@ -4094,6 +4094,72 @@ func (e *a64OptEmit) emitPeriodicAddFArrFast(pa ir.PeriodicAddFArr, lChunkDone a
 	e.a.BCond(arm64.HI, lFallback)
 
 	baseR := a64OptGPRs[e.alloc.ValLoc[pa.ArrVal].Phys]
+	lScalarScan := e.a.NewLabel()
+	lAccCheck := e.a.NewLabel()
+
+	if !pa.IsTableField && (pa.Stride == 1 || pa.Stride == 2) && pa.Period >= 4 && pa.Period%2 == 0 {
+		// 2-wide NEON branchless fast scan for homogeneous exact-dyadic periods:
+		// verifies every element has low36 == 0 and exponent == e0 in [500, 1500].
+		// Any 0, -0.0, NaN, Inf, subnormal, non-dyadic, or mixed exponent falls through
+		// cleanly to lScalarScan (exact original semantics).
+		lVecLoop := e.a.NewLabel()
+		e.a.LDR(arm64.X14, baseR, 0)
+		e.a.CBZ(arm64.X14, lScalarScan)
+		e.a.MOVImm64(arm64.X15, 0xFFFFFFFFF)
+		e.a.AND(arm64.X15, arm64.X14, arm64.X15)
+		e.a.CBNZ(arm64.X15, lFallback)
+		e.a.LSRImm(arm64.X14, arm64.X14, 52)
+		e.a.ANDImm(arm64.X14, arm64.X14, 0x7FF)
+		e.a.SUBImm(arm64.X15, arm64.X14, 500)
+		e.a.CMPImm(arm64.X15, 1000)
+		e.a.BCond(arm64.HI, lFallback)
+		e.a.STR(arm64.X14, a64Ctx, jitCtxOptVecTmp)
+
+		// D24 = {expAndLowMask, expAndLowMask}, D25 = {e0<<52, e0<<52},
+		// D26 = bad bits, D30 = 2-lane float64 sum.
+		e.a.MOVImm64(arm64.X15, uint64(0x7FF0000FFFFFFFFF))
+		e.a.DUP2DGPR(arm64.D24, arm64.X15)
+		e.a.LSLImm(arm64.X14, arm64.X14, 52)
+		e.a.DUP2DGPR(arm64.D25, arm64.X14)
+		e.a.MOVI2DZero(arm64.D26)
+		e.a.MOVI2DZero(arm64.D30)
+		e.a.MOVImm32(arm64.X12, 0)
+		if pa.Stride == 1 {
+			e.a.MOVImm32(arm64.X16, uint32(pa.Period*8))
+		} else {
+			e.a.MOVImm32(arm64.X16, uint32(pa.Period*16))
+		}
+
+		e.a.Bind(lVecLoop)
+		if pa.Stride == 1 {
+			e.a.LDRQReg(arm64.D28, baseR, arm64.X12)
+			e.a.ADDImm(arm64.X12, arm64.X12, 16)
+		} else {
+			// Load exact two 8-byte scalars (zero over-read past element (Period-1)*2).
+			e.a.ADD(arm64.X13, baseR, arm64.X12)
+			e.a.LDR(arm64.X14, arm64.X13, 0)
+			e.a.LDR(arm64.X15, arm64.X13, 16)
+			e.a.FMOVToF(arm64.D28, arm64.X14)
+			e.a.INSD1(arm64.D28, arm64.X15)
+			e.a.ADDImm(arm64.X12, arm64.X12, 32)
+		}
+		e.a.FADD2D(arm64.D30, arm64.D30, arm64.D28)
+		e.a.AND16B(arm64.D28, arm64.D28, arm64.D24)
+		e.a.EOR16B(arm64.D28, arm64.D28, arm64.D25)
+		e.a.ORR16B(arm64.D26, arm64.D26, arm64.D28)
+		e.a.CMP(arm64.X12, arm64.X16)
+		e.a.BCond(arm64.LO, lVecLoop)
+
+		e.a.FMOVToG(arm64.X14, arm64.D26)
+		e.a.UMOVD1(arm64.X15, arm64.D26)
+		e.a.ORR(arm64.X14, arm64.X14, arm64.X15)
+		e.a.CBNZ(arm64.X14, lScalarScan)
+		e.a.FADDPD(arm64.D30, arm64.D30)
+		e.a.LDR(arm64.X13, a64Ctx, jitCtxOptVecTmp)
+		e.a.B(lAccCheck)
+	}
+
+	e.a.Bind(lScalarScan)
 	e.a.FMOVToF(arm64.D30, arm64.XZR)
 	e.a.MOVImm64(arm64.X13, ^uint64(0))
 	e.a.STR(arm64.X13, a64Ctx, jitCtxOptVecTmp)
@@ -4179,6 +4245,8 @@ func (e *a64OptEmit) emitPeriodicAddFArrFast(pa ir.PeriodicAddFArr, lChunkDone a
 	e.a.LDR(arm64.X13, a64Ctx, jitCtxOptVecTmp)
 	e.a.CMNImm(arm64.X13, 1)
 	e.a.BCond(arm64.EQ, lFallback)
+
+	e.a.Bind(lAccCheck)
 
 	sF := e.loadF(e.alloc.VarLoc[pa.AccVar], arm64.D29)
 	e.a.FMOVToG(arm64.X14, sF)
