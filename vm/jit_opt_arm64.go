@@ -2366,9 +2366,19 @@ func (e *a64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 					e.storeG(loc, arm64.X16)
 					break
 				}
+				m, addD, sh := ir.MagicSignedDivPos(k)
+				e.a.MOVImm64(arm64.X13, uint64(m))
+				e.a.SMULH(arm64.X14, l, arm64.X13)
+				if addD {
+					e.a.ADD(arm64.X14, arm64.X14, l)
+				}
+				if sh > 0 {
+					e.a.ASRImm(arm64.X14, arm64.X14, sh)
+				}
+				e.a.LSRImm(arm64.X15, l, 63)
+				e.a.ADD(arm64.X14, arm64.X14, arm64.X15) // X14 = trunc(x / k)
 				e.a.MOVImm64(arm64.X15, uint64(k))
-				e.a.SDIV(arm64.X16, l, arm64.X15)
-				e.a.MSUB(arm64.X16, arm64.X16, arm64.X15, l) // truncated rem
+				e.a.MSUB(arm64.X16, arm64.X14, arm64.X15, l) // X16 = truncated rem
 				e.a.ADD(arm64.X17, arm64.X16, arm64.X15)
 				e.a.CMPImm(arm64.X16, 0)
 				e.a.CSEL(arm64.X16, arm64.X17, arm64.X16, arm64.LT)

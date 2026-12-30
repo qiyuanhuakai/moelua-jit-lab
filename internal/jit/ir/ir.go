@@ -813,6 +813,42 @@ func OptimizeProto(p *bytecode.Proto, fb *Feedback, numGPR, numFP, maxSpills int
 	return out
 }
 
+// MagicSignedDivPos computes the Granlund-Montgomery signed division magic
+// triple (m, addD, shift) for exact truncated int64 division by constant d >= 3
+// (non-power-of-two). With hi = smulh(x, m) + (addD ? x : 0),
+// trunc(x / d) == (hi >>s shift) + int64(uint64(x) >> 63) for all int64 x.
+func MagicSignedDivPos(d int64) (m int64, addD bool, shift uint8) {
+	ad := uint64(d)
+	const two63 = uint64(1) << 63
+	anc := two63 - 1 - (two63 % ad)
+	p := 63
+	q1 := two63 / anc
+	r1 := two63 - q1*anc
+	q2 := two63 / ad
+	r2 := two63 - q2*ad
+	for {
+		p++
+		q1 <<= 1
+		r1 <<= 1
+		if r1 >= anc {
+			q1++
+			r1 -= anc
+		}
+		q2 <<= 1
+		r2 <<= 1
+		if r2 >= ad {
+			q2++
+			r2 -= ad
+		}
+		delta := ad - r2
+		if !(q1 < delta || (q1 == delta && r1 == 0)) {
+			break
+		}
+	}
+	mag := q2 + 1
+	return int64(mag), int64(mag) < 0, uint8(p - 64)
+}
+
 func (r *LoopRegion) String() string {
 	return fmt.Sprintf("LoopRegion{kind=%d entry=%d body=%d end=%d vars=%d pre=%d blocks=%d vec=%v}",
 		r.Kind, r.EntryPC, r.BodyPC, r.EndPC, len(r.Vars), len(r.Preheader), len(r.Blocks), r.Vec != nil)

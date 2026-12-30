@@ -2491,14 +2491,37 @@ func (e *x64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 					e.storeG(loc, amd64.RAX)
 					break
 				}
+				origLoc := e.alloc.ValLoc[in.Args[0]]
+				m, addD, sh := ir.MagicSignedDivPos(k)
+				if l != amd64.RAX {
+					e.a.MOVQ(amd64.RAX, l)
+				}
+				e.a.MOVImm64(amd64.RCX, uint64(m))
+				e.a.IMUL1Q(amd64.RCX) // RDX = smulh(x, m)
+				if addD {
+					x2 := e.loadG(origLoc, amd64.RAX)
+					e.a.ADDQ(amd64.RDX, x2)
+				}
+				if sh > 0 {
+					e.a.SARQImm(amd64.RDX, sh)
+				}
+				x3 := e.loadG(origLoc, amd64.RAX)
+				if x3 != amd64.RCX {
+					e.a.MOVQ(amd64.RCX, x3)
+				}
+				e.a.SHRQImm(amd64.RCX, 63)
+				e.a.ADDQ(amd64.RDX, amd64.RCX) // RDX = trunc(x / k)
 				e.a.MOVImm64(amd64.RCX, uint64(k))
-				e.a.CQO()
-				e.a.IDIVQ(amd64.RCX) // RDX = truncated rem in [-(k-1), k-1]
-				e.a.MOVQ(amd64.RAX, amd64.RDX)
-				e.a.ADDQ(amd64.RAX, amd64.RCX)
-				e.a.TESTQ(amd64.RDX, amd64.RDX)
-				e.a.CMOVQ(amd64.L, amd64.RDX, amd64.RAX)
-				e.storeG(loc, amd64.RDX)
+				e.a.IMULQ(amd64.RDX, amd64.RCX) // RDX = trunc(x / k) * k
+				x4 := e.loadG(origLoc, amd64.RAX)
+				if x4 != amd64.RAX {
+					e.a.MOVQ(amd64.RAX, x4)
+				}
+				e.a.SUBQ(amd64.RAX, amd64.RDX) // RAX = truncated rem in [-(k-1), k-1]
+				e.a.ADDQ(amd64.RCX, amd64.RAX)
+				e.a.TESTQ(amd64.RAX, amd64.RAX)
+				e.a.CMOVQ(amd64.L, amd64.RAX, amd64.RCX)
+				e.storeG(loc, amd64.RAX)
 				break
 			}
 			r := e.loadG(e.alloc.ValLoc[in.Args[1]], amd64.RCX)

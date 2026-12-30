@@ -676,6 +676,13 @@ func (a *Assembler) IMULQImm(dst, src Reg, imm int32) {
 // CQO sign-extends RAX into RDX:RAX (48 99).
 func (a *Assembler) CQO() { a.emit2(0x48, 0x99) }
 
+// IMUL1Q multiplies signed RAX by src, leaving the 128-bit product in RDX:RAX.
+func (a *Assembler) IMUL1Q(src Reg) {
+	a.emitREXRegReg(true, 0, uint8(src), false)
+	a.emit1(0xF7)
+	a.emitModRMReg(5, uint8(src))
+}
+
 // IDIVQ divides signed RDX:RAX by src, leaving quotient in RAX and remainder in RDX.
 func (a *Assembler) IDIVQ(src Reg) {
 	a.emitREXRegReg(true, 0, uint8(src), false)
