@@ -10,10 +10,16 @@ type InnerForLoop struct {
 	ForBase uint8
 }
 
-// InnerWhileLoop describes a single-block repeat...until loop nested inside an outer LoopWhile.
+// InnerWhileLoop describes a single-entry inner loop (repeat...until, while, or step-1 for)
+// nested inside an outer LoopWhile or LoopForInt.
 type InnerWhileLoop struct {
-	BodyPC int
-	EndPC  int
+	BodyPC       int
+	EndPC        int
+	IsFor        bool  // true when inner loop is a step-1 OP_FORPREP/OP_FORLOOP
+	EntryPC      int   // OP_FORPREP PC when IsFor == true
+	ForBase      uint8 // A register of inner OP_FORPREP/OP_FORLOOP when IsFor == true
+	ConstStep    int64 // step (1) when IsFor == true
+	CondBackedge bool  // true when IsFor == false and inner loop uses conditional backedge (repeat...until)
 }
 
 // LoopCandidate describes an innermost natural loop (or 2-level nested loop) found in bytecode.Proto.Code.
