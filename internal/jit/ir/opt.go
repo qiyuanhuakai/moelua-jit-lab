@@ -34,8 +34,10 @@ func OptimizeRegionWithConfig(reg *LoopRegion, algFlags AlgFlags, algSink *AlgRe
 	hoistInvariantFieldGuards(reg)
 	runBCE(reg)
 	runSuperopt(reg)
-	if rs := runRelOpt(reg); rs.CmpsFolded > 0 || rs.BranchesEliminated > 0 {
-		runSuperopt(reg)
+	if !reg.PreciseDeopt {
+		if rs := runRelOpt(reg); rs.CmpsFolded > 0 || rs.BranchesEliminated > 0 {
+			runSuperopt(reg)
+		}
 	}
 	runStrByteBCE(reg)
 	runDCE(reg)
@@ -2761,6 +2763,9 @@ func mutatesObservableState(reg *LoopRegion, in *Inst) bool {
 // it hoists non-aliasing OpLoadSlot* reads on an already-guarded shape object above the first
 // mutation so all field type guards run atomically before any write commits.
 func verifyOrHoistDeoptSafety(reg *LoopRegion) bool {
+	if reg.PreciseDeopt {
+		return runPreciseNestBCEAndDCE(reg)
+	}
 	// Single-block hoist: lift OpLoadSlot* whose shape obj was defined before the first mutation
 	// and whose slot index was not previously stored in this block.
 	// Also lift OpLoadArrInt/Float/Bool above non-memory OpSetVar mutations (e.g. fannkuchredux
@@ -5388,4 +5393,842 @@ func applyRemap(reg *LoopRegion, remap map[ValID]ValID) {
 			}
 		}
 	}
+}
+
+func runPreciseNestBCEAndDCE(reg *LoopRegion) bool {
+	preConsts := make(map[ValID]int64, 8)
+	preArrs := make(map[ValID]bool, 8)
+	preInts := make(map[ValID]bool, 8)
+	for i := range reg.Preheader {
+		in := &reg.Preheader[i]
+		if in.Dead {
+			continue
+		}
+		switch in.Op {
+		case OpConstInt:
+			preConsts[in.ID] = in.ImmI
+			preInts[in.ID] = true
+		case OpUnboxInt:
+			preInts[in.ID] = true
+		case OpGuardTableArr, OpGuardCalleeUpvalArr, OpGuardValArr:
+			preArrs[in.ID] = true
+		}
+	}
+
+	// 1. Validate only safe array ops can deopt mid-loop, and collect per-block defs & consts.
+	nBlks := len(reg.Blocks)
+	valDef := make(map[ValID]*Inst, 256)
+	blkConsts := make([]map[ValID]int64, nBlks)
+	for bi, blk := range reg.Blocks {
+		if blk == nil {
+			continue
+		}
+		cm := make(map[ValID]int64, len(preConsts)+4)
+		for k, v := range preConsts {
+			cm[k] = v
+		}
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			if in.Dead {
+				continue
+			}
+			valDef[in.ID] = in
+			if in.Op == OpConstInt {
+				cm[in.ID] = in.ImmI
+			}
+			if canDeoptMidLoop(in) {
+				switch in.Op {
+				case OpLoadArrInt, OpStoreArrInt:
+					if in.DeoptPC < 0 {
+						return false
+					}
+				default:
+					return false
+				}
+			}
+		}
+		blkConsts[bi] = cm
+	}
+
+	// Build CFG preds/succs.
+	preds := make([][]int, nBlks)
+	succs := make([][]int, nBlks)
+	for bi, blk := range reg.Blocks {
+		if blk == nil {
+			continue
+		}
+		switch blk.Term.Kind {
+		case TermJump:
+			s := blk.Term.Succ[0]
+			if s >= 0 && s < nBlks {
+				succs[bi] = append(succs[bi], s)
+				preds[s] = append(preds[s], bi)
+			}
+		case TermCondBr:
+			for _, s := range blk.Term.Succ {
+				if s >= 0 && s < nBlks {
+					succs[bi] = append(succs[bi], s)
+					preds[s] = append(preds[s], bi)
+				}
+			}
+		}
+	}
+
+	lastLiveInst := func(blk *Block) *Inst {
+		for i := len(blk.Insts) - 1; i >= 0; i-- {
+			if !blk.Insts[i].Dead {
+				return &blk.Insts[i]
+			}
+		}
+		return nil
+	}
+
+	// 2. Const-index BCE across all blocks (hoisting OpGuardArrMinLen per array).
+	maxConstIdx := make(map[ValID]int64, 4)
+	for bi, blk := range reg.Blocks {
+		if blk == nil {
+			continue
+		}
+		cm := blkConsts[bi]
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			if in.Dead || in.BCE || (in.Op != OpLoadArrInt && in.Op != OpStoreArrInt) {
+				continue
+			}
+			if preArrs[in.Args[0]] {
+				if k, ok := cm[in.Args[1]]; ok && k >= 1 && k <= 64 {
+					if k > maxConstIdx[in.Args[0]] {
+						maxConstIdx[in.Args[0]] = k
+					}
+					in.BCE = true
+				}
+			}
+		}
+	}
+
+	// Helper to check if blk is a pure step trampoline jumping back to headBlk.
+	isStepTramp := func(stepBlk int, headBlk int) (int, int, bool) {
+		if stepBlk < 0 || stepBlk >= nBlks || reg.Blocks[stepBlk] == nil {
+			return -1, -1, false
+		}
+		sb := reg.Blocks[stepBlk]
+		if sb.Term.Kind != TermJump || sb.Term.Succ[0] != headBlk {
+			return -1, -1, false
+		}
+		cntVar, idxVar := -1, -1
+		for i := range sb.Insts {
+			in := &sb.Insts[i]
+			if in.Dead {
+				continue
+			}
+			switch in.Op {
+			case OpGetVar, OpConstInt:
+			case OpAddIImm:
+			case OpSetVar:
+				src := valDef[in.Args[0]]
+				if src == nil || src.Op != OpAddIImm {
+					return -1, -1, false
+				}
+				base := valDef[src.Args[0]]
+				if base == nil || base.Op != OpGetVar || base.AuxIdx != in.AuxIdx {
+					return -1, -1, false
+				}
+				if src.ImmI == -1 {
+					cntVar = int(in.AuxIdx)
+				} else if src.ImmI == 1 {
+					idxVar = int(in.AuxIdx)
+				} else {
+					return -1, -1, false
+				}
+			default:
+				return -1, -1, false
+			}
+		}
+		return cntVar, idxVar, cntVar >= 0 && idxVar >= 0 && cntVar != idxVar
+	}
+
+	// Resolve a ValID through unique predecessor's OpSetVar when it is an OpGetVar.
+	resolveVarInPred := func(bi int, vid ValID) (ValID, int, bool) {
+		d := valDef[vid]
+		if d == nil || d.Op != OpGetVar {
+			return vid, bi, true
+		}
+		if len(preds[bi]) != 1 {
+			return NoVal, bi, false
+		}
+		pb := preds[bi][0]
+		target := d.AuxIdx
+		for i := len(reg.Blocks[pb].Insts) - 1; i >= 0; i-- {
+			in := &reg.Blocks[pb].Insts[i]
+			if !in.Dead && in.Op == OpSetVar && in.AuxIdx == target {
+				return in.Args[0], pb, true
+			}
+		}
+		return NoVal, bi, false
+	}
+
+	// 3. Counted step-1 inner For loop BCE (and strict < bound dominance).
+	type innerFor struct {
+		prepBlk  int
+		bodyBlk  int
+		afterBlk int
+		cmpBlk   int
+		stepBlk  int
+		cntVar   int
+		idxVar   int
+		subVal   ValID
+		loConst  int64
+		hiPre    ValID // NoVal if hi comes from outerFor
+		hiVar    int   // >= 0 if hi comes from OpGetVar(hiVar)
+		bodySet  map[int]bool
+		strictLT map[int]bool
+	}
+	var fors []*innerFor
+	for bi, blk := range reg.Blocks {
+		if blk == nil || blk.Term.Kind != TermCondBr {
+			continue
+		}
+		cmp := lastLiveInst(blk)
+		if cmp == nil || cmp.Op != OpCmpI || cmp.AuxCond != CmpLE {
+			continue
+		}
+		loV, hiV := cmp.Args[0], cmp.Args[1]
+		loRes, loBlk, okLo := resolveVarInPred(bi, loV)
+		if !okLo {
+			continue
+		}
+		loConst, ok := blkConsts[loBlk][loRes]
+		if !ok || loConst < 1 {
+			continue
+		}
+		hiRes, _, okHi := resolveVarInPred(bi, hiV)
+		if !okHi {
+			continue
+		}
+		var hiPre ValID = NoVal
+		hiVar := -1
+		if preInts[hiRes] {
+			hiPre = hiRes
+		} else if d := valDef[hiRes]; d != nil && d.Op == OpGetVar {
+			hiVar = int(d.AuxIdx)
+		} else {
+			continue
+		}
+		var subVal ValID = NoVal
+		cntVar, idxVar := -1, -1
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			if in.Dead {
+				continue
+			}
+			if in.Op == OpSubI && in.Args[0] == hiV && in.Args[1] == loV {
+				subVal = in.ID
+			} else if in.Op == OpSetVar && in.Args[0] == subVal && subVal != NoVal {
+				cntVar = int(in.AuxIdx)
+			} else if in.Op == OpSetVar && in.Args[0] == loV {
+				idxVar = int(in.AuxIdx)
+			}
+		}
+		if subVal == NoVal || cntVar < 0 || idxVar < 0 || cntVar == idxVar {
+			continue
+		}
+		bodyBlk, afterBlk := blk.Term.Succ[0], blk.Term.Succ[1]
+		if bodyBlk < 0 || bodyBlk >= nBlks || afterBlk < 0 || afterBlk >= nBlks {
+			continue
+		}
+		// Collect reachable body blocks until afterBlk / TermExit / TermBackedge.
+		bodySet := make(map[int]bool, 8)
+		queue := []int{bodyBlk}
+		bodySet[bodyBlk] = true
+		for q := 0; q < len(queue); q++ {
+			cur := queue[q]
+			cb := reg.Blocks[cur]
+			if cb == nil || cb.Term.Kind == TermExit || cb.Term.Kind == TermBackedge {
+				continue
+			}
+			for _, s := range succs[cur] {
+				if s == afterBlk || s == bi || bodySet[s] {
+					continue
+				}
+				bodySet[s] = true
+				queue = append(queue, s)
+			}
+		}
+		sameAfter := func(a, b int) bool {
+			if a == b {
+				return true
+			}
+			return reg.Blocks[a] != nil && reg.Blocks[b] != nil &&
+				reg.Blocks[a].Term.Kind == TermBackedge && reg.Blocks[b].Term.Kind == TermBackedge
+		}
+		// Find matching cnt != 0 -> [stepBlk, afterBlk] trampoline.
+		cmpBlk, stepBlk := -1, -1
+		for b := range bodySet {
+			cb := reg.Blocks[b]
+			if cb == nil || cb.Term.Kind != TermCondBr || !sameAfter(cb.Term.Succ[1], afterBlk) {
+				continue
+			}
+			c2 := lastLiveInst(cb)
+			if c2 == nil || c2.Op != OpCmpI || c2.AuxCond != CmpNE {
+				continue
+			}
+			cv := valDef[c2.Args[0]]
+			zr, ok := blkConsts[b][c2.Args[1]]
+			if cv == nil || cv.Op != OpGetVar || int(cv.AuxIdx) != cntVar || !ok || zr != 0 {
+				continue
+			}
+			sc, si, ok := isStepTramp(cb.Term.Succ[0], bodyBlk)
+			if ok && sc == cntVar && si == idxVar {
+				cmpBlk = b
+				stepBlk = cb.Term.Succ[0]
+				break
+			}
+		}
+		if cmpBlk < 0 {
+			continue
+		}
+		// Verify no other block in bodySet overwrites cntVar or idxVar.
+		clean := true
+		for b := range bodySet {
+			if b == stepBlk {
+				continue
+			}
+			for i := range reg.Blocks[b].Insts {
+				in := &reg.Blocks[b].Insts[i]
+				if !in.Dead && in.Op == OpSetVar && (int(in.AuxIdx) == cntVar || int(in.AuxIdx) == idxVar) {
+					clean = false
+					break
+				}
+			}
+			if !clean {
+				break
+			}
+		}
+		if !clean {
+			continue
+		}
+		// Ignore afterBlk-adjacent exit blocks (like B30/B32 TermBackedge) only reached via afterBlk.
+		fors = append(fors, &innerFor{
+			prepBlk:  bi,
+			bodyBlk:  bodyBlk,
+			afterBlk: afterBlk,
+			cmpBlk:   cmpBlk,
+			stepBlk:  stepBlk,
+			cntVar:   cntVar,
+			idxVar:   idxVar,
+			subVal:   subVal,
+			loConst:  loConst,
+			hiPre:    hiPre,
+			hiVar:    hiVar,
+			bodySet:  bodySet,
+			strictLT: make(map[int]bool, 4),
+		})
+	}
+
+	// Resolve strictLT (blocks dominated by `if idx == boundVal then exit`).
+	for _, f := range fors {
+		if f.hiPre == NoVal {
+			continue
+		}
+		for b := range f.bodySet {
+			if b == f.stepBlk {
+				continue
+			}
+			cb := reg.Blocks[b]
+			if cb == nil || cb.Term.Kind != TermCondBr {
+				continue
+			}
+			c := lastLiveInst(cb)
+			if c == nil || c.Op != OpCmpI || (c.AuxCond != CmpEQ && c.AuxCond != CmpNE) {
+				continue
+			}
+			iv := valDef[c.Args[0]]
+			if iv == nil || iv.Op != OpGetVar || int(iv.AuxIdx) != f.idxVar || c.Args[1] != f.hiPre {
+				continue
+			}
+			exitIdx, contIdx := 0, 1
+			if c.AuxCond == CmpNE {
+				exitIdx, contIdx = 1, 0
+			}
+			exitB := reg.Blocks[cb.Term.Succ[exitIdx]]
+			if exitB == nil || (exitB.Term.Kind != TermExit && exitB.Term.Kind != TermBackedge) {
+				continue
+			}
+			contB := cb.Term.Succ[contIdx]
+			if !f.bodySet[contB] {
+				continue
+			}
+			// Exact dominance check: mark all blocks in bodySet reachable from bodyBlk
+			// without crossing the edge b -> contB. Any remaining block in bodySet
+			// (other than stepBlk) is strictly dominated by b -> contB (so idx < hiPre).
+			canBypass := make(map[int]bool, len(f.bodySet))
+			q := []int{f.bodyBlk}
+			canBypass[f.bodyBlk] = true
+			for idx := 0; idx < len(q); idx++ {
+				cur := q[idx]
+				for _, s := range succs[cur] {
+					if cur == b && s == contB {
+						continue
+					}
+					if !f.bodySet[s] || s == f.stepBlk || canBypass[s] {
+						continue
+					}
+					canBypass[s] = true
+					q = append(q, s)
+				}
+			}
+			for x := range f.bodySet {
+				if x != f.stepBlk && !canBypass[x] {
+					f.strictLT[x] = true
+				}
+			}
+		}
+	}
+
+	// Link nested innerFor whose hiVar is an outerFor's idxVar.
+	type guardKey struct{ arr, hi ValID }
+	emittedGuard := make(map[guardKey]bool, 8)
+	addGuardLE := func(arr, hi ValID) {
+		k := guardKey{arr, hi}
+		if emittedGuard[k] {
+			return
+		}
+		emittedGuard[k] = true
+		reg.Preheader = append(reg.Preheader, Inst{
+			ID:       reg.newVal(),
+			Op:       OpGuardIntLELen,
+			Type:     TUnknown,
+			Args:     [3]ValID{arr, hi, NoVal},
+			NumArgs:  2,
+			UpvalIdx: -1,
+		})
+	}
+	for _, f := range fors {
+		boundVal := f.hiPre
+		inOuterStrictLT := false
+		if boundVal == NoVal && f.hiVar >= 0 {
+			for _, outer := range fors {
+				if outer != f && outer.hiPre != NoVal && outer.idxVar == f.hiVar && outer.bodySet[f.prepBlk] {
+					boundVal = outer.hiPre
+					inOuterStrictLT = outer.strictLT[f.prepBlk]
+					break
+				}
+			}
+		}
+		if boundVal == NoVal {
+			continue
+		}
+		// Ensure all reads/writes of arr[idx] in f.bodySet (excluding sub-fors overriding idxVar)
+		// and arr[idx+1] when strictLT are marked BCE.
+		for b := range f.bodySet {
+			if b == f.stepBlk {
+				continue
+			}
+			for i := range reg.Blocks[b].Insts {
+				in := &reg.Blocks[b].Insts[i]
+				if in.Dead || in.BCE || (in.Op != OpLoadArrInt && in.Op != OpStoreArrInt) {
+					continue
+				}
+				if !preArrs[in.Args[0]] {
+					continue
+				}
+				idxD := valDef[in.Args[1]]
+				if idxD == nil {
+					continue
+				}
+				if idxD.Op == OpGetVar && int(idxD.AuxIdx) == f.idxVar {
+					in.BCE = true
+					addGuardLE(in.Args[0], boundVal)
+				} else if (f.strictLT[b] || inOuterStrictLT) && idxD.Op == OpAddIImm && idxD.ImmI == 1 {
+					if base := valDef[idxD.Args[0]]; base != nil && base.Op == OpGetVar && int(base.AuxIdx) == f.idxVar {
+						in.BCE = true
+						addGuardLE(in.Args[0], boundVal)
+					}
+				}
+			}
+		}
+		// Batch poll for pure single-block counted inner For loops (zero deopts, zero early exits).
+		bb := reg.Blocks[f.bodyBlk]
+		sb := reg.Blocks[f.stepBlk]
+		if len(f.bodySet) == 3 && bb.Term.Kind == TermJump && bb.Term.Succ[0] == f.cmpBlk && sb.Term.PollPC > 0 && !sb.Term.PollElided {
+			pure := true
+			for i := range bb.Insts {
+				if !bb.Insts[i].Dead && canDeoptMidLoop(&bb.Insts[i]) {
+					pure = false
+					break
+				}
+			}
+			if pure {
+				// Bound checked: lo >= 1 && hi <= arrLen (via at least one OpGuardIntLELen on boundVal,
+				// OR we just check cnt < poll at runtime which is overflow-free for any hi >= lo >= 1).
+				prep := reg.Blocks[f.prepBlk]
+				prep.Term.BatchPollPC = sb.Term.PollPC
+				prep.Term.BatchPollCnt = f.subVal
+				prep.Term.BatchPollTwoPtr = false
+				sb.Term.PollElided = true
+			}
+		}
+	}
+
+	// 4. Two-pointer descending inner repeat/while loop BCE (e.g. reverse q[i], q[j]).
+	for bi, blk := range reg.Blocks {
+		if blk == nil || blk.Term.Kind != TermCondBr || len(preds[bi]) != 2 {
+			continue
+		}
+		cmp := lastLiveInst(blk)
+		if cmp == nil || cmp.Op != OpCmpI {
+			continue
+		}
+		var hiNewV, loNewV ValID
+		if cmp.AuxCond == CmpGT {
+			hiNewV, loNewV = cmp.Args[0], cmp.Args[1]
+		} else if cmp.AuxCond == CmpLT {
+			loNewV, hiNewV = cmp.Args[0], cmp.Args[1]
+		} else {
+			continue
+		}
+		trampBlk := blk.Term.Succ[0]
+		if trampBlk < 0 || trampBlk >= nBlks || reg.Blocks[trampBlk] == nil {
+			continue
+		}
+		tb := reg.Blocks[trampBlk]
+		if tb.Term.Kind != TermJump || tb.Term.Succ[0] != bi || tb.Term.PollPC <= 0 {
+			continue
+		}
+		loNew := valDef[loNewV]
+		hiNew := valDef[hiNewV]
+		if loNew == nil || loNew.Op != OpAddIImm || loNew.ImmI != 1 || hiNew == nil || hiNew.Op != OpAddIImm || hiNew.ImmI != -1 {
+			continue
+		}
+		loBase := valDef[loNew.Args[0]]
+		hiBase := valDef[hiNew.Args[0]]
+		if loBase == nil || loBase.Op != OpGetVar || hiBase == nil || hiBase.Op != OpGetVar {
+			continue
+		}
+		loVar, hiVar := int(loBase.AuxIdx), int(hiBase.AuxIdx)
+		if loVar == hiVar {
+			continue
+		}
+		// Ensure loVar and hiVar are set only to loNewV / hiNewV in blk.
+		varOk := true
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			if !in.Dead && in.Op == OpSetVar {
+				if int(in.AuxIdx) == loVar && in.Args[0] != loNewV {
+					varOk = false
+				}
+				if int(in.AuxIdx) == hiVar && in.Args[0] != hiNewV {
+					varOk = false
+				}
+			}
+		}
+		if !varOk {
+			continue
+		}
+		// Find entry predecessor (the one != trampBlk).
+		pre := preds[bi][0]
+		if pre == trampBlk {
+			pre = preds[bi][1]
+		}
+		pb := reg.Blocks[pre]
+		if pb == nil || pb.Term.Kind != TermJump || pb.Term.Succ[0] != bi || len(preds[pre]) != 1 {
+			continue
+		}
+		var loInit int64 = -1
+		var loVal, hiVal ValID = NoVal, NoVal
+		qVar := -1
+		for i := range pb.Insts {
+			in := &pb.Insts[i]
+			if in.Dead || in.Op != OpSetVar {
+				continue
+			}
+			if int(in.AuxIdx) == loVar {
+				if k, ok := blkConsts[pre][in.Args[0]]; ok && k >= 1 {
+					loInit = k
+					loVal = in.Args[0]
+				}
+			} else if int(in.AuxIdx) == hiVar {
+				if d := valDef[in.Args[0]]; d != nil && d.Op == OpAddIImm && d.ImmI == -1 {
+					if qd := valDef[d.Args[0]]; qd != nil && qd.Op == OpGetVar {
+						qVar = int(qd.AuxIdx)
+						hiVal = in.Args[0]
+					}
+				}
+			}
+		}
+		if loInit < 1 || qVar < 0 || loVal == NoVal || hiVal == NoVal {
+			continue
+		}
+		// Verify unique predecessor chkBlk ensures qVar >= loInit + 1.
+		chk := preds[pre][0]
+		cb := reg.Blocks[chk]
+		if cb == nil || cb.Term.Kind != TermCondBr {
+			continue
+		}
+		cc := lastLiveInst(cb)
+		if cc == nil || cc.Op != OpCmpI {
+			continue
+		}
+		qd := valDef[cc.Args[0]]
+		boundC, ok := blkConsts[chk][cc.Args[1]]
+		if qd == nil || qd.Op != OpGetVar || int(qd.AuxIdx) != qVar || !ok {
+			continue
+		}
+		entersOnTrue := cb.Term.Succ[0] == pre && cb.Term.Succ[1] != pre
+		entersOnFalse := cb.Term.Succ[1] == pre && cb.Term.Succ[0] != pre
+		condOK := (entersOnTrue && ((cc.AuxCond == CmpGE && boundC >= loInit+1) || (cc.AuxCond == CmpGT && boundC >= loInit))) ||
+			(entersOnFalse && ((cc.AuxCond == CmpLT && boundC >= loInit+1) || (cc.AuxCond == CmpLE && boundC >= loInit)))
+		if !condOK {
+			continue
+		}
+		// Walk single-predecessor chain up from chk to find a non-BCE array access indexed by qVar.
+		var checkedArr ValID = NoVal
+		cur := chk
+		for step := 0; step < 4; step++ {
+			curB := reg.Blocks[cur]
+			if curB == nil {
+				break
+			}
+			clobbered := false
+			for i := len(curB.Insts) - 1; i >= 0; i-- {
+				in := &curB.Insts[i]
+				if in.Dead {
+					continue
+				}
+				if in.Op == OpSetVar && int(in.AuxIdx) == qVar {
+					clobbered = true
+					break
+				}
+				if (in.Op == OpLoadArrInt || in.Op == OpStoreArrInt) && preArrs[in.Args[0]] {
+					if idxD := valDef[in.Args[1]]; idxD != nil && idxD.Op == OpGetVar && int(idxD.AuxIdx) == qVar {
+						checkedArr = in.Args[0]
+						break
+					}
+				}
+			}
+			if checkedArr != NoVal || clobbered || len(preds[cur]) != 1 {
+				break
+			}
+			cur = preds[cur][0]
+		}
+		if checkedArr == NoVal {
+			continue
+		}
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			if in.Dead || in.BCE || (in.Op != OpLoadArrInt && in.Op != OpStoreArrInt) {
+				continue
+			}
+			if in.Args[0] != checkedArr {
+				continue
+			}
+			if idxD := valDef[in.Args[1]]; idxD != nil && idxD.Op == OpGetVar && (int(idxD.AuxIdx) == loVar || int(idxD.AuxIdx) == hiVar) {
+				in.BCE = true
+			}
+		}
+		// If all ops in blk are now BCE/pure, batch-poll at pre -> blk.
+		pure := true
+		for i := range blk.Insts {
+			if !blk.Insts[i].Dead && canDeoptMidLoop(&blk.Insts[i]) {
+				pure = false
+				break
+			}
+		}
+		if pure && !tb.Term.PollElided {
+			pb.Term.BatchPollPC = tb.Term.PollPC
+			pb.Term.BatchPollCnt = hiVal
+			pb.Term.BatchPollLo = loVal
+			pb.Term.BatchPollTwoPtr = true
+			tb.Term.PollElided = true
+		}
+	}
+
+	// Emit hoisted OpGuardArrMinLen guards.
+	for arrID, maxK := range maxConstIdx {
+		reg.Preheader = append(reg.Preheader, Inst{
+			ID:      reg.newVal(),
+			Op:      OpGuardArrMinLen,
+			Type:    TUnknown,
+			Args:    [3]ValID{arrID, NoVal, NoVal},
+			NumArgs: 1,
+			ImmI:    maxK,
+		})
+	}
+
+	// 5. Global backward liveness dead-OpSetVar DCE (exact via reg.LiveInPC).
+	if len(reg.Vars) <= 64 && reg.LiveInPC != nil {
+		hasSpecial := false
+		var exitLiveAll uint64
+		for vi, lv := range reg.Vars {
+			if lv.Synthetic || lv.IsClosedUV {
+				hasSpecial = true
+				break
+			}
+			if lv.LiveOut {
+				exitLiveAll |= 1 << uint(vi)
+			}
+		}
+		if !hasSpecial {
+			liveIn := make([]uint64, nBlks)
+			liveOut := make([]uint64, nBlks)
+			for {
+				changed := false
+				for bi := nBlks - 1; bi >= 0; bi-- {
+					blk := reg.Blocks[bi]
+					if blk == nil {
+						continue
+					}
+					var out uint64
+					switch blk.Term.Kind {
+					case TermBackedge:
+						if len(liveIn) > 0 {
+							out = liveIn[0]
+						}
+					case TermExit:
+						if m, ok := reg.LiveInPC[blk.Term.ExitTargetPC]; ok {
+							out = m
+						} else {
+							out = exitLiveAll
+						}
+					default:
+						for _, s := range succs[bi] {
+							out |= liveIn[s]
+						}
+					}
+					liveOut[bi] = out
+					live := out
+					if blk.Term.PollPC > 0 && !blk.Term.PollElided {
+						live |= reg.LiveInPC[blk.Term.PollPC]
+					}
+					if blk.Term.BatchPollPC > 0 {
+						live |= reg.LiveInPC[blk.Term.BatchPollPC]
+					}
+					for i := len(blk.Insts) - 1; i >= 0; i-- {
+						in := &blk.Insts[i]
+						if in.Dead {
+							continue
+						}
+						if in.Op == OpSetVar {
+							live &^= 1 << uint(in.AuxIdx)
+						} else if in.Op == OpGetVar {
+							live |= 1 << uint(in.AuxIdx)
+						}
+						if canDeoptMidLoop(in) {
+							live |= reg.LiveInPC[in.DeoptPC]
+						}
+					}
+					if live != liveIn[bi] {
+						liveIn[bi] = live
+						changed = true
+					}
+				}
+				if !changed {
+					break
+				}
+			}
+			killed := false
+			for bi, blk := range reg.Blocks {
+				if blk == nil {
+					continue
+				}
+				live := liveOut[bi]
+				if blk.Term.PollPC > 0 && !blk.Term.PollElided {
+					live |= reg.LiveInPC[blk.Term.PollPC]
+				}
+				if blk.Term.BatchPollPC > 0 {
+					live |= reg.LiveInPC[blk.Term.BatchPollPC]
+				}
+				for i := len(blk.Insts) - 1; i >= 0; i-- {
+					in := &blk.Insts[i]
+					if in.Dead {
+						continue
+					}
+					if in.Op == OpSetVar {
+						bit := uint64(1) << uint(in.AuxIdx)
+						if (live & bit) == 0 {
+							in.Dead = true
+							killed = true
+							continue
+						}
+						live &^= bit
+					} else if in.Op == OpGetVar {
+						live |= 1 << uint(in.AuxIdx)
+					}
+					if canDeoptMidLoop(in) {
+						live |= reg.LiveInPC[in.DeoptPC]
+					}
+				}
+			}
+			if killed {
+				runDCE(reg)
+			}
+			// 6. Attach InnerCopyPlan for pure single-block counted BCE array-copy inner loops
+			// `dst[i] = src[i + off]` (off in {0, 1}) whose idx/cnt are dead at afterBlk.
+			for _, f := range fors {
+				bb := reg.Blocks[f.bodyBlk]
+				sb := reg.Blocks[f.stepBlk]
+				if len(f.bodySet) != 3 || !sb.Term.PollElided || bb.Term.Kind != TermJump || bb.Term.Succ[0] != f.cmpBlk {
+					continue
+				}
+				if f.afterBlk < 0 || f.afterBlk >= nBlks || (liveIn[f.afterBlk]&((1<<uint(f.idxVar))|(1<<uint(f.cntVar)))) != 0 {
+					continue
+				}
+				if len(preds[f.bodyBlk]) != 2 {
+					continue
+				}
+				var ld, st *Inst
+				okCopy := true
+				for i := range bb.Insts {
+					in := &bb.Insts[i]
+					if in.Dead {
+						continue
+					}
+					switch in.Op {
+					case OpGetVar, OpAddIImm:
+					case OpLoadArrInt:
+						if ld != nil || !in.BCE {
+							okCopy = false
+						}
+						ld = in
+					case OpStoreArrInt:
+						if st != nil || !in.BCE {
+							okCopy = false
+						}
+						st = in
+					default:
+						okCopy = false
+					}
+				}
+				if !okCopy || ld == nil || st == nil || st.Args[2] != ld.ID {
+					continue
+				}
+				dstIdx := valDef[st.Args[1]]
+				if dstIdx == nil || dstIdx.Op != OpGetVar || int(dstIdx.AuxIdx) != f.idxVar {
+					continue
+				}
+				var srcOff int64 = -1
+				if srcIdx := valDef[ld.Args[1]]; srcIdx != nil {
+					if srcIdx.Op == OpGetVar && int(srcIdx.AuxIdx) == f.idxVar {
+						srcOff = 0
+					} else if srcIdx.Op == OpAddIImm && srcIdx.ImmI == 1 {
+						if b0 := valDef[srcIdx.Args[0]]; b0 != nil && b0.Op == OpGetVar && int(b0.AuxIdx) == f.idxVar {
+							srcOff = 1
+						}
+					}
+				}
+				if srcOff < 0 {
+					continue
+				}
+				bb.InnerCopy = &InnerCopyPlan{
+					SrcArr:   ld.Args[0],
+					DstArr:   st.Args[0],
+					SrcOff:   srcOff,
+					IdxVar:   f.idxVar,
+					CntVar:   f.cntVar,
+					AfterBlk: f.afterBlk,
+				}
+			}
+		}
+	}
+	return true
 }

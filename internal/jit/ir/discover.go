@@ -20,9 +20,10 @@ type InnerWhileLoop struct {
 	ForBase      uint8 // A register of inner OP_FORPREP/OP_FORLOOP when IsFor == true
 	ConstStep    int64 // step (1) when IsFor == true
 	CondBackedge bool  // true when IsFor == false and inner loop uses conditional backedge (repeat...until)
+	TailJmpPC    int   // > 0 when inner loop is Lua 5.5 `repeat ... until false` (EndPC=LOADFALSE, TailJmpPC=EndPC+2)
 }
 
-// LoopCandidate describes an innermost natural loop (or 2-level nested loop) found in bytecode.Proto.Code.
+// LoopCandidate describes an innermost natural loop (or 2-level / multi-loop nested loop) found in bytecode.Proto.Code.
 type LoopCandidate struct {
 	Kind         LoopKind
 	EntryPC      int   // OP_FORPREP PC (LoopForInt) or header PC (LoopWhile)
@@ -32,9 +33,10 @@ type LoopCandidate struct {
 	ForBase      uint8 // A register of OP_FORPREP/OP_FORLOOP
 	HasConstStep bool
 	ConstStep    int64
-	CondBackedge bool            // True for repeat...until loops where code[EndPC-1] compares and code[EndPC] jumps back to BodyPC
-	Inner        *InnerForLoop   // Optional single nested step-1 counted for loop
-	InnerWhile   *InnerWhileLoop // Optional single nested repeat...until loop
+	CondBackedge bool             // True for repeat...until loops where code[EndPC-1] compares and code[EndPC] jumps back to BodyPC
+	Inner        *InnerForLoop    // Optional single nested step-1 counted for loop
+	InnerWhile   *InnerWhileLoop  // Optional single nested repeat...until loop
+	InnerLoops   []InnerWhileLoop // Optional multi-loop pure numeric/array nest inside outer LoopWhile
 }
 
 // DiscoverLoops scans p.Code for innermost natural loops (both counted numeric `for`
@@ -167,6 +169,8 @@ func DiscoverLoops(p *bytecode.Proto) []LoopCandidate {
 				c.Inner = inner
 			} else if iw, ok := matchSimpleNestedWhile(code, raw, i); ok {
 				c.InnerWhile = iw
+			} else if inners, ok := matchMultiNestedWhile(code, raw, i); ok {
+				c.InnerLoops = inners
 			} else {
 				continue
 			}
@@ -174,8 +178,30 @@ func DiscoverLoops(p *bytecode.Proto) []LoopCandidate {
 			continue
 		}
 		// Avoid overlapping ranges with already-accepted candidates.
-		// If c is a 2-level nested loop whose inner loop was already added earlier
-		// (since raw is ordered by ascending EndPC), replace that inner entry with c.
+		// If c is a nested loop whose inner loop(s) were already added earlier
+		// (since raw is ordered by ascending EndPC), replace them with c.
+		if len(c.InnerLoops) > 0 {
+			allContained := true
+			for _, prev := range out {
+				if c.EntryPC <= prev.EndPC && prev.EntryPC <= c.EndPC {
+					if !(prev.EntryPC >= c.BodyPC && prev.EndPC < c.EndPC) || (len(c.InnerLoops) == 2 && prev.InnerWhile != nil) {
+						allContained = false
+						break
+					}
+				}
+			}
+			if !allContained {
+				continue
+			}
+			kept := out[:0]
+			for _, prev := range out {
+				if !(prev.EntryPC >= c.BodyPC && prev.EndPC < c.EndPC) {
+					kept = append(kept, prev)
+				}
+			}
+			out = append(kept, c)
+			continue
+		}
 		replaceIdx := -1
 		overlap := false
 		for k, prev := range out {
@@ -379,6 +405,133 @@ func matchSimpleNestedWhile(code []bytecode.Instruction, raw []LoopCandidate, id
 		ConstStep:    in.ConstStep,
 		CondBackedge: in.CondBackedge,
 	}, true
+}
+
+func matchMultiNestedWhile(code []bytecode.Instruction, raw []LoopCandidate, idx int) ([]InnerWhileLoop, bool) {
+	c := raw[idx]
+	if c.Kind != LoopWhile || c.CondBackedge || c.EndPC-c.BodyPC > 160 {
+		return nil, false
+	}
+	var inners []InnerWhileLoop
+	innerEntrySet := make(map[int]bool)
+	innerEndSet := make(map[int]bool)
+	for j, o := range raw {
+		if j == idx {
+			continue
+		}
+		if o.EntryPC >= c.BodyPC && o.EndPC < c.EndPC {
+			iw := InnerWhileLoop{
+				BodyPC:       o.BodyPC,
+				EndPC:        o.EndPC,
+				CondBackedge: o.CondBackedge,
+			}
+			switch o.Kind {
+			case LoopForInt:
+				if !o.HasConstStep || o.ConstStep != 1 {
+					return nil, false
+				}
+				iw.IsFor = true
+				iw.EntryPC = o.EntryPC
+				iw.ForBase = o.ForBase
+				iw.ConstStep = o.ConstStep
+				innerEntrySet[o.EntryPC] = true
+				innerEndSet[o.EndPC] = true
+			case LoopWhile:
+				if !o.CondBackedge && o.EndPC+2 < c.EndPC &&
+					code[o.EndPC].Op() == bytecode.OP_LOADFALSE &&
+					code[o.EndPC+1].Op() == bytecode.OP_TEST && !code[o.EndPC+1].K() &&
+					code[o.EndPC+1].A() == code[o.EndPC].A() &&
+					code[o.EndPC+2].Op() == bytecode.OP_JMP &&
+					o.EndPC+3+code[o.EndPC+2].SJ() == o.BodyPC {
+					iw.TailJmpPC = o.EndPC + 2
+					innerEndSet[iw.TailJmpPC] = true
+				} else {
+					innerEndSet[o.EndPC] = true
+				}
+			default:
+				return nil, false
+			}
+			inners = append(inners, iw)
+		}
+	}
+	if len(inners) < 2 {
+		return nil, false
+	}
+	// Verify proper nesting (no partial overlap between any two inner loops).
+	span := func(iw InnerWhileLoop) (int, int) {
+		lo := iw.BodyPC
+		if iw.IsFor {
+			lo = iw.EntryPC
+		}
+		hi := iw.EndPC
+		if iw.TailJmpPC > 0 {
+			hi = iw.TailJmpPC
+		}
+		return lo, hi
+	}
+	for a := 0; a < len(inners); a++ {
+		loA, hiA := span(inners[a])
+		for b := a + 1; b < len(inners); b++ {
+			loB, hiB := span(inners[b])
+			if loA <= hiB && loB <= hiA {
+				// Must be strictly nested either A inside B or B inside A.
+				aInB := loA > loB && hiA < hiB
+				bInA := loB > loA && hiB < hiA
+				if !aInB && !bInA {
+					return nil, false
+				}
+				if aInB && inners[a].IsFor && inners[b].IsFor && inners[a].ForBase <= inners[b].ForBase+2 {
+					return nil, false
+				}
+				if bInA && inners[a].IsFor && inners[b].IsFor && inners[b].ForBase <= inners[a].ForBase+2 {
+					return nil, false
+				}
+			}
+		}
+	}
+	// Ensure no disallowed ops, unexpected backedges, or jumps crossing inner-loop boundaries.
+	for pc := c.BodyPC; pc < c.EndPC; pc++ {
+		if innerEntrySet[pc] || innerEndSet[pc] {
+			continue
+		}
+		w := code[pc]
+		op := w.Op()
+		if isMMBinOp(op) {
+			continue
+		}
+		switch op {
+		case bytecode.OP_FORPREP, bytecode.OP_FORLOOP,
+			bytecode.OP_TFORPREP, bytecode.OP_TFORLOOP, bytecode.OP_TFORCALL,
+			bytecode.OP_CALL, bytecode.OP_TAILCALL,
+			bytecode.OP_NEWTABLE, bytecode.OP_CLOSURE, bytecode.OP_CONCAT, bytecode.OP_VARARG:
+			return nil, false
+		case bytecode.OP_JMP:
+			target := pc + 1 + w.SJ()
+			if target <= pc || target < c.BodyPC {
+				return nil, false
+			}
+			for _, iw := range inners {
+				lo, hi := span(iw)
+				if (pc < lo || pc > hi) && target > lo && target <= hi {
+					return nil, false
+				}
+			}
+		}
+	}
+	// Reject external jumps entering the middle of the outer loop body.
+	for pc := 0; pc < len(code); pc++ {
+		if pc >= c.BodyPC && pc < c.ExitPC {
+			continue
+		}
+		w := code[pc]
+		if w.Op() == bytecode.OP_JMP {
+			target := pc + 1 + w.SJ()
+			if target > c.EntryPC && target <= c.EndPC {
+				return nil, false
+			}
+		}
+	}
+	return inners, true
 }
 
 func hasNestedLoop(all []LoopCandidate, idx int) bool {

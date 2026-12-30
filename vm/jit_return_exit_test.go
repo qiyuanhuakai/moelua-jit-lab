@@ -181,6 +181,97 @@ for n = 4, 8 do
 end
 return table.concat(parts, ",")`,
 		},
+		{
+			name: "precise_deopt_gettable_mid_nest_oob",
+			src: `
+local function run(n, badIter)
+  local p, q, s, sign, maxflips, sum = {}, {}, {}, 1, 0, 0
+  for i=1,n do p[i] = i; q[i] = i; s[i] = i end
+  setmetatable(q, { __index = function(t, k) return 1 end })
+  local iter = 0
+  repeat
+    iter = iter + 1
+    local q1 = p[1]
+    if iter == badIter then q1 = n + 5 end
+    if q1 ~= 1 then
+      for i=2,n do q[i] = p[i] end
+      local flips = 1
+      repeat
+        local qq = q[q1]
+        if qq == 1 then
+          sum = sum + sign*flips
+          if flips > maxflips then maxflips = flips end
+          break
+        end
+        q[q1] = q1
+        if q1 >= 4 then
+          local i, j = 2, q1 - 1
+          repeat q[i], q[j] = q[j], q[i]; i = i + 1; j = j - 1; until i >= j
+        end
+        q1 = qq; flips = flips + 1
+      until false
+    end
+    if sign == 1 then
+      p[2], p[1] = p[1], p[2]; sign = -1
+    else
+      p[2], p[3] = p[3], p[2]; sign = 1
+      for i=3,n do
+        local sx = s[i]
+        if sx ~= 1 then s[i] = sx-1; break end
+        if i == n then return sum, maxflips, p[1], p[2] end
+        s[i] = i
+        local t = p[1]; for j=1,i do p[j] = p[j+1] end; p[i+1] = t
+      end
+    end
+  until false
+end
+local parts = {}
+for _, b in ipairs({0, 50, 200, 9999}) do
+  local a, m, p1, p2 = run(6, b)
+  parts[#parts+1] = b .. ":" .. a .. ":" .. m .. ":" .. p1 .. ":" .. p2
+end
+return table.concat(parts, "|")`,
+		},
+		{
+			name: "precise_deopt_inner_copy_and_rotate_sizes",
+			src: `
+local function test_sz(n)
+  local p, q, s = {}, {}, {}
+  for i=1,n do p[i] = i; q[i] = 0; s[i] = i end
+  local sign, acc = 1, 0
+  local iter = 0
+  repeat
+    iter = iter + 1
+    if iter > 200 then return acc, p[1], q[n] end
+    for i=2,n do q[i] = p[i] end
+    if n >= 4 then
+      local i, j = 2, n - 1
+      repeat q[i], q[j] = q[j], q[i]; i = i + 1; j = j - 1; until i >= j
+    end
+    acc = acc + q[n] + sign * p[1]
+    if sign == 1 then
+      if n >= 2 then p[2], p[1] = p[1], p[2] end
+      sign = -1
+    else
+      if n >= 3 then p[2], p[3] = p[3], p[2] end
+      sign = 1
+      for i=3,n do
+        local sx = s[i]
+        if sx ~= 1 then s[i] = sx-1; break end
+        if i == n then return acc, p[1], q[n] end
+        s[i] = i
+        local t = p[1]; for j=1,i do p[j] = p[j+1] end; p[i+1] = t
+      end
+    end
+  until false
+end
+local parts = {}
+for _, n in ipairs({3, 4, 5, 6, 7, 8, 9, 15, 16, 17}) do
+  local a, p1, qn = test_sz(n)
+  parts[#parts+1] = n .. ":" .. a .. ":" .. p1 .. ":" .. qn
+end
+return table.concat(parts, "|")`,
+		},
 	}
 
 	for _, tc := range cases {

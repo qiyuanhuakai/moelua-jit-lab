@@ -292,14 +292,33 @@ type Term struct {
 	ExitTargetPC int    // Baseline bytecode PC for TermExit
 	DeoptPC      int    // Associated bytecode PC
 	NeedForIdx   bool   // True when TermExit targets OP_RETURN reading LoopForInt's index var
+	PollPC          int   // > 0 when this TermJump edge is an inner-loop backedge polling at PollPC
+	PollElided      bool  // true when PollPC is covered by a pre-entry batch poll check
+	BatchPollPC     int   // > 0 when entering Succ[0] checks poll > BatchPollCnt (+1) and subtracts it
+	BatchPollCnt    ValID // loop counter ValID (hi-lo for counted For, or hi for two-pointer repeat)
+	BatchPollLo     ValID // for two-pointer repeat: starting lo ValID (iters = ((hi-lo-1)>>1)+1)
+	BatchPollTwoPtr bool  // true when BatchPollCnt/BatchPollLo describe a two-pointer +1/-1 repeat loop
+}
+
+// InnerCopyPlan describes a pure single-block counted step-1 BCE array copy loop
+// `for i = lo, hi do dst[i] = src[i + SrcOff] end` (SrcOff in {0, 1}) whose
+// idx/cnt vars are dead on exit, eligible for 2-wide (16-byte) copy emission.
+type InnerCopyPlan struct {
+	SrcArr   ValID
+	DstArr   ValID
+	SrcOff   int64 // 0 or 1
+	IdxVar   int
+	CntVar   int
+	AfterBlk int
 }
 
 // Block is a basic block inside a LoopRegion body.
 type Block struct {
-	ID      int
-	StartPC int
-	Insts   []Inst
-	Term    Term
+	ID        int
+	StartPC   int
+	Insts     []Inst
+	Term      Term
+	InnerCopy *InnerCopyPlan
 }
 
 // LoopKind distinguishes counted numeric for loops from general scalar while/repeat loops.
@@ -529,6 +548,8 @@ type LoopRegion struct {
 	InnerWhileHeadBlk    int   // block index of inner loop body header
 	InnerWhileHeadPC     int   // bytecode PC of inner loop body header
 	InnerWhileConstIters int64 // > 0 when nested IsFor has compile-time constant trip count <= 256
+	PreciseDeopt         bool
+	LiveInPC             map[int]uint64  // true for multi-inner-loop nests: mid-loop deopts resume at exact in.DeoptPC
 	InnerRowVec          *InnerRowVecPlan
 	InnerGatherDot       *InnerGatherDotPlan
 	InnerRowSOR          *InnerRowSORPlan

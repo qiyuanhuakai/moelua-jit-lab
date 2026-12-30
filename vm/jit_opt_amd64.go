@@ -586,6 +586,46 @@ func (e *x64OptEmit) emitWhileLoop() {
 	for i, blk := range e.reg.Blocks {
 		e.a.Bind(blockLabels[i])
 		cmpIdx, notIdx, invert := findFusedCond(blk)
+		if blk.InnerCopy != nil {
+			ic := blk.InnerCopy
+			srcR := e.loadG(e.alloc.ValLoc[ic.SrcArr], amd64.RAX)
+			if srcR != amd64.RAX {
+				e.a.MOVQ(amd64.RAX, srcR)
+			}
+			dstR := e.loadG(e.alloc.ValLoc[ic.DstArr], amd64.RDX)
+			if dstR != amd64.RDX {
+				e.a.MOVQ(amd64.RDX, dstR)
+			}
+			idxR := e.loadG(e.alloc.VarLoc[ic.IdxVar], amd64.RCX)
+			if idxR != amd64.RCX {
+				e.a.MOVQ(amd64.RCX, idxR)
+			}
+			cntR := e.loadG(e.alloc.VarLoc[ic.CntVar], amd64.R11)
+			if cntR != amd64.R11 {
+				e.a.MOVQ(amd64.R11, cntR)
+			}
+			srcDisp := int32((ic.SrcOff - 1) * 8)
+			lVec := e.a.NewLabel()
+			lTail := e.a.NewLabel()
+			lDone := e.a.NewLabel()
+			e.a.CMPQImm(amd64.R11, 1)
+			e.a.JCC(amd64.L, lTail)
+			e.a.Bind(lVec)
+			e.a.MOVDQULoad(amd64.XMM12, amd64.Indexed(amd64.RAX, amd64.RCX, 8, srcDisp))
+			e.a.MOVDQUStore(amd64.Indexed(amd64.RDX, amd64.RCX, 8, -8), amd64.XMM12)
+			e.a.ADDQImm(amd64.RCX, 2)
+			e.a.SUBQImm(amd64.R11, 2)
+			e.a.CMPQImm(amd64.R11, 1)
+			e.a.JCC(amd64.GE, lVec)
+			e.a.Bind(lTail)
+			e.a.CMPQImm(amd64.R11, 0)
+			e.a.JCC(amd64.L, lDone)
+			e.a.MOVQLoad(amd64.R11, amd64.Indexed(amd64.RAX, amd64.RCX, 8, srcDisp))
+			e.a.MOVQStore(amd64.Indexed(amd64.RDX, amd64.RCX, 8, -8), amd64.R11)
+			e.a.Bind(lDone)
+			e.a.JMP(blockLabels[ic.AfterBlk])
+			continue
+		}
 		e.emitBlockInsts(blk, cmpIdx, notIdx)
 		e.emitBlockTerm(blk, blockLabels, lBack, lBack, false, cmpIdx, invert)
 	}
@@ -2760,13 +2800,22 @@ func (e *x64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 
 		case ir.OpLoadArrInt:
 			baseR := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
+			if in.BCE {
+				if k, ok := e.constInt(blk, in.Args[1]); ok && k >= 1 && k <= 512 {
+					e.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(baseR, int32((k-1)*8)))
+					e.storeG(loc, amd64.RAX)
+					continue
+				}
+				idxR := e.loadG(e.alloc.ValLoc[in.Args[1]], amd64.RCX)
+				e.a.MOVQLoad(amd64.RAX, amd64.Indexed(baseR, idxR, 8, -8))
+				e.storeG(loc, amd64.RAX)
+				continue
+			}
 			idxR := e.loadG(e.alloc.ValLoc[in.Args[1]], amd64.RCX)
 			e.a.LEAQ(amd64.RCX, amd64.BaseDisp(idxR, -1))
-			if !in.BCE {
-				lenR := e.loadG(e.alloc.LenLoc[in.Args[0]], amd64.RDX)
-				e.a.CMPQ(amd64.RCX, lenR)
-				e.a.JCC(amd64.AE, e.deopt)
-			}
+			lenR := e.loadG(e.alloc.LenLoc[in.Args[0]], amd64.RDX)
+			e.a.CMPQ(amd64.RCX, lenR)
+			e.a.JCC(amd64.AE, e.preciseDeoptLbl(in))
 			e.a.MOVQLoad(amd64.RAX, amd64.Indexed(baseR, amd64.RCX, 8, 0))
 			e.storeG(loc, amd64.RAX)
 
@@ -2904,43 +2953,55 @@ func (e *x64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 
 		case ir.OpStoreArrInt:
 			baseR := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
+			if in.BCE {
+				if k, ok := e.constInt(blk, in.Args[1]); ok && k >= 1 && k <= 512 {
+					valR := e.loadG(e.alloc.ValLoc[in.Args[2]], amd64.RDX)
+					e.a.MOVQStore(amd64.BaseDisp(baseR, int32((k-1)*8)), valR)
+					continue
+				}
+				idxR := e.loadG(e.alloc.ValLoc[in.Args[1]], amd64.RCX)
+				valR := e.loadG(e.alloc.ValLoc[in.Args[2]], amd64.RDX)
+				e.a.MOVQStore(amd64.Indexed(baseR, idxR, 8, -8), valR)
+				continue
+			}
 			idxR := e.loadG(e.alloc.ValLoc[in.Args[1]], amd64.RCX)
 			e.a.LEAQ(amd64.RCX, amd64.BaseDisp(idxR, -1))
-			if !in.BCE {
-				lenR := e.loadG(e.alloc.LenLoc[in.Args[0]], amd64.RDX)
-				e.a.CMPQ(amd64.RCX, lenR)
-				if e.reg.HasInnerWhile && in.DeoptPC >= 0 && in.DeoptPC < len(e.c.bp.proto.Code) {
-					lStDeopt := e.a.NewLabel()
-					e.a.JCC(amd64.AE, lStDeopt)
-					inCopy := *in
-					e.c.deferred = append(e.c.deferred, func() {
-						e.a.Bind(lStDeopt)
-						w := e.c.bp.proto.Code[inCopy.DeoptPC]
-						if w.Op() == bytecode.OP_SETTABLE {
-							idxD := e.loadG(e.alloc.ValLoc[inCopy.Args[1]], amd64.RAX)
-							e.c.storeRegTagImm(int(w.B()), idxD, int32(tagInt))
-							if !w.K() {
-								valD := e.loadG(e.alloc.ValLoc[inCopy.Args[2]], amd64.RAX)
-								e.c.storeRegTagImm(int(w.C()), valD, int32(tagInt))
-							}
+			lenR := e.loadG(e.alloc.LenLoc[in.Args[0]], amd64.RDX)
+			e.a.CMPQ(amd64.RCX, lenR)
+			if (e.reg.HasInnerWhile || e.reg.PreciseDeopt) && in.DeoptPC >= 0 && in.DeoptPC < len(e.c.bp.proto.Code) {
+				lStDeopt := e.a.NewLabel()
+				e.a.JCC(amd64.AE, lStDeopt)
+				inCopy := *in
+				e.c.deferred = append(e.c.deferred, func() {
+					e.a.Bind(lStDeopt)
+					e.emitMaterializeVars(false)
+					w := e.c.bp.proto.Code[inCopy.DeoptPC]
+					if w.Op() == bytecode.OP_SETTABLE {
+						idxD := e.loadG(e.alloc.ValLoc[inCopy.Args[1]], amd64.RAX)
+						e.c.storeRegTagImm(int(w.B()), idxD, int32(tagInt))
+						if !w.K() {
+							valD := e.loadG(e.alloc.ValLoc[inCopy.Args[2]], amd64.RAX)
+							e.c.storeRegTagImm(int(w.C()), valD, int32(tagInt))
 						}
-						if e.reg.Kind == ir.LoopForInt {
-							a := int(e.reg.ForBase)
-							remD := e.loadG(e.alloc.ValLoc[e.cntVal], amd64.RAX)
-							if remD != amd64.RAX {
-								e.a.MOVQ(amd64.RAX, remD)
-							}
-							e.a.ADDQMem(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxOptOuterRem))
-							e.a.SUBQImm(amd64.RAX, 1)
-							e.c.storeRegTagImm(a, amd64.RAX, int32(tagInt))
-							e.emitStoreForStepAndIdx(a)
+					} else if w.Op() == bytecode.OP_SETI && !w.K() {
+						valD := e.loadG(e.alloc.ValLoc[inCopy.Args[2]], amd64.RAX)
+						e.c.storeRegTagImm(int(w.C()), valD, int32(tagInt))
+					}
+					if e.reg.Kind == ir.LoopForInt {
+						a := int(e.reg.ForBase)
+						remD := e.loadG(e.alloc.ValLoc[e.cntVal], amd64.RAX)
+						if remD != amd64.RAX {
+							e.a.MOVQ(amd64.RAX, remD)
 						}
-						e.emitMaterializeVars(false)
-						e.a.JMP(e.c.pcLabels[inCopy.DeoptPC])
-					})
-				} else {
-					e.a.JCC(amd64.AE, e.deopt)
-				}
+						e.a.ADDQMem(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxOptOuterRem))
+						e.a.SUBQImm(amd64.RAX, 1)
+						e.c.storeRegTagImm(a, amd64.RAX, int32(tagInt))
+						e.emitStoreForStepAndIdx(a)
+					}
+					e.a.JMP(e.c.pcLabels[inCopy.DeoptPC])
+				})
+			} else {
+				e.a.JCC(amd64.AE, e.deopt)
 			}
 			valR := e.loadG(e.alloc.ValLoc[in.Args[2]], amd64.RDX)
 			e.a.MOVQStore(amd64.Indexed(baseR, amd64.RCX, 8, 0), valR)
@@ -6343,6 +6404,37 @@ func isX64InnerStepTrampoline(blk *ir.Block, headBlk int) bool {
 	return true
 }
 
+func isEmptyBackedgeOrPollTramp(blk *ir.Block) bool {
+	if blk.Term.Kind != ir.TermJump {
+		return false
+	}
+	for i := range blk.Insts {
+		if !blk.Insts[i].Dead {
+			return false
+		}
+	}
+	return true
+}
+
+func (e *x64OptEmit) preciseDeoptLbl(in *ir.Inst) amd64.Label {
+	if !e.reg.PreciseDeopt || in.DeoptPC < 0 || in.DeoptPC >= len(e.c.bp.proto.Code) {
+		return e.deopt
+	}
+	l := e.a.NewLabel()
+	inCopy := *in
+	e.c.deferred = append(e.c.deferred, func() {
+		e.a.Bind(l)
+		e.emitMaterializeVars(false)
+		w := e.c.bp.proto.Code[inCopy.DeoptPC]
+		if w.Op() == bytecode.OP_GETTABLE {
+			idxD := e.loadG(e.alloc.ValLoc[inCopy.Args[1]], amd64.RAX)
+			e.c.storeRegTagImm(int(w.C()), idxD, int32(tagInt))
+		}
+		e.a.JMP(e.c.pcLabels[inCopy.DeoptPC])
+	})
+	return l
+}
+
 func (e *x64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []amd64.Label, lLoopTop, lChunkDone amd64.Label, isFor bool, cmpIdx int, invert bool) {
 	emitInnerPollExit := func() {
 		if isFor {
@@ -6359,10 +6451,45 @@ func (e *x64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []amd64.Label, lLo
 		e.emitMaterializeVars(false)
 		e.a.JMP(e.c.poll(e.reg.InnerWhileHeadPC))
 	}
+	emitBatchPoll := func() {
+		if blk.Term.BatchPollPC <= 0 {
+			return
+		}
+		batchPC := blk.Term.BatchPollPC
+		lBatchPoll := e.a.NewLabel()
+		if blk.Term.BatchPollTwoPtr {
+			hiR := e.loadG(e.alloc.ValLoc[blk.Term.BatchPollCnt], amd64.RAX)
+			loR := e.loadG(e.alloc.ValLoc[blk.Term.BatchPollLo], amd64.RCX)
+			if hiR != amd64.RAX {
+				e.a.MOVQ(amd64.RAX, hiR)
+			}
+			e.a.SUBQ(amd64.RAX, loR)
+			e.a.SUBQImm(amd64.RAX, 1)
+			e.a.SHRQImm(amd64.RAX, 1)
+			e.a.CMPQ(amd64.RAX, x64Poll)
+			e.a.JCC(amd64.GE, lBatchPoll)
+			e.a.SUBQ(x64Poll, amd64.RAX)
+			e.a.SUBQImm(x64Poll, 1)
+		} else {
+			cntR := e.loadG(e.alloc.ValLoc[blk.Term.BatchPollCnt], amd64.RAX)
+			e.a.CMPQ(cntR, x64Poll)
+			e.a.JCC(amd64.GE, lBatchPoll)
+			e.a.SUBQ(x64Poll, cntR)
+			e.a.SUBQImm(x64Poll, 1)
+		}
+		e.c.deferred = append(e.c.deferred, func() {
+			e.a.Bind(lBatchPoll)
+			e.emitMaterializeVars(false)
+			e.a.JMP(e.c.poll(batchPC))
+		})
+	}
 	emitFallthrough := func(targetBlk int) {
 		if isEmptyBackedgeBlock(e.reg.Blocks[targetBlk]) {
 			e.emitBackedge(lLoopTop, lChunkDone, isFor)
 			return
+		}
+		if blk.Term.BatchPollPC > 0 && targetBlk == blk.Term.Succ[0] {
+			emitBatchPoll()
 		}
 		if e.reg.HasInnerWhile && targetBlk == e.reg.InnerWhileHeadBlk && blk.ID < e.reg.InnerWhileHeadBlk && e.reg.InnerWhileConstIters > 0 {
 			lInnerPoll := e.a.NewLabel()
@@ -6391,6 +6518,30 @@ func (e *x64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []amd64.Label, lLo
 			e.c.deferred = append(e.c.deferred, func() {
 				e.a.Bind(lInnerPoll)
 				emitInnerPollExit()
+			})
+			return
+		}
+		if blk.Term.PollPC > 0 && !blk.Term.PollElided {
+			pollPC := blk.Term.PollPC
+			lInnerPoll := e.a.NewLabel()
+			e.a.SUBQImm(x64Poll, 1)
+			e.a.JCC(amd64.G, blockLabels[targetBlk])
+			e.a.JMP(lInnerPoll)
+			e.c.deferred = append(e.c.deferred, func() {
+				e.a.Bind(lInnerPoll)
+				if isFor {
+					a := int(e.reg.ForBase)
+					remD := e.loadG(e.alloc.ValLoc[e.cntVal], amd64.RAX)
+					if remD != amd64.RAX {
+						e.a.MOVQ(amd64.RAX, remD)
+					}
+					e.a.ADDQMem(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxOptOuterRem))
+					e.a.SUBQImm(amd64.RAX, 1)
+					e.c.storeRegTagImm(a, amd64.RAX, int32(tagInt))
+					e.emitStoreForStepAndIdx(a)
+				}
+				e.emitMaterializeVars(false)
+				e.a.JMP(e.c.poll(pollPC))
 			})
 			return
 		}
@@ -6545,9 +6696,41 @@ func (e *x64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []amd64.Label, lLo
 					}
 					return
 				}
+				if e.reg.PreciseDeopt && !invert && blk.Term.Succ[0] != blk.ID && e.reg.Blocks[trueBlk].Term.PollPC > 0 && isX64InnerStepTrampoline(e.reg.Blocks[trueBlk], e.reg.Blocks[trueBlk].Term.Succ[0]) {
+					sb := e.reg.Blocks[trueBlk]
+					hdrBlk := sb.Term.Succ[0]
+					e.emitCmpIImmOrReg(in.Args[0], in.Args[1], blk)
+					e.a.JCC(mapX64NegIntCond(in.AuxCond), blockLabels[falseBlk])
+					e.emitBlockInsts(sb, -1, -1)
+					if sb.Term.PollElided {
+						e.a.JMP(blockLabels[hdrBlk])
+					} else {
+						pollPC := sb.Term.PollPC
+						lInnerPoll := e.a.NewLabel()
+						e.a.SUBQImm(x64Poll, 1)
+						e.a.JCC(amd64.G, blockLabels[hdrBlk])
+						e.a.JMP(lInnerPoll)
+						e.c.deferred = append(e.c.deferred, func() {
+							e.a.Bind(lInnerPoll)
+							e.emitMaterializeVars(false)
+							e.a.JMP(e.c.poll(pollPC))
+						})
+					}
+					return
+				}
+				if e.reg.PreciseDeopt && !invert && blk.Term.Succ[0] != blk.ID && e.reg.Blocks[trueBlk].Term.PollPC > 0 && e.reg.Blocks[trueBlk].Term.PollElided && isEmptyBackedgeOrPollTramp(e.reg.Blocks[trueBlk]) {
+					hdrBlk := e.reg.Blocks[trueBlk].Term.Succ[0]
+					e.emitCmpIImmOrReg(in.Args[0], in.Args[1], blk)
+					e.a.JCC(mapX64IntCond(in.AuxCond), blockLabels[hdrBlk])
+					emitFallthrough(falseBlk)
+					return
+				}
 				if trueBlk == blk.ID+1 && falseBlk != blk.ID+1 {
 					e.emitCmpIImmOrReg(in.Args[0], in.Args[1], blk)
 					e.a.JCC(mapX64NegIntCond(in.AuxCond), resolveTargetLbl(falseBlk))
+					if blk.Term.BatchPollPC > 0 && trueBlk == blk.Term.Succ[0] {
+						emitBatchPoll()
+					}
 					return
 				}
 				e.emitCmpIImmOrReg(in.Args[0], in.Args[1], blk)

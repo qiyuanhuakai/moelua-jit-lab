@@ -75,6 +75,7 @@ type loopBuilder struct {
 	liveOut      map[uint8]bool
 	exitLiveMask uint64
 	liveInEntry  uint64
+	liveInPC     []uint64
 	hasLiveInfo  bool
 
 	// Preheader hoisted values & LoopVar index
@@ -318,6 +319,9 @@ func (b *loopBuilder) build() *LoopRegion {
 		b.reg.InnerWhileHeadBlk = hb
 		b.reg.InnerWhileHeadPC = b.cand.InnerWhile.BodyPC
 	}
+	if len(b.cand.InnerLoops) > 0 {
+		b.reg.PreciseDeopt = true
+	}
 	b.reg.Blocks = make([]*Block, len(blockStarts))
 	for bi, startPC := range blockStarts {
 		endPC := b.cand.EndPC
@@ -332,6 +336,31 @@ func (b *loopBuilder) build() *LoopRegion {
 	}
 
 	b.validateNumFloatInits()
+	if b.reg.PreciseDeopt && len(b.reg.Vars) <= 64 && b.liveInPC != nil {
+		slotToVar := make(map[uint8]int, len(b.reg.Vars))
+		for vi, lv := range b.reg.Vars {
+			if !lv.Synthetic && !lv.IsClosedUV {
+				slotToVar[lv.Slot] = vi
+			}
+		}
+		mapMask := func(lm uint64) uint64 {
+			var vm uint64
+			for slot, vi := range slotToVar {
+				if slot < 64 && ((lm>>slot)&1) != 0 {
+					vm |= 1 << uint(vi)
+				}
+			}
+			return vm
+		}
+		m := make(map[int]uint64, b.cand.EndPC-b.cand.BodyPC+4)
+		for pc := b.cand.BodyPC; pc <= b.cand.EndPC && pc < len(b.liveInPC); pc++ {
+			m[pc] = mapMask(b.liveInPC[pc])
+		}
+		if b.cand.ExitPC >= 0 && b.cand.ExitPC < len(b.liveInPC) {
+			m[b.cand.ExitPC] = mapMask(b.liveInPC[b.cand.ExitPC])
+		}
+		b.reg.LiveInPC = m
+	}
 	if b.cand.InnerWhile != nil && b.cand.InnerWhile.IsFor && len(b.widenedFloat) > 0 {
 		if b.reg.InnerWhileHeadBlk < 0 || b.reg.InnerWhileHeadBlk >= len(b.reg.Blocks) ||
 			!b.validateWidenedNestedFloats(b.reg.Blocks[b.reg.InnerWhileHeadBlk]) {
@@ -398,6 +427,14 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 		b.slotType[ib] = TInt
 		b.slotType[ib+1] = TInt
 		b.slotType[ib+2] = TInt
+	}
+	for i := range b.cand.InnerLoops {
+		iw := &b.cand.InnerLoops[i]
+		if iw.IsFor {
+			b.slotType[iw.ForBase] = TInt
+			b.slotType[iw.ForBase+1] = TInt
+			b.slotType[iw.ForBase+2] = TInt
+		}
 	}
 
 	// Seed feedback array kinds for upvalues now (register slots are seeded AFTER b.written is known
@@ -492,6 +529,20 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 			b.written[ib] = true
 			b.written[ib+1] = true
 			b.written[ib+2] = true
+			continue
+		}
+		if iw := b.innerForAt(pc); iw != nil {
+			ib := iw.ForBase
+			b.readInLoop[ib] = true
+			b.readInLoop[ib+1] = true
+			b.readInLoop[ib+2] = true
+			b.written[ib] = true
+			b.written[ib+1] = true
+			b.written[ib+2] = true
+			continue
+		}
+		if iw := b.innerRepeatTailAt(pc); iw != nil {
+			pc += 2
 			continue
 		}
 		w := b.code[pc]
@@ -663,9 +714,12 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 				return false
 			}
 		case bytecode.OP_JMP:
-			// Forward unconditional jump (e.g. else skip or break), or single allowed inner repeat...until backedge.
+			// Forward unconditional jump (e.g. else skip or break), or allowed inner backedge.
 			target := pc + 1 + w.SJ()
 			if b.cand.InnerWhile != nil && pc == b.cand.InnerWhile.EndPC && target == b.cand.InnerWhile.BodyPC {
+				continue
+			}
+			if iw := b.innerBackedgeAt(pc); iw != nil && target == iw.BodyPC {
 				continue
 			}
 			if target <= pc || target > len(b.code) {
@@ -749,6 +803,26 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 	}
 	if b.cand.InnerWhile != nil && b.cand.InnerWhile.IsFor {
 		iw := b.cand.InnerWhile
+		ib := iw.ForBase
+		b.mergeSlotType(ib, TInt)
+		b.mergeSlotType(ib+1, TInt)
+		b.mergeSlotType(ib+2, TInt)
+		lo := max(b.cand.BodyPC, iw.EntryPC-4)
+		for pc := lo; pc < iw.EntryPC; pc++ {
+			w := b.code[pc]
+			if w.Op() == bytecode.OP_MOVE && (uint8(w.A()) == ib || uint8(w.A()) == ib+1) {
+				src := uint8(w.B())
+				if !b.written[src] && b.slotType[src] == TUnknown {
+					b.slotType[src] = TInt
+				}
+			}
+		}
+	}
+	for i := range b.cand.InnerLoops {
+		iw := &b.cand.InnerLoops[i]
+		if !iw.IsFor {
+			continue
+		}
 		ib := iw.ForBase
 		b.mergeSlotType(ib, TInt)
 		b.mergeSlotType(ib+1, TInt)
@@ -1710,6 +1784,7 @@ func (b *loopBuilder) computeLiveOut() {
 			b.liveInEntry = liveIn[b.cand.BodyPC]
 			b.hasLiveInfo = true
 		}
+		b.liveInPC = liveIn
 		var exitLive uint64
 		if b.cand.ExitPC >= 0 && b.cand.ExitPC < n {
 			exitLive |= liveIn[b.cand.ExitPC]
@@ -2121,14 +2196,37 @@ func (b *loopBuilder) findBlockStarts() []int {
 		}
 		isStart[b.cand.InnerWhile.BodyPC] = true
 	}
+	for i := range b.cand.InnerLoops {
+		iw := &b.cand.InnerLoops[i]
+		isStart[iw.BodyPC] = true
+		if iw.IsFor {
+			isStart[iw.EntryPC] = true
+			isStart[iw.EndPC] = true
+			if iw.EndPC+1 < b.cand.EndPC {
+				isStart[iw.EndPC+1] = true
+			}
+		} else if iw.TailJmpPC > 0 {
+			isStart[iw.EndPC] = true
+			if iw.TailJmpPC+1 < b.cand.EndPC {
+				isStart[iw.TailJmpPC+1] = true
+			}
+		} else if iw.EndPC+1 < b.cand.EndPC {
+			isStart[iw.EndPC+1] = true
+		}
+	}
 	for pc := b.cand.BodyPC; pc < b.cand.EndPC; pc++ {
 		w := b.code[pc]
 		op := w.Op()
 		if isMMBinOp(op) {
 			continue
 		}
+		if b.innerRepeatTailAt(pc) != nil {
+			pc += 2
+			continue
+		}
 		if isCompareOrTestOp(op) {
-			if b.cand.InnerWhile != nil && pc+1 == b.cand.InnerWhile.EndPC && b.code[pc+1].Op() == bytecode.OP_JMP {
+			if (b.cand.InnerWhile != nil && pc+1 == b.cand.InnerWhile.EndPC && b.code[pc+1].Op() == bytecode.OP_JMP) ||
+				(b.innerBackedgeAt(pc+1) != nil && b.code[pc+1].Op() == bytecode.OP_JMP) {
 				fall := pc + 2
 				if fall >= b.cand.BodyPC && fall < b.cand.EndPC {
 					isStart[fall] = true
@@ -2194,6 +2292,36 @@ func (b *loopBuilder) findBlockStarts() []int {
 	return starts
 }
 
+func (b *loopBuilder) innerForAt(pc int) *InnerWhileLoop {
+	for i := range b.cand.InnerLoops {
+		iw := &b.cand.InnerLoops[i]
+		if iw.IsFor && (pc == iw.EntryPC || pc == iw.EndPC) {
+			return iw
+		}
+	}
+	return nil
+}
+
+func (b *loopBuilder) innerRepeatTailAt(pc int) *InnerWhileLoop {
+	for i := range b.cand.InnerLoops {
+		iw := &b.cand.InnerLoops[i]
+		if !iw.IsFor && iw.TailJmpPC > 0 && pc == iw.EndPC {
+			return iw
+		}
+	}
+	return nil
+}
+
+func (b *loopBuilder) innerBackedgeAt(pc int) *InnerWhileLoop {
+	for i := range b.cand.InnerLoops {
+		iw := &b.cand.InnerLoops[i]
+		if !iw.IsFor && iw.TailJmpPC == 0 && pc == iw.EndPC {
+			return iw
+		}
+	}
+	return nil
+}
+
 // isDeadClosePlaceholder reports whether pc is the unreachable OP_CLOSE 0,1,0
 // placeholder emitted by Lua 5.5 immediately after an unconditional `break`/`goto` OP_JMP.
 func (b *loopBuilder) isDeadClosePlaceholder(pc int) bool {
@@ -2239,6 +2367,14 @@ func (b *loopBuilder) computeCrossBlockSlots(blockStarts []int) map[uint8]bool {
 	if len(blockStarts) <= 1 {
 		return cross
 	}
+	for i := range b.cand.InnerLoops {
+		iw := &b.cand.InnerLoops[i]
+		if iw.IsFor {
+			cross[iw.ForBase] = true
+			cross[iw.ForBase+1] = true
+			cross[iw.ForBase+2] = true
+		}
+	}
 	for bi, startPC := range blockStarts {
 		endPC := b.cand.EndPC
 		if bi+1 < len(blockStarts) {
@@ -2252,6 +2388,9 @@ func (b *loopBuilder) computeCrossBlockSlots(blockStarts []int) map[uint8]bool {
 				continue
 			}
 			if op == bytecode.OP_CLOSE {
+				if b.isDeadClosePlaceholder(pc) {
+					continue
+				}
 				break
 			}
 				for slot := range b.written {
@@ -2585,8 +2724,22 @@ func (b *loopBuilder) lowerBlock(blk *Block, startPC, endPC int, pcToBlock map[i
 				continue
 			}
 		}
+		if iw := b.innerRepeatTailAt(pc); iw != nil {
+			tb, ok := pcToBlock[iw.BodyPC]
+			if !ok {
+				return false
+			}
+			blk.Term = Term{Kind: TermJump, Succ: [2]int{tb, -1}, DeoptPC: iw.TailJmpPC, PollPC: iw.BodyPC}
+			return true
+		}
+		var activeIW *InnerWhileLoop
 		if b.cand.InnerWhile != nil && b.cand.InnerWhile.IsFor && (pc == b.cand.InnerWhile.EntryPC || pc == b.cand.InnerWhile.EndPC) {
-			iw := b.cand.InnerWhile
+			activeIW = b.cand.InnerWhile
+		} else if iw := b.innerForAt(pc); iw != nil {
+			activeIW = iw
+		}
+		if activeIW != nil {
+			iw := activeIW
 			ib := iw.ForBase
 			ensureTarget := func(tpc int) (int, bool) {
 				if tpc >= b.cand.ExitPC {
@@ -2652,6 +2805,9 @@ func (b *loopBuilder) lowerBlock(blk *Block, startPC, endPC int, pcToBlock map[i
 			nextIdx := b.emitBody(stepBlk, Inst{Op: OpAddIImm, Type: TInt, ImmI: iw.ConstStep, Args: [3]ValID{curIdx, NoVal, NoVal}, NumArgs: 1, DeoptPC: pc})
 			b.emitBody(stepBlk, Inst{Op: OpSetVar, Type: TInt, AuxIdx: int32(idxVar), Args: [3]ValID{nextIdx, NoVal, NoVal}, NumArgs: 1, DeoptPC: pc})
 			stepBlk.Term = Term{Kind: TermJump, Succ: [2]int{bodyBlk, -1}, DeoptPC: pc}
+			if len(b.cand.InnerLoops) > 0 {
+				stepBlk.Term.PollPC = iw.BodyPC
+			}
 			blk.Term = Term{Kind: TermCondBr, CondVal: cmpV, Succ: [2]int{stepBlk.ID, afterBlk}, DeoptPC: pc}
 			return true
 		}
@@ -2960,7 +3116,11 @@ func (b *loopBuilder) lowerBlock(blk *Block, startPC, endPC int, pcToBlock map[i
 				return false
 			}
 			b.snapshotVirtExit(target)
-			blk.Term = Term{Kind: TermJump, Succ: [2]int{tb, -1}, DeoptPC: pc}
+			pollPC := 0
+			if iw := b.innerBackedgeAt(pc); iw != nil && target == iw.BodyPC {
+				pollPC = iw.BodyPC
+			}
+			blk.Term = Term{Kind: TermJump, Succ: [2]int{tb, -1}, DeoptPC: pc, PollPC: pollPC}
 			return true
 
 		default:
@@ -6350,6 +6510,15 @@ func (b *loopBuilder) lowerCondBranch(blk *Block, w, jmp bytecode.Instruction, p
 
 	jumpBlk := ensureBlock(jIdx, jExit, jIdx == -3)
 	fallBlk := ensureBlock(fIdx, fExit, fIdx == -3)
+	if iw := b.innerBackedgeAt(pc + 1); iw != nil && jumpPC == iw.BodyPC && jIdx >= 0 {
+		pollBlk := &Block{
+			ID:      len(b.reg.Blocks),
+			StartPC: jumpPC,
+			Term:    Term{Kind: TermJump, Succ: [2]int{jumpBlk, -1}, DeoptPC: pc + 1, PollPC: iw.BodyPC},
+		}
+		b.reg.Blocks = append(b.reg.Blocks, pollBlk)
+		jumpBlk = pollBlk.ID
+	}
 	if b.virt != nil {
 		if jIdx >= 0 {
 			b.snapshotVirtExit(jumpPC)

@@ -93,10 +93,47 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 	varInInner := make([]bool, len(reg.Vars))
 	arrInInner := make([]bool, nVals)
 	arrLenInInner := make([]bool, nVals)
+	blkWeight := make([]int, len(reg.Blocks))
+	for bi := range reg.Blocks {
+		blkWeight[bi] = 1
+	}
+	if reg.PreciseDeopt {
+		// Weight every block inside an inner-loop backedge cycle equally (10x vs 1x outer, 0 for exits)
+		// so variables shared across hot inner loops beat single-loop rare inner loops like tail rotates.
+		nB := len(reg.Blocks)
+		for bi := 0; bi < nB; bi++ {
+			blk := reg.Blocks[bi]
+			if blk == nil {
+				continue
+			}
+			check := func(s int) {
+				if s > 0 && s <= bi && s < nB && reg.Blocks[s] != nil && reg.Blocks[s].StartPC <= blk.StartPC {
+					loPC, hiPC := reg.Blocks[s].StartPC, blk.StartPC
+					for k := 0; k < nB; k++ {
+						kb := reg.Blocks[k]
+						if kb != nil && kb.Term.Kind != TermExit && kb.StartPC >= loPC && kb.StartPC <= hiPC {
+							blkWeight[k] = 10
+						}
+					}
+				}
+			}
+			if blk.Term.Kind == TermJump {
+				check(blk.Term.Succ[0])
+			} else if blk.Term.Kind == TermCondBr {
+				check(blk.Term.Succ[0])
+				check(blk.Term.Succ[1])
+			}
+		}
+	}
 	for bi, blk := range reg.Blocks {
 		inInner := isInnerBlk[bi]
 		w := 1
-		if inInner {
+		if reg.PreciseDeopt {
+			w = blkWeight[bi]
+			if blk.Term.Kind == TermExit {
+				w = 0
+			}
+		} else if inInner {
 			w = 10
 		} else if blk.Term.Kind == TermExit {
 			w = 0
@@ -174,6 +211,49 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 			}
 			res.VarLoc[i] = loc
 		}
+	} else if reg.PreciseDeopt {
+		// In multi-inner-loop nests, compete preheader array bases and LoopVars on the same
+		// depth-weighted use score so the hottest bases and inner-loop indices stay in GPRs.
+		type pinCand struct {
+			isArr bool
+			id    int // Preheader index if isArr, Var index otherwise
+			score int
+		}
+		var cands []pinCand
+		for i := range reg.Preheader {
+			in := &reg.Preheader[i]
+			if !in.Dead && (in.Op == OpGuardTableArr || in.Op == OpGuardCalleeUpvalArr || in.Op == OpGuardValArr) && arrScore[in.ID] > 0 {
+				cands = append(cands, pinCand{isArr: true, id: i, score: arrScore[in.ID]})
+			}
+		}
+		for i := range reg.Vars {
+			cands = append(cands, pinCand{isArr: false, id: i, score: varScore[i]})
+		}
+		for a := 1; a < len(cands); a++ {
+			cur := cands[a]
+			j := a - 1
+			for j >= 0 && cands[j].score < cur.score {
+				cands[j+1] = cands[j]
+				j--
+			}
+			cands[j+1] = cur
+		}
+		for _, c := range cands {
+			if c.isArr {
+				in := &reg.Preheader[c.id]
+				loc, ok := allocPinned(false)
+				if !ok {
+					return nil
+				}
+				res.ValLoc[in.ID] = loc
+			} else {
+				loc, ok := allocPinned(reg.Vars[c.id].Type.IsFPReg())
+				if !ok {
+					return nil
+				}
+				res.VarLoc[c.id] = loc
+			}
+		}
 	} else {
 		order := make([]int, len(reg.Vars))
 		for i := range reg.Vars {
@@ -225,7 +305,7 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 			}
 		}
 	}
-	// Also mark arrLen needed for every preheader OpGuardRange / OpGuardMaskBound / OpGuardArrMinLen / OpGuardArrGenericAllFloat / OpLoadArrTable!
+	// Also mark arrLen needed for every preheader OpGuardRange / OpGuardMaskBound / OpGuardArrMinLen / OpGuardArrGenericAllFloat / OpGuardIntLELen / OpLoadArrTable!
 	for i := range reg.Preheader {
 		in := &reg.Preheader[i]
 		if !in.Dead && (in.Op == OpGuardRange || in.Op == OpGuardMaskBound || in.Op == OpGuardArrMinLen || in.Op == OpGuardArrGenericAllFloat || in.Op == OpGuardIntLELen || in.Op == OpGuardArrUniformShape || (in.Op == OpLoadArrTable && !in.BCE)) && in.Args[0] != NoVal {
@@ -556,6 +636,14 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 		}
 		if blk.Term.CondVal != NoVal {
 			lastUse[blk.Term.CondVal] = len(blk.Insts)
+		}
+		if blk.Term.BatchPollPC > 0 {
+			if blk.Term.BatchPollCnt != NoVal {
+				lastUse[blk.Term.BatchPollCnt] = len(blk.Insts)
+			}
+			if blk.Term.BatchPollLo != NoVal {
+				lastUse[blk.Term.BatchPollLo] = len(blk.Insts)
+			}
 		}
 
 		gprBusy := make([]bool, numGPR)

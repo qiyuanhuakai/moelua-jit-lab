@@ -185,7 +185,7 @@ func TestOptimizeBenchAndSciMarkCoverage(t *testing.T) {
 		{"matmul.lua", 2, 2},
 		{"spectralnorm.lua", 2, 2},
 		{"sieve.lua", 2, 0},
-		{"fannkuch.lua", 3, 1},
+		{"fannkuch.lua", 1, 1},
 		{"forloop_int.lua", 1, 0},
 		{"mandelbrot.lua", 1, 0},
 	}
@@ -282,7 +282,8 @@ func TestOptimizeProtoP59NestedKernels(t *testing.T) {
 }
 
 func TestOptimizeProtoP60(t *testing.T) {
-	// 1. fannkuchredux entry=28 CFG-exact liveness drops dead temp LoopVars.
+	// 1. fannkuchredux lifts the outer repeat nest (entry=17) with PreciseDeopt,
+	// eliminates 14/15 bounds checks (leaving only q[q1]), and attaches InnerCopy.
 	fannRaw, err := os.ReadFile(filepath.Join("..", "..", "..", "bench", "compare", "testdata", "game", "fannkuchredux.lua"))
 	if err != nil {
 		t.Fatal(err)
@@ -295,18 +296,23 @@ func TestOptimizeProtoP60(t *testing.T) {
 		EnableSIMD: true,
 		ArrKinds:   map[uint8]uint8{1: ir.ArrKindInt, 2: ir.ArrKindInt, 3: ir.ArrKindInt},
 	}, 6, 12, 32)
-	r28 := fannRegs[28]
-	if r28 == nil {
-		t.Fatalf("fannkuchredux entry=28 did not compile")
+	r17 := fannRegs[17]
+	if r17 == nil || !r17.PreciseDeopt {
+		t.Fatalf("fannkuchredux entry=17 did not compile with PreciseDeopt")
 	}
-	liveOuts := 0
-	for _, lv := range r28.Vars {
-		if lv.LiveOut {
-			liveOuts++
+	nonBCE, innerCopies := 0, 0
+	for _, blk := range r17.Blocks {
+		if blk.InnerCopy != nil {
+			innerCopies++
+		}
+		for _, in := range blk.Insts {
+			if !in.Dead && (in.Op == ir.OpLoadArrInt || in.Op == ir.OpStoreArrInt) && !in.BCE {
+				nonBCE++
+			}
 		}
 	}
-	if len(r28.Vars) > 7 || liveOuts != 2 {
-		t.Errorf("fannkuchredux entry=28: got vars=%d liveOut=%d, want <=7 vars and 2 liveOut", len(r28.Vars), liveOuts)
+	if nonBCE != 1 || innerCopies != 2 {
+		t.Errorf("fannkuchredux entry=17: got nonBCE=%d innerCopies=%d, want nonBCE=1 innerCopies=2", nonBCE, innerCopies)
 	}
 
 	// 2. sor_run compiles with HasInnerFor + InnerRowSOR.
