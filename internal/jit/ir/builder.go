@@ -1283,11 +1283,7 @@ func (b *loopBuilder) isSupportedCall(pc int, a uint8, bArg int) bool {
 			}
 		}
 	}
-	if bArg != 2 {
-		return false
-	}
-	_, _, ok := b.resolveCallSource(pc, a)
-	return ok
+	return false
 }
 
 func (b *loopBuilder) computeLiveOut() {

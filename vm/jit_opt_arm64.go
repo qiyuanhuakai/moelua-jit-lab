@@ -3377,16 +3377,15 @@ func (e *a64OptEmit) emitInnerRowVec(rv *ir.InnerRowVecPlan, lDone arm64.Label) 
 func (e *a64OptEmit) emitInnerGatherDot(gd *ir.InnerGatherDotPlan, lDone arm64.Label) {
 	// X12 = colPtr, X13 = valPtr, X14 = count, X15 = vxBase, X16 = vxLen, X17 = tmp.
 	// None of X12..X17 overlap with a64OptGPRs (X0..X11).
-	loR := e.loadG(e.alloc.VarLoc[gd.IdxVar], arm64.X12)
-	e.a.SUBImm(arm64.X17, loR, 1)
+	loR := e.loadG(e.alloc.VarLoc[gd.IdxVar], arm64.X17)
+	hiR := e.loadG(e.alloc.VarLoc[gd.HiVar], arm64.X14)
+	e.a.SUB(arm64.X14, hiR, loR)
+	e.a.ADDImm(arm64.X14, arm64.X14, 1) // X14 = count >= 1
+	e.a.SUBImm(arm64.X17, loR, 1)       // X17 = lo - 1
 	colB := e.loadG(e.alloc.ValLoc[gd.ColArrVal], arm64.X12)
 	e.a.ADDShift(arm64.X12, colB, arm64.X17, arm64.ShiftLSL, 3)
 	valB := e.loadG(e.alloc.ValLoc[gd.ValArrVal], arm64.X13)
 	e.a.ADDShift(arm64.X13, valB, arm64.X17, arm64.ShiftLSL, 3)
-	hiR := e.loadG(e.alloc.VarLoc[gd.HiVar], arm64.X14)
-	loR2 := e.loadG(e.alloc.VarLoc[gd.IdxVar], arm64.X15)
-	e.a.SUB(arm64.X14, hiR, loR2)
-	e.a.ADDImm(arm64.X14, arm64.X14, 1)
 	vxB := e.loadG(e.alloc.ValLoc[gd.VxArrVal], arm64.X15)
 	if vxB != arm64.X15 {
 		e.a.MOV(arm64.X15, vxB)
@@ -3447,10 +3446,11 @@ func (e *a64OptEmit) emitInnerGatherDot(gd *ir.InnerGatherDotPlan, lDone arm64.L
 	e.a.FMOVToF(arm64.D26, arm64.X17)
 	e.a.FMUL(arm64.D24, arm64.D24, arm64.D26)
 	e.a.FADD(sumF, sumF, arm64.D24)
+	e.a.SUBSImm(arm64.X14, arm64.X14, 1)
+	e.a.BCond(arm64.EQ, lDone)
 	e.a.ADDImm(arm64.X12, arm64.X12, 8)
 	e.a.ADDImm(arm64.X13, arm64.X13, 8)
-	e.a.SUBSImm(arm64.X14, arm64.X14, 1)
-	e.a.BCond(arm64.NE, lTailLoop)
+	e.a.B(lTailLoop)
 	e.a.B(lDone)
 }
 
