@@ -210,6 +210,7 @@ return Av, x, y
 		t.Fatal("expected optimized region for Av")
 	}
 	sawGuard, sawBCE, innerSpills := false, false, 0
+	distinctSpills := make(map[int]bool)
 	for _, r := range optRegs {
 		for _, in := range r.Preheader {
 			if !in.Dead && in.Op == ir.OpGuardIntLELen {
@@ -224,8 +225,9 @@ return Av, x, y
 				if in.Op == ir.OpLoadArrFloat && in.BCE {
 					sawBCE = true
 				}
-				if r.Alloc.ValLoc[in.ID].Spill >= 0 {
+				if sp := r.Alloc.ValLoc[in.ID].Spill; sp >= 0 {
 					innerSpills++
+					distinctSpills[int(sp)] = true
 					t.Logf("inner spill: v%d op=%v loc=%+v", in.ID, in.Op, r.Alloc.ValLoc[in.ID])
 				}
 			}
@@ -234,7 +236,8 @@ return Av, x, y
 	if !sawGuard || !sawBCE {
 		t.Fatalf("expected OpGuardIntLELen (%v) and BCE inner load (%v) for Av", sawGuard, sawBCE)
 	}
-	if innerSpills > 1 {
-		t.Fatalf("expected at most 1 inner spill in Av (was 2 before isInnerBlk fix), got %d", innerSpills)
+	// With 4x inner-for unrolling, each lane keeps at most 1 spill reusing the same spill slot.
+	if len(distinctSpills) > 1 || innerSpills > 4 {
+		t.Fatalf("expected at most 1 distinct spill slot and <=4 total inner spills across 4x-unrolled Av, got distinct=%d total=%d", len(distinctSpills), innerSpills)
 	}
 }

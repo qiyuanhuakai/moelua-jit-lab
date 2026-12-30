@@ -277,93 +277,104 @@ func runInnerForUnroll2(reg *LoopRegion) {
 		return
 	}
 
-	newB2 := make([]Inst, 0, len(liveB2)*2+8)
+	// Pick unroll factor: 4x for compact bodies (<= 20 live insts) to overlap up to
+	// 4 independent DivF/SqrtF latencies; 2x otherwise. Both preserve exact left-to-right
+	// IEEE-754 addition order and reuse invariant instructions across all lanes.
+	factor := 4
+	if len(liveB2) > 20 {
+		factor = 2
+	}
+	cntThresh := int64(factor - 1) // need at least `factor` remaining iterations (cnt = hi - j >= factor - 1)
+
+	newB2 := make([]Inst, 0, len(liveB2)*factor+16)
 	for _, in := range liveB2 {
 		if in == accGet || in == accAdd || in == accSet {
 			continue
 		}
 		newB2 = append(newB2, *in)
 	}
-	j1ID := reg.newVal()
-	newB2 = append(newB2, Inst{
-		ID:       j1ID,
-		Op:       OpAddIImm,
-		Type:     TInt,
-		Args:     [3]ValID{idxGetVal, NoVal, NoVal},
-		NumArgs:  1,
-		ImmI:     1,
-		UpvalIdx: -1,
-	})
-	lane2Map := make(map[ValID]ValID, len(liveB2))
-	for _, in := range liveB2 {
-		if in == accGet || in == accAdd || in == accSet {
-			continue
-		}
-		if !dependsOnIdx[in.ID] {
-			// Invariant across both lanes: reuse lane 1's ValID!
-			lane2Map[in.ID] = in.ID
-			continue
-		}
-		if in.Op == OpGetVar && int(in.AuxIdx) == idxVar {
-			lane2Map[in.ID] = j1ID
-			continue
-		}
-		cp := *in
-		cp.ID = reg.newVal()
-		for k := uint8(0); k < cp.NumArgs; k++ {
-			if mapped, ok := lane2Map[cp.Args[k]]; ok {
-				cp.Args[k] = mapped
+	termVals := make([]ValID, factor)
+	termVals[0] = term0Val
+	for lane := 1; lane < factor; lane++ {
+		jLaneID := reg.newVal()
+		newB2 = append(newB2, Inst{
+			ID:       jLaneID,
+			Op:       OpAddIImm,
+			Type:     TInt,
+			Args:     [3]ValID{idxGetVal, NoVal, NoVal},
+			NumArgs:  1,
+			ImmI:     int64(lane),
+			UpvalIdx: -1,
+		})
+		laneMap := make(map[ValID]ValID, len(liveB2))
+		for _, in := range liveB2 {
+			if in == accGet || in == accAdd || in == accSet {
+				continue
 			}
+			if !dependsOnIdx[in.ID] {
+				// Invariant across all lanes: reuse lane 0's ValID!
+				laneMap[in.ID] = in.ID
+				continue
+			}
+			if in.Op == OpGetVar && int(in.AuxIdx) == idxVar {
+				laneMap[in.ID] = jLaneID
+				continue
+			}
+			cp := *in
+			cp.ID = reg.newVal()
+			for k := uint8(0); k < cp.NumArgs; k++ {
+				if mapped, ok := laneMap[cp.Args[k]]; ok {
+					cp.Args[k] = mapped
+				}
+			}
+			laneMap[in.ID] = cp.ID
+			newB2 = append(newB2, cp)
 		}
-		lane2Map[in.ID] = cp.ID
-		newB2 = append(newB2, cp)
+		termVals[lane] = laneMap[term0Val]
 	}
-	term1Val := lane2Map[term0Val]
-	// Exact IEEE-754 left-to-right accumulation: acc = (acc + term0) + term1.
-	accGetID := accGet.ID
-	accAdd0ID := accAdd.ID
-	accAdd1ID := reg.newVal()
+	// Exact IEEE-754 left-to-right accumulation: (((acc + term0) + term1) + ...).
+	accCurID := accGet.ID
 	newB2 = append(newB2, *accGet)
-	add0 := *accAdd
-	if accOnLeft {
-		add0.Args = [3]ValID{accGetID, term0Val, NoVal}
-	} else {
-		add0.Args = [3]ValID{term0Val, accGetID, NoVal}
+	for lane := 0; lane < factor; lane++ {
+		outID := accAdd.ID
+		if lane > 0 {
+			outID = reg.newVal()
+		}
+		addInst := Inst{
+			ID:       outID,
+			Op:       OpAddF,
+			Type:     TFloat,
+			NumArgs:  2,
+			UpvalIdx: -1,
+		}
+		if accOnLeft {
+			addInst.Args = [3]ValID{accCurID, termVals[lane], NoVal}
+		} else {
+			addInst.Args = [3]ValID{termVals[lane], accCurID, NoVal}
+		}
+		newB2 = append(newB2, addInst)
+		accCurID = outID
 	}
-	newB2 = append(newB2, add0)
-	add1 := Inst{
-		ID:       accAdd1ID,
-		Op:       OpAddF,
-		Type:     TFloat,
-		NumArgs:  2,
-		UpvalIdx: -1,
-	}
-	if accOnLeft {
-		add1.Args = [3]ValID{accAdd0ID, term1Val, NoVal}
-	} else {
-		add1.Args = [3]ValID{term1Val, accAdd0ID, NoVal}
-	}
-	newB2 = append(newB2, add1)
 	setA := *accSet
-	setA.Args = [3]ValID{accAdd1ID, NoVal, NoVal}
+	setA.Args = [3]ValID{accCurID, NoVal, NoVal}
 	newB2 = append(newB2, setA)
 
-	// Step j += 2 and cnt -= 2.
-	j2ID := reg.newVal()
+	// Step j += factor and cnt -= factor.
+	jStepID := reg.newVal()
 	newB2 = append(newB2, Inst{
-		ID:       j2ID,
+		ID:       jStepID,
 		Op:       OpAddIImm,
 		Type:     TInt,
 		Args:     [3]ValID{idxGetVal, NoVal, NoVal},
 		NumArgs:  1,
-		ImmI:     2,
+		ImmI:     int64(factor),
 		UpvalIdx: -1,
 	})
 	newB2 = append(newB2, Inst{
 		ID:       reg.newVal(),
 		Op:       OpSetVar,
 		Type:     TInt,
-		Args:     [3]ValID{j2ID, NoVal, NoVal},
+		Args:     [3]ValID{jStepID, NoVal, NoVal},
 		NumArgs:  1,
 		AuxIdx:   int32(idxVar),
 		UpvalIdx: -1,
@@ -376,28 +387,28 @@ func runInnerForUnroll2(reg *LoopRegion) {
 		AuxIdx:   int32(cntVar),
 		UpvalIdx: -1,
 	})
-	c2ID := reg.newVal()
+	cStepID := reg.newVal()
 	newB2 = append(newB2, Inst{
-		ID:       c2ID,
+		ID:       cStepID,
 		Op:       OpAddIImm,
 		Type:     TInt,
 		Args:     [3]ValID{cGetID, NoVal, NoVal},
 		NumArgs:  1,
-		ImmI:     -2,
+		ImmI:     int64(-factor),
 		UpvalIdx: -1,
 	})
 	newB2 = append(newB2, Inst{
 		ID:       reg.newVal(),
 		Op:       OpSetVar,
 		Type:     TInt,
-		Args:     [3]ValID{c2ID, NoVal, NoVal},
+		Args:     [3]ValID{cStepID, NoVal, NoVal},
 		NumArgs:  1,
 		AuxIdx:   int32(cntVar),
 		UpvalIdx: -1,
 	})
 
-	// Helper to emit a block testing cntVar <cond> 0.
-	mkCntBr := func(id int, cond CmpCond, tSucc, fSucc int) *Block {
+	// Helper to emit a block testing cntVar <cond> imm.
+	mkCntBr := func(id int, cond CmpCond, imm int64, tSucc, fSucc int) *Block {
 		gID := reg.newVal()
 		zID := reg.newVal()
 		cID := reg.newVal()
@@ -405,7 +416,7 @@ func runInnerForUnroll2(reg *LoopRegion) {
 			ID: id,
 			Insts: []Inst{
 				{ID: gID, Op: OpGetVar, Type: TInt, AuxIdx: int32(cntVar), UpvalIdx: -1},
-				{ID: zID, Op: OpConstInt, Type: TInt, ImmI: 0, UpvalIdx: -1},
+				{ID: zID, Op: OpConstInt, Type: TInt, ImmI: imm, UpvalIdx: -1},
 				{ID: cID, Op: OpCmpI, Type: TBool, Args: [3]ValID{gID, zID, NoVal}, NumArgs: 2, AuxCond: cond, UpvalIdx: -1},
 			},
 			Term: Term{Kind: TermCondBr, CondVal: cID, Succ: [2]int{tSucc, fSucc}},
@@ -413,27 +424,27 @@ func runInnerForUnroll2(reg *LoopRegion) {
 	}
 
 	// Wire CFG:
-	//   b1: lo <= hi -> b5 else b4
-	//   b5: cnt > 0  -> b2 else b7
-	//   b2: 2x body + j+=2, cnt-=2 -> b3
-	//   b3: cnt > 0  -> b2 else b6
-	//   b6: cnt == 0 -> b7 else b4
-	//   b7: 1x body -> b8
-	//   b8: cnt != 0 -> b9 else b4
-	//   b9: j+=1, cnt-=1 -> b7
+	//   b1: lo <= hi        -> b5 else b4
+	//   b5: cnt >= factor-1 -> b2 else b7
+	//   b2: factor-x body + j+=factor, cnt-=factor -> b3
+	//   b3: cnt >= factor-1 -> b2 else b6
+	//   b6: cnt >= 0        -> b7 else b4
+	//   b7: 1x tail/fallback body -> b8
+	//   b8: cnt != 0        -> b9 else b4
+	//   b9: j+=1, cnt-=1    -> b7
 	b1.Term.Succ[0] = 5
 	b2.Insts = newB2
 	b2.Term = Term{Kind: TermJump, Succ: [2]int{3, -1}}
 
-	newB3 := mkCntBr(3, CmpGT, 2, 6)
-	newB5 := mkCntBr(5, CmpGT, 2, 7)
-	newB6 := mkCntBr(6, CmpEQ, 7, 4)
+	newB3 := mkCntBr(3, CmpGE, cntThresh, 2, 6)
+	newB5 := mkCntBr(5, CmpGE, cntThresh, 2, 7)
+	newB6 := mkCntBr(6, CmpGE, 0, 7, 4)
 	newB7 := &Block{
 		ID:    7,
 		Insts: tailInsts,
 		Term:  Term{Kind: TermJump, Succ: [2]int{8, -1}},
 	}
-	newB8 := mkCntBr(8, CmpNE, 9, 4)
+	newB8 := mkCntBr(8, CmpNE, 0, 9, 4)
 
 	// Step block b9: j += 1, cnt -= 1 -> b7.
 	gj := reg.newVal()
