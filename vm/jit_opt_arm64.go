@@ -1446,9 +1446,11 @@ func (e *a64OptEmit) emitPreheader(fail arm64.Label) {
 			}
 			lenR := e.loadG(e.alloc.LenLoc[in.Args[0]], arm64.X13)
 			e.a.CBZ(lenR, fail)
-			e.a.MOVImm64(arm64.X14, uint64(in.ImmI2))
-			e.a.CMP(lenR, arm64.X14)
-			e.a.BCond(arm64.HI, fail)
+			if in.ImmI2 > 0 {
+				e.a.MOVImm64(arm64.X14, uint64(in.ImmI2))
+				e.a.CMP(lenR, arm64.X14)
+				e.a.BCond(arm64.HI, fail)
+			}
 			e.a.STR(lenR, a64Ctx, jitCtxOptSpill+31*8)
 			baseR := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
 			e.a.STR(baseR, a64Ctx, jitCtxOptSpill+30*8)
@@ -1467,7 +1469,7 @@ func (e *a64OptEmit) emitPreheader(fail arm64.Label) {
 			e.a.BCond(arm64.NE, fail)
 			e.a.LDRB(arm64.X15, arm64.X14, jitTblFlags)
 			e.c.branchBitSet(arm64.X15, jitTblFlagIsProtoBit, fail)
-			if in.ImmI != 0 {
+			if in.ImmI&1 != 0 {
 				e.a.LDRW(arm64.X15, arm64.X14, jitTblMetaRef)
 				e.a.CBNZ(arm64.X15, fail)
 			}
@@ -1478,6 +1480,10 @@ func (e *a64OptEmit) emitPreheader(fail arm64.Label) {
 			e.a.Bind(lExt)
 			e.c.emitResolveSmall(arm64.X15, arm64.X14, arm64.X16)
 			e.a.Bind(lSlots)
+			wantTag := uint32(tagFloat)
+			if in.ImmI&2 != 0 {
+				wantTag = uint32(tagInt)
+			}
 			mask := in.ImmU
 			for s := int32(0); s < 64 && mask != 0; s++ {
 				if mask&(1<<uint(s)) != 0 {
@@ -1488,8 +1494,12 @@ func (e *a64OptEmit) emitPreheader(fail arm64.Label) {
 						e.a.MOVImm32(arm64.X16, uint32(off))
 						e.a.LDRReg(arm64.X15, arm64.X14, arm64.X16, false)
 					}
-					e.a.CMPImm(arm64.X15, uint32(tagFloat))
-					e.a.BCond(arm64.NE, fail)
+					if wantTag == 0 {
+						e.a.CBNZ(arm64.X15, fail)
+					} else {
+						e.a.CMPImm(arm64.X15, wantTag)
+						e.a.BCond(arm64.NE, fail)
+					}
 					mask &^= 1 << uint(s)
 				}
 			}

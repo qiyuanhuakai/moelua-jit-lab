@@ -1917,17 +1917,18 @@ func detectBoundedInnerWhile(reg *LoopRegion) {
 	}
 }
 
-// runUniformShapeBCE proves that a single TArrGeneric array (arrLen <= 256) contains
-// only non-proto tables of one shapeRef whose loop-accessed slots are all tagFloat,
+// runUniformShapeBCE proves that a single TArrGeneric array contains
+// only non-proto tables of one shapeRef whose loop-accessed slots are all uniform,
 // hoisting the check once to the preheader (OpGuardArrUniformShape) so nested loops
-// like NBody can compile cleanly with zero mid-loop deopts or per-element tag checks.
+// like NBody and Bounce can compile cleanly with zero mid-loop deopts or per-element tag checks.
 func runUniformShapeBCE(reg *LoopRegion) {
-	if reg == nil || reg.Kind != LoopForInt || !reg.HasConstStep || reg.ConstStep != 1 || reg.HasInnerFor {
+	if reg == nil || reg.NoUniformShape || reg.Kind != LoopForInt || !reg.HasConstStep || reg.ConstStep != 1 || reg.HasInnerFor {
 		return
 	}
 	isPre := make(map[ValID]bool, len(reg.Preheader))
 	preDef := make(map[ValID]*Inst, len(reg.Preheader))
 	var arrVal ValID = NoVal
+	arrSlot := -1
 	for i := range reg.Preheader {
 		in := &reg.Preheader[i]
 		if in.Dead {
@@ -1941,12 +1942,16 @@ func runUniformShapeBCE(reg *LoopRegion) {
 				return
 			}
 			arrVal = in.ID
+			if in.Op == OpGuardTableArr && in.UpvalIdx < 0 {
+				arrSlot = int(in.Slot)
+			}
 		}
 	}
 	if arrVal == NoVal {
 		return
 	}
-	// Reject if any store mutates arrVal or could alias/change slot tags or table elements.
+	// Reject if any store mutates arrVal or could alias/change table elements.
+	// OpStoreSlotInt / OpStoreSlotFloat are verified below against uniform shapeObjs.
 	for _, blk := range reg.Blocks {
 		for i := range blk.Insts {
 			in := &blk.Insts[i]
@@ -1958,7 +1963,7 @@ func runUniformShapeBCE(reg *LoopRegion) {
 				if in.Args[0] == arrVal {
 					return
 				}
-			case OpStoreArrTable, OpStoreSlotInt:
+			case OpStoreArrTable:
 				return
 			}
 		}
@@ -1981,7 +1986,9 @@ func runUniformShapeBCE(reg *LoopRegion) {
 	}
 	// Map inner-for idxVar -> preheader hiVal if HasInnerWhile.
 	type innerBound struct {
-		hiVal ValID
+		hiVal           ValID
+		needsOuterRange bool
+		hoistLen        *Inst
 	}
 	innerBounds := make(map[int]innerBound)
 	if reg.HasInnerWhile && outerIdxVar >= 0 {
@@ -2007,7 +2014,9 @@ func runUniformShapeBCE(reg *LoopRegion) {
 			}
 			// Track last assignment to each LoopVar in predBlk (only single-pred jump into entryBlk).
 			lastOuterOffset := make(map[int]bool)
+			lastConstPos := make(map[int]bool)
 			lastPreVal := make(map[int]ValID)
+			lastHoistLen := make(map[int]*Inst)
 			predDef := make(map[ValID]*Inst, len(predBlk.Insts))
 			for i := range predBlk.Insts {
 				in := &predBlk.Insts[i]
@@ -2020,7 +2029,9 @@ func runUniformShapeBCE(reg *LoopRegion) {
 				}
 				vi := int(in.AuxIdx)
 				delete(lastOuterOffset, vi)
+				delete(lastConstPos, vi)
 				delete(lastPreVal, vi)
+				delete(lastHoistLen, vi)
 				if isPre[in.Args[0]] {
 					lastPreVal[vi] = in.Args[0]
 					continue
@@ -2029,7 +2040,12 @@ func runUniformShapeBCE(reg *LoopRegion) {
 				if src == nil {
 					continue
 				}
-				if src.Op == OpGetVar && int(src.AuxIdx) == outerIdxVar {
+				if src.Op == OpConstInt && src.ImmI >= 1 {
+					lastConstPos[vi] = true
+				} else if src.Op == OpLenTable && src.NumArgs == 0 && predBlk.ID == 0 && arrSlot >= 0 && int(src.Slot) == arrSlot {
+					lastPreVal[vi] = src.ID
+					lastHoistLen[vi] = src
+				} else if src.Op == OpGetVar && int(src.AuxIdx) == outerIdxVar {
 					lastOuterOffset[vi] = true
 				} else if src.Op == OpAddIImm && src.ImmI >= 0 && src.ImmI <= (1<<20) {
 					if base := predDef[src.Args[0]]; base != nil && base.Op == OpGetVar && int(base.AuxIdx) == outerIdxVar {
@@ -2042,10 +2058,14 @@ func runUniformShapeBCE(reg *LoopRegion) {
 			def := make(map[ValID]*Inst, len(entryBlk.Insts))
 			writtenInEntry := make(map[int]bool)
 			valOuterOffset := make(map[ValID]bool)
+			valConstPos := make(map[ValID]bool)
 			valPreID := make(map[ValID]ValID)
+			valHoistLen := make(map[ValID]*Inst)
 			var condInst *Inst
 			loOK := false
+			loNeedsOuter := false
 			var loV, hiV, hiPre ValID = NoVal, NoVal, NoVal
+			var hiHoist *Inst
 			for i := range entryBlk.Insts {
 				in := &entryBlk.Insts[i]
 				if in.Dead {
@@ -2053,14 +2073,24 @@ func runUniformShapeBCE(reg *LoopRegion) {
 				}
 				def[in.ID] = in
 				switch in.Op {
+				case OpConstInt:
+					if in.ImmI >= 1 {
+						valConstPos[in.ID] = true
+					}
 				case OpGetVar:
 					vi := int(in.AuxIdx)
 					if !writtenInEntry[vi] {
 						if vi == outerIdxVar || lastOuterOffset[vi] {
 							valOuterOffset[in.ID] = true
 						}
+						if lastConstPos[vi] {
+							valConstPos[in.ID] = true
+						}
 						if pv, ok := lastPreVal[vi]; ok {
 							valPreID[in.ID] = pv
+						}
+						if hl, ok := lastHoistLen[vi]; ok {
+							valHoistLen[in.ID] = hl
 						}
 					}
 				case OpAddIImm:
@@ -2071,11 +2101,18 @@ func runUniformShapeBCE(reg *LoopRegion) {
 					if in.AuxCond == CmpLE && in.ID == entryBlk.Term.CondVal {
 						condInst = in
 						loV, hiV = in.Args[0], in.Args[1]
-						loOK = valOuterOffset[loV]
+						if valConstPos[loV] {
+							loOK = true
+							loNeedsOuter = false
+						} else if valOuterOffset[loV] {
+							loOK = true
+							loNeedsOuter = true
+						}
 						if isPre[hiV] {
 							hiPre = hiV
 						} else if pv, ok := valPreID[hiV]; ok {
 							hiPre = pv
+							hiHoist = valHoistLen[hiV]
 						}
 					}
 				case OpSetVar:
@@ -2225,10 +2262,9 @@ func runUniformShapeBCE(reg *LoopRegion) {
 			if otherWrite {
 				continue
 			}
-			innerBounds[idxVar] = innerBound{hiVal: hiPre}
+			innerBounds[idxVar] = innerBound{hiVal: hiPre, needsOuterRange: loNeedsOuter, hoistLen: hiHoist}
 		}
 	}
-	// Require outer arrVal to have OpGuardRange(arrVal, 0, 0) so outerIdx >= 1 is proven for delta >= 0.
 	hasOuterRange := false
 	for i := range reg.Preheader {
 		in := &reg.Preheader[i]
@@ -2237,12 +2273,10 @@ func runUniformShapeBCE(reg *LoopRegion) {
 			break
 		}
 	}
-	if !hasOuterRange {
-		return
-	}
 	// Collect OpLoadArrTable(arrVal, idx) and track derived table ValIDs (including TTable LoopVars).
 	var loads []*Inst
 	var neededHi []ValID
+	var hoistLens []*Inst
 	seenHi := make(map[ValID]bool)
 	tblFromArr := make(map[ValID]bool)
 	varFromArr := make(map[int]bool)
@@ -2266,10 +2300,18 @@ func runUniformShapeBCE(reg *LoopRegion) {
 				if !ok {
 					return
 				}
+				if ib.needsOuterRange && !hasOuterRange {
+					return
+				}
 				if !seenHi[ib.hiVal] {
 					seenHi[ib.hiVal] = true
 					neededHi = append(neededHi, ib.hiVal)
+					if ib.hoistLen != nil {
+						hoistLens = append(hoistLens, ib.hoistLen)
+					}
 				}
+			} else if !hasOuterRange {
+				return
 			}
 			loads = append(loads, in)
 			tblFromArr[in.ID] = true
@@ -2333,8 +2375,10 @@ func runUniformShapeBCE(reg *LoopRegion) {
 	if len(guards) == 0 {
 		return
 	}
-	// Ensure every slot access on shapeObjs is float64 (slot < 64).
-	var floatSlotMask uint64
+	// Ensure every slot access on shapeObjs is homogeneously float64 OR int64 (slot < 64),
+	// and no OpStoreSlotFloat/OpStoreSlotInt outside shapeObjs can alias/corrupt slot tags.
+	var slotMask uint64
+	sawFloat, sawInt := false, false
 	var slotLoads []*Inst
 	for _, blk := range reg.Blocks {
 		for i := range blk.Insts {
@@ -2345,25 +2389,45 @@ func runUniformShapeBCE(reg *LoopRegion) {
 			switch in.Op {
 			case OpLoadSlotFloat:
 				if shapeObjs[in.Args[0]] {
-					if in.AuxIdx < 0 || in.AuxIdx >= 64 {
+					if in.AuxIdx < 0 || in.AuxIdx >= 64 || sawInt {
 						return
 					}
-					floatSlotMask |= 1 << uint(in.AuxIdx)
+					sawFloat = true
+					slotMask |= 1 << uint(in.AuxIdx)
 					slotLoads = append(slotLoads, in)
 				}
 			case OpStoreSlotFloat:
+				if !shapeObjs[in.Args[0]] || in.AuxIdx < 0 || in.AuxIdx >= 64 || sawInt {
+					return
+				}
+				sawFloat = true
+				slotMask |= 1 << uint(in.AuxIdx)
+			case OpLoadSlotInt:
 				if shapeObjs[in.Args[0]] {
-					if in.AuxIdx < 0 || in.AuxIdx >= 64 {
+					if in.AuxIdx < 0 || in.AuxIdx >= 64 || sawFloat {
 						return
 					}
-					floatSlotMask |= 1 << uint(in.AuxIdx)
+					sawInt = true
+					slotMask |= 1 << uint(in.AuxIdx)
+					slotLoads = append(slotLoads, in)
 				}
-			case OpLoadSlotNumFloat, OpLoadSlotInt, OpLoadSlotTable, OpStoreSlotInt, OpGuardSlotTag:
+			case OpStoreSlotInt:
+				if !shapeObjs[in.Args[0]] || in.AuxIdx < 0 || in.AuxIdx >= 64 || sawFloat {
+					return
+				}
+				sawInt = true
+				slotMask |= 1 << uint(in.AuxIdx)
+			case OpLoadSlotNumFloat, OpLoadSlotTable, OpGuardSlotTag:
 				if shapeObjs[in.Args[0]] {
 					return
 				}
 			}
 		}
+	}
+	// Hoist any block-0 OpLenTable feeding inner loop upper bounds before emitting OpGuardIntLELen.
+	for _, hl := range hoistLens {
+		reg.Preheader = append(reg.Preheader, *hl)
+		hl.Dead = true
 	}
 	// Emit preheader guards.
 	for _, hiV := range neededHi {
@@ -2376,9 +2440,12 @@ func runUniformShapeBCE(reg *LoopRegion) {
 			UpvalIdx: -1,
 		})
 	}
-	noMetaI := int64(0)
+	modeFlags := int64(0)
 	if needNoMeta {
-		noMetaI = 1
+		modeFlags |= 1
+	}
+	if sawInt {
+		modeFlags |= 2
 	}
 	reg.Preheader = append(reg.Preheader, Inst{
 		ID:       reg.newVal(),
@@ -2388,9 +2455,9 @@ func runUniformShapeBCE(reg *LoopRegion) {
 		NumArgs:  1,
 		UpvalIdx: -1,
 		AuxU32:   shapeRef,
-		ImmU:     floatSlotMask,
-		ImmI:     noMetaI,
-		ImmI2:    256,
+		ImmU:     slotMask,
+		ImmI:     modeFlags,
+		ImmI2:    0,
 	})
 	for _, ld := range loads {
 		ld.BCE = true

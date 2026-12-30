@@ -1442,8 +1442,10 @@ func (e *x64OptEmit) emitPreheader(fail amd64.Label) {
 			}
 			e.a.TESTQ(amd64.RCX, amd64.RCX)
 			e.a.JCC(amd64.E, fail)
-			e.a.CMPQImm(amd64.RCX, int32(in.ImmI2))
-			e.a.JCC(amd64.A, fail)
+			if in.ImmI2 > 0 {
+				e.a.CMPQImm(amd64.RCX, int32(in.ImmI2))
+				e.a.JCC(amd64.A, fail)
+			}
 			e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+31*8), amd64.RCX)
 			baseR := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
 			e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+30*8), baseR)
@@ -1463,7 +1465,7 @@ func (e *x64OptEmit) emitPreheader(fail amd64.Label) {
 			e.a.MOVZXBL(amd64.RCX, amd64.BaseDisp(amd64.RAX, jitTblFlags))
 			e.a.TESTQImm(amd64.RCX, 1<<jitTblFlagIsProtoBit)
 			e.a.JCC(amd64.NE, fail)
-			if in.ImmI != 0 {
+			if in.ImmI&1 != 0 {
 				e.a.CMPLMemImm(amd64.BaseDisp(amd64.RAX, jitTblMetaRef), 0)
 				e.a.JCC(amd64.NE, fail)
 			}
@@ -1475,10 +1477,14 @@ func (e *x64OptEmit) emitPreheader(fail amd64.Label) {
 			e.a.Bind(lExt)
 			e.c.emitResolveSmall(amd64.RCX, amd64.RAX, amd64.RDX)
 			e.a.Bind(lSlots)
+			wantTag := int32(tagFloat)
+			if in.ImmI&2 != 0 {
+				wantTag = int32(tagInt)
+			}
 			mask := in.ImmU
 			for s := int32(0); s < 64 && mask != 0; s++ {
 				if mask&(1<<uint(s)) != 0 {
-					e.a.CMPQMemImm(amd64.BaseDisp(amd64.RAX, s*16+jitValTag), int32(tagFloat))
+					e.a.CMPQMemImm(amd64.BaseDisp(amd64.RAX, s*16+jitValTag), wantTag)
 					e.a.JCC(amd64.NE, fail)
 					mask &^= 1 << uint(s)
 				}

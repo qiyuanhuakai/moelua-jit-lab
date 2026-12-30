@@ -58,6 +58,34 @@ candidates:
 	return false
 }
 
+// tableIsUniformSmall reports whether a live arrGeneric table holds 1..256 non-proto
+// tables sharing one shapeRef. Checking this at Tier-2 compile time prevents
+// runUniformShapeBCE from hoisting an O(N) preheader scan over large (>256) or
+// heterogeneous arrays (which would suppress standalone inner-loop compilation).
+func tableIsUniformSmall(s *State, t *Table) bool {
+	if t == nil || t.arrKind != arrGeneric || t.arrLen == 0 || t.arrLen > 256 ||
+		t.arrCap < t.arrLen || t.arrRef == arena.NullRef {
+		return false
+	}
+	elems := arena.SliceFast[Value](s.arena, t.arrRef, 0, int(t.arrLen))
+	var shapeRef arena.ObjRef
+	for i := range elems {
+		if !elems[i].IsTable() {
+			return false
+		}
+		et := s.asTable(elems[i])
+		if et == nil || et.isProto() || et.shapeRef == arena.NullRef {
+			return false
+		}
+		if i == 0 {
+			shapeRef = et.shapeRef
+		} else if et.shapeRef != shapeRef {
+			return false
+		}
+	}
+	return true
+}
+
 // collectJITFeedback harvests live monomorphic Shape ICs, table array kinds, and pure leaf
 // Lua callees from the current frame and boundProto for Tier-2 optimizing loop compilation.
 func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value, enableSIMD bool) *ir.Feedback {
@@ -282,6 +310,12 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 						fb.ArrKinds = make(map[uint8]uint8, 8)
 					}
 					fb.ArrKinds[uint8(r)] = uint8(t.arrKind)
+					if t.arrKind == arrGeneric && !tableIsUniformSmall(s, t) {
+						if fb.NonUniformArrSlots == nil {
+							fb.NonUniformArrSlots = make(map[uint8]bool, 4)
+						}
+						fb.NonUniformArrSlots[uint8(r)] = true
+					}
 				}
 			}
 		}
@@ -335,6 +369,12 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 						fb.UpvalArrs = make(map[int]uint8, 4)
 					}
 					fb.UpvalArrs[i] = uint8(t.arrKind)
+					if t.arrKind == arrGeneric && !tableIsUniformSmall(s, t) {
+						if fb.NonUniformUpvalArrs == nil {
+							fb.NonUniformUpvalArrs = make(map[int]bool, 4)
+						}
+						fb.NonUniformUpvalArrs[i] = true
+					}
 				}
 			}
 		}

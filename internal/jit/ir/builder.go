@@ -3236,6 +3236,15 @@ func (b *loopBuilder) hoistTableArr(isUpval bool, idx int, ak Type) ValID {
 	} else {
 		in.Slot = uint8(idx)
 	}
+	if ak == TArrGeneric && b.fb != nil {
+		if isUpval {
+			if b.fb.NonUniformUpvalArrs[idx] {
+				b.reg.NoUniformShape = true
+			}
+		} else if b.fb.NonUniformArrSlots[uint8(idx)] {
+			b.reg.NoUniformShape = true
+		}
+	}
 	arrV := b.emitPreRaw(in)
 	lenV := b.emitPre(Inst{Op: OpLoadArrLen, Type: TInt, Args: [3]ValID{arrV, NoVal, NoVal}, NumArgs: 1})
 	b.arrHoist[key] = arrV

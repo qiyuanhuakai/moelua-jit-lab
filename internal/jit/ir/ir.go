@@ -106,7 +106,7 @@ const (
 	OpGuardCalleeUpvalArr     // Args[0] = callee *Closure, AuxIdx = uvIdx; Type = TArrInt/TArrFloat/TArrGenericFloat; yields arrBase (Len in LenLoc)
 	OpGuardArrMinLen          // Args[0] = arrVal, ImmI = minLen; guards arrLen >= ImmI
 	OpGuardArrGenericAllFloat // Args[0] = arrVal, ImmI = minLen; guards arrLen >= ImmI and slots 0..ImmI-1 are all tagFloat
-	OpGuardArrUniformShape    // Args[0] = arrVal, AuxU32 = shapeRef, ImmU = floatSlotMask, ImmI = needNoMeta, ImmI2 = maxLen
+	OpGuardArrUniformShape    // Args[0] = arrVal, AuxU32 = shapeRef, ImmU = slotMask, ImmI = modeFlags (bit0=needNoMeta, bit1=allInt), ImmI2 = maxLen (0 = unbounded)
 	OpGuardIntLELen           // Args[0] = arrVal, Args[1] = hiVal; guards uint64(hiVal) <= uint64(arrLen)
 	OpGuardIntRange           // Args[0] = *Upvalue (from OpGuardCalleeClosedInt), ImmI = min, ImmI2 = max; guards min <= closed.int <= max
 	OpGuardProtoEpoch         // ImmU = expected s.protoEpoch (for metatable-backed method inlining)
@@ -540,6 +540,7 @@ type LoopRegion struct {
 	HasInvariantReceiver bool // guarded local table in the preheader
 	HasNumFloatInit      bool // true when an OpUnboxNumFloat initialized a LoopVar; skip materialize if iter-1 deopts
 	HasInnerFor          bool // true for 2-level nested LoopForInt (uses direct poll decrement instead of strip-mine)
+	NoUniformShape       bool // true when feedback observed a large or non-uniform TArrGeneric array for this region
 	VirtElimCount        int  // number of loop-local table allocations scalarized away by escape analysis
 	VirtFieldOpsElim     int  // number of field/index reads/writes scalarized on virtual tables
 	VirtCtorInlines      int  // number of pure constructor calls inlined into virtual objects
@@ -702,9 +703,11 @@ type Feedback struct {
 	AlgFlags        AlgFlags              // algorithmic optimizer master + per-rule flags
 	AlgSink         *AlgReport            // optional compile-time telemetry sink
 	ObservedNatives uint16                // bitmask of runtime-resolved static builtins observed at OP_CALL sites
-	ArrKinds        map[uint8]uint8       // Lua reg slot -> observed arrKind (optional)
-	EmptyArrSlots  map[uint8]bool        // Lua loop-written reg slots observed with arrEmpty or arrLen == 0
-	UpvalArrs      map[int]uint8         // upval index -> observed arrKind (optional)
+	ArrKinds            map[uint8]uint8       // Lua reg slot -> observed arrKind (optional)
+	EmptyArrSlots       map[uint8]bool        // Lua loop-written reg slots observed with arrEmpty or arrLen == 0
+	NonUniformArrSlots  map[uint8]bool        // Lua reg slot -> observed large (>256) or non-uniform TArrGeneric
+	UpvalArrs           map[int]uint8         // upval index -> observed arrKind (optional)
+	NonUniformUpvalArrs map[int]bool          // upval index -> observed large (>256) or non-uniform TArrGeneric
 	FieldICs       map[int]FieldFeedback // bytecode PC -> monomorphic shape/slot IC
 	InlineCalls    map[int]*InlineTarget // bytecode PC -> small pure leaf callee
 	IntrinsicCalls map[int]IntrinsicCall // bytecode PC -> observed math.sqrt / math.abs
