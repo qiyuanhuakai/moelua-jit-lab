@@ -500,6 +500,16 @@ type MetaNewIndexPlan struct {
 	Trace      bool
 }
 
+// SeqAppendPlan describes a single-block step-+1 counted LoopForInt with a single
+// OpStoreArr{Int,Flt,Bool} writing sequentially to `a[i + Delta]` with zero reads of `a`
+// and zero mid-loop deopts. The emitter checks `metaRef == 0 && !hasHash && arrLen >= startIdx-1`,
+// runs up to `arrCap - (startIdx - 1)` iterations inside Tier-2 with zero bounds checks,
+// and commits `tbl.arrLen` on chunk exit/poll (exiting to Tier-1 for 1 doubling step when full).
+type SeqAppendPlan struct {
+	ArrVal ValID
+	Delta  int64
+}
+
 // LoopRegion is the complete optimized IR for one natural loop inside a *bytecode.Proto.
 type LoopRegion struct {
 	HasInvariantReceiver bool // guarded local table in the preheader
@@ -516,6 +526,7 @@ type LoopRegion struct {
 	InnerRowVec          *InnerRowVecPlan
 	InnerGatherDot       *InnerGatherDotPlan
 	InnerRowSOR          *InnerRowSORPlan
+	SeqAppend            *SeqAppendPlan
 	IdempStore           *IdempSlotStorePlan
 	MetaNewInc           *MetaNewIndexPlan
 	MetaIdxFallbacks     map[ValID]MetaIndexFallback

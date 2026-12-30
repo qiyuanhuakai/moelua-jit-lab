@@ -45,8 +45,103 @@ func OptimizeRegionWithConfig(reg *LoopRegion, algFlags AlgFlags, algSink *AlgRe
 	AnalyzeAlgPlan(reg, algFlags, algSink)
 	if reg.Alg == nil && reg.Vec == nil && reg.InnerRowVec == nil && reg.InnerGatherDot == nil && reg.InnerRowSOR == nil {
 		promoteClosedUpvals(reg)
+		detectSeqAppend(reg)
 	}
 	return true
+}
+
+// detectSeqAppend recognizes single-block step-+1 counted LoopForInt loops that
+// sequentially append/fill a single dense typed array `a[i + Delta] = expr` with
+// zero reads of `a` and zero mid-loop deopts, allowing Tier-2 to run directly up
+// to `arrCap` and commit `tbl.arrLen` on exit/poll instead of ping-ponging to Tier-1.
+func detectSeqAppend(reg *LoopRegion) {
+	if reg == nil || reg.Kind != LoopForInt || len(reg.Blocks) != 1 ||
+		reg.HasInnerFor || reg.HasInnerWhile || !reg.HasConstStep || reg.ConstStep != 1 {
+		return
+	}
+	blk := reg.Blocks[0]
+	if blk.Term.Kind != TermBackedge {
+		return
+	}
+	var store *Inst
+	for i := range blk.Insts {
+		in := &blk.Insts[i]
+		if in.Dead {
+			continue
+		}
+		switch in.Op {
+		case OpStoreArrInt, OpStoreArrFlt, OpStoreArrBool:
+			if store != nil {
+				return
+			}
+			store = in
+		case OpStoreArrGenericFlt, OpStoreArrTable, OpStoreSlotFloat, OpStoreSlotInt,
+			OpStoreClosedInt, OpNewTableSmall, OpGuardMetaNewIndexInc:
+			return
+		default:
+			if canDeoptMidLoop(in) {
+				return
+			}
+		}
+	}
+	if store == nil || !store.BCE {
+		return
+	}
+	arrV := store.Args[0]
+	idxV := store.Args[1]
+	af, ok := reg.Affine[idxV]
+	if !ok || !af.Valid || af.BaseOff != NoVal || af.Delta < -16 || af.Delta > 16 {
+		return
+	}
+	// Ensure no load in the body reads arrV (so we never read an unwritten slot or stale arrLen).
+	for i := range blk.Insts {
+		in := &blk.Insts[i]
+		if in.Dead {
+			continue
+		}
+		switch in.Op {
+		case OpLoadArrInt, OpLoadArrFloat, OpLoadArrGenericFloat, OpLoadArrBool, OpLoadArrTable:
+			if in.Args[0] == arrV {
+				return
+			}
+		}
+	}
+	// Require arrV to come from a typed OpGuardTableArr and have exactly one matching
+	// OpGuardRange(arrV, Delta, Delta) in the preheader (no MinLen / Mask / AllFloat guards).
+	var guardTbl *Inst
+	rangeMatches := 0
+	for i := range reg.Preheader {
+		in := &reg.Preheader[i]
+		if in.Dead {
+			continue
+		}
+		if in.ID == arrV {
+			if in.Op != OpGuardTableArr || (in.Type != TArrInt && in.Type != TArrFloat && in.Type != TArrBool) {
+				return
+			}
+			guardTbl = in
+		}
+		switch in.Op {
+		case OpGuardRange:
+			if in.Args[0] == arrV {
+				if in.NumArgs != 1 || in.ImmI != af.Delta || in.ImmI2 != af.Delta {
+					return
+				}
+				rangeMatches++
+			}
+		case OpGuardArrMinLen, OpGuardArrGenericAllFloat, OpGuardMaskBound:
+			if in.Args[0] == arrV {
+				return
+			}
+		}
+	}
+	if guardTbl == nil || rangeMatches != 1 {
+		return
+	}
+	reg.SeqAppend = &SeqAppendPlan{
+		ArrVal: arrV,
+		Delta:  af.Delta,
+	}
 }
 
 // promoteClosedUpvals promotes a single non-aliasing closed/open tagInt upvalue
