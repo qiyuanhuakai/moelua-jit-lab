@@ -1715,7 +1715,8 @@ func findLiveDefInBlock(blk *Block, id ValID) *Inst {
 
 // detectBoundedInnerWhile proves an upper bound on inner while-loop iterations when a TInt
 // loop variable starts at constant `lo`, exits at InnerWhileHeadBlk on `v >= hi` or `v > hi`
-// (constant `hi`), and is only incremented by +1 on every backedge. When 1 <= bound <= 255,
+// (constant `hi`), and is only incremented by +1 on every backedge — or for a lowered countdown
+// inner `for` loop (`cnt = hi-lo`, exit on `cnt == 0`, step `cnt -= 1`). When 1 <= bound <= 255,
 // sets reg.InnerWhileConstIters so poll is reserved once at inner entry instead of every iter.
 func detectBoundedInnerWhile(reg *LoopRegion) {
 	if reg == nil || !reg.HasInnerWhile || reg.InnerWhileConstIters != 0 {
@@ -1739,24 +1740,85 @@ func detectBoundedInnerWhile(reg *LoopRegion) {
 			preDef[reg.Preheader[i].ID] = &reg.Preheader[i]
 		}
 	}
-	constIntOf := func(blk *Block, id ValID) (int64, bool) {
-		if in := findLiveDefInBlock(blk, id); in != nil && in.Op == OpConstInt {
-			return in.ImmI, true
+	reachable := make(map[int]bool, len(reg.Blocks))
+	preds := make(map[int][]int, len(reg.Blocks))
+	if len(reg.Blocks) > 0 {
+		work := []int{reg.Blocks[0].ID}
+		for len(work) > 0 {
+			id := work[len(work)-1]
+			work = work[:len(work)-1]
+			if reachable[id] {
+				continue
+			}
+			b := blkByID[id]
+			if b == nil {
+				continue
+			}
+			reachable[id] = true
+			switch b.Term.Kind {
+			case TermJump:
+				preds[b.Term.Succ[0]] = append(preds[b.Term.Succ[0]], id)
+				work = append(work, b.Term.Succ[0])
+			case TermCondBr:
+				preds[b.Term.Succ[0]] = append(preds[b.Term.Succ[0]], id)
+				work = append(work, b.Term.Succ[0])
+				if b.Term.Succ[1] != b.Term.Succ[0] {
+					preds[b.Term.Succ[1]] = append(preds[b.Term.Succ[1]], id)
+					work = append(work, b.Term.Succ[1])
+				}
+			}
+		}
+	}
+	var constIntOf func(blk *Block, id ValID, depth int) (int64, bool)
+	constIntOf = func(blk *Block, id ValID, depth int) (int64, bool) {
+		if depth > 6 {
+			return 0, false
+		}
+		if in := findLiveDefInBlock(blk, id); in != nil {
+			switch in.Op {
+			case OpConstInt:
+				return in.ImmI, true
+			case OpSubI:
+				a, okA := constIntOf(blk, in.Args[0], depth+1)
+				b, okB := constIntOf(blk, in.Args[1], depth+1)
+				if okA && okB {
+					if (b > 0 && a < math.MinInt64+b) || (b < 0 && a > math.MaxInt64+b) {
+						return 0, false
+					}
+					return a - b, true
+				}
+			case OpGetVar:
+				vi := int(in.AuxIdx)
+				seen := false
+				for i := len(blk.Insts) - 1; i >= 0; i-- {
+					sw := &blk.Insts[i]
+					if sw.Dead {
+						continue
+					}
+					if sw.ID == in.ID {
+						seen = true
+						continue
+					}
+					if seen && sw.Op == OpSetVar && int(sw.AuxIdx) == vi {
+						return constIntOf(blk, sw.Args[0], depth+1)
+					}
+				}
+				if ps := preds[blk.ID]; len(ps) == 1 {
+					pb := blkByID[ps[0]]
+					for i := len(pb.Insts) - 1; i >= 0; i-- {
+						sw := &pb.Insts[i]
+						if !sw.Dead && sw.Op == OpSetVar && int(sw.AuxIdx) == vi {
+							return constIntOf(pb, sw.Args[0], depth+1)
+						}
+					}
+				}
+			}
 		}
 		if in := preDef[id]; in != nil && in.Op == OpConstInt {
 			return in.ImmI, true
 		}
 		return 0, false
 	}
-	cond := findLiveDefInBlock(hb, hb.Term.CondVal)
-	if cond == nil || cond.Op != OpCmpI {
-		return
-	}
-	if cond.AuxCond != CmpGE && cond.AuxCond != CmpGT {
-		return
-	}
-	// Ensure the true edge (cond holds: cntVar >= hi or > hi) actually exits the inner loop
-	// rather than continuing back to hbID.
 	canReachHB := func(start int) bool {
 		seen := make(map[int]bool, len(reg.Blocks))
 		work := []int{start}
@@ -1783,6 +1845,133 @@ func detectBoundedInnerWhile(reg *LoopRegion) {
 		}
 		return false
 	}
+	tryCountdown := func() bool {
+		var entryBlks, backBlks []*Block
+		for _, blk := range reg.Blocks {
+			if !reachable[blk.ID] {
+				continue
+			}
+			jumpsToHB := (blk.Term.Kind == TermJump && blk.Term.Succ[0] == hbID) ||
+				(blk.Term.Kind == TermCondBr && (blk.Term.Succ[0] == hbID || blk.Term.Succ[1] == hbID))
+			if !jumpsToHB {
+				continue
+			}
+			if blk.ID < hbID {
+				entryBlks = append(entryBlks, blk)
+			} else {
+				backBlks = append(backBlks, blk)
+			}
+		}
+		if len(entryBlks) == 0 || len(backBlks) != 1 {
+			return false
+		}
+		stepBlk := backBlks[0]
+		if stepBlk.Term.Kind != TermJump || stepBlk.Term.Succ[0] != hbID {
+			return false
+		}
+		cntVar := -1
+		writes := 0
+		for i := range stepBlk.Insts {
+			in := &stepBlk.Insts[i]
+			if !in.Dead && in.Op == OpSetVar {
+				writes++
+				src := findLiveDefInBlock(stepBlk, in.Args[0])
+				if src == nil || src.Op != OpAddIImm || src.ImmI != -1 {
+					return false
+				}
+				g := findLiveDefInBlock(stepBlk, src.Args[0])
+				if g == nil || g.Op != OpGetVar || int(g.AuxIdx) != int(in.AuxIdx) {
+					return false
+				}
+				cntVar = int(in.AuxIdx)
+			}
+		}
+		if writes != 1 || cntVar < 0 || cntVar >= len(reg.Vars) || reg.Vars[cntVar].Type != TInt {
+			return false
+		}
+		stepPreds := preds[stepBlk.ID]
+		if len(stepPreds) == 0 {
+			return false
+		}
+		for _, pid := range stepPreds {
+			if pid < hbID {
+				return false
+			}
+			pb := blkByID[pid]
+			if pb == nil || pb.Term.Kind != TermCondBr {
+				return false
+			}
+			c := findLiveDefInBlock(pb, pb.Term.CondVal)
+			if c == nil || c.Op != OpCmpI {
+				return false
+			}
+			lhs := findLiveDefInBlock(pb, c.Args[0])
+			rhsVal, okR := constIntOf(pb, c.Args[1], 0)
+			if lhs == nil || lhs.Op != OpGetVar || int(lhs.AuxIdx) != cntVar || !okR || rhsVal != 0 {
+				return false
+			}
+			if c.AuxCond == CmpNE && pb.Term.Succ[0] == stepBlk.ID && pb.Term.Succ[1] != stepBlk.ID {
+				if canReachHB(pb.Term.Succ[1]) {
+					return false
+				}
+			} else if c.AuxCond == CmpEQ && pb.Term.Succ[1] == stepBlk.ID && pb.Term.Succ[0] != stepBlk.ID {
+				if canReachHB(pb.Term.Succ[0]) {
+					return false
+				}
+			} else {
+				return false
+			}
+		}
+		var initN int64
+		for i, eb := range entryBlks {
+			found := false
+			for j := len(eb.Insts) - 1; j >= 0; j-- {
+				in := &eb.Insts[j]
+				if !in.Dead && in.Op == OpSetVar && int(in.AuxIdx) == cntVar {
+					v, ok := constIntOf(eb, in.Args[0], 0)
+					if !ok || v < 0 || v > 254 {
+						return false
+					}
+					if i == 0 {
+						initN = v
+					} else if v != initN {
+						return false
+					}
+					found = true
+					break
+				}
+			}
+			if !found {
+				return false
+			}
+		}
+		// Only blocks inside the inner loop cycle (that can reach hbID) may affect cntVar.
+		for _, blk := range reg.Blocks {
+			if blk.ID < hbID || blk.ID == stepBlk.ID || !reachable[blk.ID] || !canReachHB(blk.ID) {
+				continue
+			}
+			for i := range blk.Insts {
+				in := &blk.Insts[i]
+				if !in.Dead && in.Op == OpSetVar && int(in.AuxIdx) == cntVar {
+					return false
+				}
+			}
+		}
+		reg.InnerWhileConstIters = initN + 1
+		return true
+	}
+	if tryCountdown() {
+		return
+	}
+	cond := findLiveDefInBlock(hb, hb.Term.CondVal)
+	if cond == nil || cond.Op != OpCmpI {
+		return
+	}
+	if cond.AuxCond != CmpGE && cond.AuxCond != CmpGT {
+		return
+	}
+	// Ensure the true edge (cond holds: cntVar >= hi or > hi) actually exits the inner loop
+	// rather than continuing back to hbID.
 	if canReachHB(hb.Term.Succ[0]) {
 		return
 	}
@@ -1794,32 +1983,9 @@ func detectBoundedInnerWhile(reg *LoopRegion) {
 	if cntVar < 0 || cntVar >= len(reg.Vars) || reg.Vars[cntVar].Type != TInt {
 		return
 	}
-	hi, okHi := constIntOf(hb, cond.Args[1])
+	hi, okHi := constIntOf(hb, cond.Args[1], 0)
 	if !okHi {
 		return
-	}
-	// Compute reachable blocks from block 0 so unreachable dead blocks (e.g. folded heads) are ignored.
-	reachable := make(map[int]bool, len(reg.Blocks))
-	if len(reg.Blocks) > 0 {
-		work := []int{reg.Blocks[0].ID}
-		for len(work) > 0 {
-			id := work[len(work)-1]
-			work = work[:len(work)-1]
-			if reachable[id] {
-				continue
-			}
-			b := blkByID[id]
-			if b == nil {
-				continue
-			}
-			reachable[id] = true
-			switch b.Term.Kind {
-			case TermJump:
-				work = append(work, b.Term.Succ[0])
-			case TermCondBr:
-				work = append(work, b.Term.Succ[0], b.Term.Succ[1])
-			}
-		}
 	}
 	// Check every reachable block jumping into hbID:
 	// - blocks with ID < hbID (outside entries) must initialize cntVar to a constant lo;
@@ -1841,7 +2007,7 @@ func detectBoundedInnerWhile(reg *LoopRegion) {
 			for i := range blk.Insts {
 				in := &blk.Insts[i]
 				if !in.Dead && in.Op == OpSetVar && int(in.AuxIdx) == cntVar {
-					v, ok := constIntOf(blk, in.Args[0])
+					v, ok := constIntOf(blk, in.Args[0], 0)
 					if !ok {
 						return
 					}

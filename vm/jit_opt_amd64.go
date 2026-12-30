@@ -113,7 +113,7 @@ func (e *x64OptEmit) storeF(loc ir.RegLoc, src amd64.XReg) {
 	if loc.Phys >= 0 {
 		dst := x64OptFPs[loc.Phys]
 		if dst != src {
-			e.a.MOVSD(dst, src)
+			e.a.MOVAPD(dst, src)
 		}
 		return
 	}
@@ -868,7 +868,7 @@ func (e *x64OptEmit) emitPreheader(fail amd64.Label) {
 			if hasLoc {
 				l := e.loadF(e.alloc.ValLoc[in.Args[0]], amd64.XMM12)
 				if l != amd64.XMM12 {
-					e.a.MOVSD(amd64.XMM12, l)
+					e.a.MOVAPD(amd64.XMM12, l)
 				}
 				e.a.SQRTSD(amd64.XMM12, amd64.XMM12)
 				e.storeF(loc, amd64.XMM12)
@@ -1015,7 +1015,7 @@ func (e *x64OptEmit) emitPreheader(fail amd64.Label) {
 			if hasLoc {
 				l := e.loadF(e.alloc.ValLoc[in.Args[0]], amd64.XMM12)
 				if l != amd64.XMM12 {
-					e.a.MOVSD(amd64.XMM12, l)
+					e.a.MOVAPD(amd64.XMM12, l)
 				}
 				e.a.MOVImm64(amd64.RAX, 0x8000000000000000)
 				e.a.MOVQToX(amd64.XMM13, amd64.RAX)
@@ -1026,7 +1026,7 @@ func (e *x64OptEmit) emitPreheader(fail amd64.Label) {
 			if hasLoc {
 				l := e.loadF(e.alloc.ValLoc[in.Args[0]], amd64.XMM12)
 				if l != amd64.XMM12 {
-					e.a.MOVSD(amd64.XMM12, l)
+					e.a.MOVAPD(amd64.XMM12, l)
 				}
 				e.a.MOVImm64(amd64.RAX, 0x7FFFFFFFFFFFFFFF)
 				e.a.MOVQToX(amd64.XMM13, amd64.RAX)
@@ -2097,7 +2097,7 @@ func (e *x64OptEmit) emitSSE2VecLoop(lScalar, lChunkDone amd64.Label) {
 		if sp.IsFloat {
 			sf := e.loadF(sloc, amd64.XMM14)
 			if vd != sf {
-				e.a.MOVSD(vd, sf)
+				e.a.MOVAPD(vd, sf)
 			}
 			e.a.UNPCKLPD(vd, vd)
 		} else {
@@ -2790,13 +2790,13 @@ func (e *x64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 				if loc.Phys >= 0 {
 					d := x64OptFPs[loc.Phys]
 					if d != l {
-						e.a.MOVSD(d, l)
+						e.a.MOVAPD(d, l)
 					}
 					e.a.ADDSD(d, d)
 					break
 				}
 				if l != amd64.XMM12 {
-					e.a.MOVSD(amd64.XMM12, l)
+					e.a.MOVAPD(amd64.XMM12, l)
 				}
 				e.a.ADDSD(amd64.XMM12, amd64.XMM12)
 				e.storeF(loc, amd64.XMM12)
@@ -2807,13 +2807,13 @@ func (e *x64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 				if loc.Phys >= 0 {
 					d := x64OptFPs[loc.Phys]
 					if d != r {
-						e.a.MOVSD(d, r)
+						e.a.MOVAPD(d, r)
 					}
 					e.a.ADDSD(d, d)
 					break
 				}
 				if r != amd64.XMM12 {
-					e.a.MOVSD(amd64.XMM12, r)
+					e.a.MOVAPD(amd64.XMM12, r)
 				}
 				e.a.ADDSD(amd64.XMM12, amd64.XMM12)
 				e.storeF(loc, amd64.XMM12)
@@ -2825,7 +2825,7 @@ func (e *x64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 		case ir.OpNegF:
 			l := e.loadF(e.alloc.ValLoc[in.Args[0]], amd64.XMM12)
 			if l != amd64.XMM12 {
-				e.a.MOVSD(amd64.XMM12, l)
+				e.a.MOVAPD(amd64.XMM12, l)
 			}
 			e.a.MOVImm64(amd64.RAX, 0x8000000000000000)
 			e.a.MOVQToX(amd64.XMM13, amd64.RAX)
@@ -2834,14 +2834,14 @@ func (e *x64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 		case ir.OpSqrtF:
 			l := e.loadF(e.alloc.ValLoc[in.Args[0]], amd64.XMM12)
 			if l != amd64.XMM12 {
-				e.a.MOVSD(amd64.XMM12, l)
+				e.a.MOVAPD(amd64.XMM12, l)
 			}
 			e.a.SQRTSD(amd64.XMM12, amd64.XMM12)
 			e.storeF(loc, amd64.XMM12)
 		case ir.OpAbsF:
 			l := e.loadF(e.alloc.ValLoc[in.Args[0]], amd64.XMM12)
 			if l != amd64.XMM12 {
-				e.a.MOVSD(amd64.XMM12, l)
+				e.a.MOVAPD(amd64.XMM12, l)
 			}
 			e.a.MOVImm64(amd64.RAX, 0x7FFFFFFFFFFFFFFF)
 			e.a.MOVQToX(amd64.XMM13, amd64.RAX)
@@ -3432,14 +3432,14 @@ func (e *x64OptEmit) emitFPBinOp(in *ir.Inst, loc ir.RegLoc, op func(dst, src am
 		d := x64OptFPs[loc.Phys]
 		if d != r {
 			if d != l {
-				e.a.MOVSD(d, l)
+				e.a.MOVAPD(d, l)
 			}
 			op(d, r)
 			return
 		}
 	}
 	if l != amd64.XMM12 {
-		e.a.MOVSD(amd64.XMM12, l)
+		e.a.MOVAPD(amd64.XMM12, l)
 	}
 	op(amd64.XMM12, r)
 	e.storeF(loc, amd64.XMM12)
@@ -4053,7 +4053,7 @@ func (e *x64OptEmit) emitSwapRotKFast(p *ir.AlgPlan, lChunkDone amd64.Label) {
 
 	sF := e.loadF(e.alloc.VarLoc[p.R4AccVar], amd64.XMM14)
 	if sF != amd64.XMM14 {
-		e.a.MOVSD(amd64.XMM14, sF)
+		e.a.MOVAPD(amd64.XMM14, sF)
 	}
 
 	remR = e.loadG(e.alloc.ValLoc[e.cntVal], amd64.RDX)
@@ -4257,7 +4257,7 @@ func (e *x64OptEmit) emitSwapAddFFast(p *ir.AlgPlan, lChunkDone amd64.Label) {
 	loadSlotFlt(p.SwapTblB, amd64.XMM13) // xb
 	sF := e.loadF(e.alloc.VarLoc[p.R4AccVar], amd64.XMM14)
 	if sF != amd64.XMM14 {
-		e.a.MOVSD(amd64.XMM14, sF)
+		e.a.MOVAPD(amd64.XMM14, sF)
 	}
 
 	// Fast dyadic pair reduction when 4 <= rem <= 65536.
@@ -5053,7 +5053,7 @@ func (e *x64OptEmit) emitInnerRowVec(rv *ir.InnerRowVecPlan, lDone amd64.Label) 
 	if isDaxpy {
 		sf := e.loadF(e.alloc.VarLoc[rv.ScaleVar], amd64.XMM12)
 		if sf != amd64.XMM12 {
-			e.a.MOVSD(amd64.XMM12, sf)
+			e.a.MOVAPD(amd64.XMM12, sf)
 		}
 		e.a.UNPCKLPD(amd64.XMM12, amd64.XMM12)
 	}
@@ -5340,7 +5340,7 @@ func (e *x64OptEmit) emitInnerRowSOR(sr *ir.InnerRowSORPlan, lDone amd64.Label) 
 		om4F = amd64.XMM0
 		src := loadSavedF(om4Loc, amd64.XMM0)
 		if src != amd64.XMM0 {
-			e.a.MOVSD(amd64.XMM0, src)
+			e.a.MOVAPD(amd64.XMM0, src)
 		}
 	} else {
 		om4F = x64OptFPs[om4Loc.Phys]
@@ -5349,7 +5349,7 @@ func (e *x64OptEmit) emitInnerRowSOR(sr *ir.InnerRowSORPlan, lDone amd64.Label) 
 		om1F = amd64.XMM1
 		src := loadSavedF(om1Loc, amd64.XMM1)
 		if src != amd64.XMM1 {
-			e.a.MOVSD(amd64.XMM1, src)
+			e.a.MOVAPD(amd64.XMM1, src)
 		}
 	} else {
 		om1F = x64OptFPs[om1Loc.Phys]
@@ -5397,7 +5397,7 @@ func (e *x64OptEmit) emitInnerRowSOR(sr *ir.InnerRowSORPlan, lDone amd64.Label) 
 		e.a.MOVSDLoad(amd64.XMM14, amd64.BaseDisp(amd64.RSI, disp))
 		e.a.ADDSD(vNew, amd64.XMM14) // vp[x] + vn[x]
 		e.a.MOVSDLoad(vNext, amd64.BaseDisp(amd64.RAX, disp+8))
-		e.a.MOVSD(amd64.XMM14, vPrev)
+		e.a.MOVAPD(amd64.XMM14, vPrev)
 		e.a.ADDSD(amd64.XMM14, vNext) // vPrev + vNext
 		e.a.ADDSD(vNew, amd64.XMM14)  // (vp+vn) + (vPrev+vNext)
 		e.a.MULSD(vNew, om4F)         // om4 * ...
@@ -7054,7 +7054,7 @@ func (e *x64OptEmit) emitPeriodicStrByte(ps *ir.PeriodicStrBytePlan, lScalarLoop
 	if ps.IsFloat {
 		accF := e.loadF(accLoc, amd64.XMM12)
 		if accF != amd64.XMM12 {
-			e.a.MOVSD(amd64.XMM12, accF)
+			e.a.MOVAPD(amd64.XMM12, accF)
 		}
 		// Reject NaN, ±Inf, -0.0, and any fractional float by bit-comparing acc with float64(int64(acc)).
 		e.a.CVTTSD2SIQ(amd64.RDX, amd64.XMM12)
@@ -7195,7 +7195,7 @@ func (e *x64OptEmit) emitPeriodicSeq(ps *ir.PeriodicSeqPlan, lScalarLoop, lChunk
 	if ps.OpKind == ir.PeriodicOpFloatSum {
 		accF := e.loadF(accLoc, amd64.XMM12)
 		if accF != amd64.XMM12 {
-			e.a.MOVSD(amd64.XMM12, accF)
+			e.a.MOVAPD(amd64.XMM12, accF)
 		}
 		e.a.CVTTSD2SIQ(amd64.RDX, amd64.XMM12)
 		e.a.CVTSI2SDQ(amd64.XMM13, amd64.RDX)
@@ -7485,7 +7485,7 @@ func (e *x64OptEmit) emitPeriodicSeq(ps *ir.PeriodicSeqPlan, lScalarLoop, lChunk
 		e.a.Bind(lMulOK)
 		accF := e.loadF(accLoc, amd64.XMM12)
 		if accF != amd64.XMM12 {
-			e.a.MOVSD(amd64.XMM12, accF)
+			e.a.MOVAPD(amd64.XMM12, accF)
 		}
 		e.a.CVTTSD2SIQ(amd64.RDX, amd64.XMM12)
 		e.a.MOVQ(amd64.RCX, amd64.RDX)

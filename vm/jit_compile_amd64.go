@@ -1025,7 +1025,7 @@ func (c *x64Baseline) emitPowK(ipc int, w bytecode.Instruction) {
 		c.a.MOVImm64(amd64.RCX, 0x3ff0000000000000)
 		c.a.MOVQToX(amd64.XMM1, amd64.RCX)
 		c.a.DIVSD(amd64.XMM1, amd64.XMM0)
-		c.a.MOVSD(amd64.XMM0, amd64.XMM1)
+		c.a.MOVAPD(amd64.XMM0, amd64.XMM1)
 	case 0.5:
 		// Guard x > 0 strictly (XMM15 == 0.0): BE catches NaN, < 0, -Inf, and ±0.0
 		// (so math.Pow(-0.0, 0.5) == +0.0 and math.Pow(-Inf, 0.5) == +Inf stay exact).
@@ -1206,11 +1206,11 @@ func (c *x64Baseline) emitFloatFloorModPosConst(ipc int, kf float64) {
 	c.a.UCOMISD(amd64.XMM2, amd64.XMM0)
 	c.a.JCC(amd64.B, lNeg)
 	c.a.JCC(amd64.E, lZero)
-	c.a.MOVSD(amd64.XMM0, amd64.XMM2)
+	c.a.MOVAPD(amd64.XMM0, amd64.XMM2)
 	c.a.JMP(lDone)
 	c.a.Bind(lNeg)
 	c.a.ADDSD(amd64.XMM2, amd64.XMM1) // r += kf
-	c.a.MOVSD(amd64.XMM0, amd64.XMM2)
+	c.a.MOVAPD(amd64.XMM0, amd64.XMM2)
 	c.a.JMP(lDone)
 	c.a.Bind(lZero)
 	// Match PUC Lua 5.5.1 fmod sign: (-0.0)%k == -0.0 and (-n*k)%k == -0.0.
