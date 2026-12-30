@@ -175,7 +175,7 @@ func (e *a64OptEmit) emitForIntLoop() {
 	// Perform exact Lua 5.5 integer FORPREP setup, storing R[A..A+2] so any subsequent preheader
 	// guard failure can jump directly to baseline BodyPC with zero cleanup.
 	e.a.Bind(e.ref.entryLbl)
-	useBlockedFor := e.reg.HasInvariantReceiver || hasArrStoreA64(e.reg)
+	useBlockedFor := e.reg.HasInvariantReceiver || hasArrStoreA64(e.reg) || hasGuardShapeA64(e.reg)
 	if useBlockedFor {
 		e.a.STR(arm64.XZR, a64Ctx, jitCtxBlockedFor)
 	}
@@ -3177,6 +3177,17 @@ func hasZeroInitVarA64(reg *ir.LoopRegion) bool {
 	for _, lv := range reg.Vars {
 		if lv.ZeroInit {
 			return true
+		}
+	}
+	return false
+}
+
+func hasGuardShapeA64(reg *ir.LoopRegion) bool {
+	for _, blk := range reg.Blocks {
+		for i := range blk.Insts {
+			if !blk.Insts[i].Dead && blk.Insts[i].Op == ir.OpGuardShape {
+				return true
+			}
 		}
 	}
 	return false

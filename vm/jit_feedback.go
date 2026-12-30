@@ -426,6 +426,25 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 				if !mval.IsClosure() {
 					continue
 				}
+				// Skip monomorphic OP_SELF inlining when the IC has already observed a distinct method
+				// closure (e.g. alternating m1:apply / m2:apply), which would immediately deopt.
+				if ic.kind == icProtoVal && ic.val != mval {
+					continue
+				}
+				if ic.polyRef != arena.NullRef {
+					poly := (*[4]polyEntry)(s.arena.PtrSmall(ic.polyRef))
+					isPolyMethod := false
+					for pi := range int(ic.polyCount) {
+						pe := &poly[pi]
+						if pe.kind == icProtoVal && pe.val.IsClosure() && pe.val != mval {
+							isPolyMethod = true
+							break
+						}
+					}
+					if isPolyMethod {
+						continue
+					}
+				}
 				ccl := s.asClosure(mval)
 				if ccl == nil {
 					continue

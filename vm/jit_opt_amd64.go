@@ -154,7 +154,7 @@ func (e *x64OptEmit) emitForIntLoop() {
 
 	// --- Entry from OP_FORPREP ---
 	e.a.Bind(e.ref.entryLbl)
-	useBlockedFor := e.reg.HasInvariantReceiver || hasArrStore(e.reg)
+	useBlockedFor := e.reg.HasInvariantReceiver || hasArrStore(e.reg) || hasGuardShape(e.reg)
 	if useBlockedFor {
 		e.a.MOVQStoreImm32(amd64.BaseDisp(x64Ctx, jitCtxBlockedFor), 0)
 	}
@@ -3377,6 +3377,17 @@ func hasZeroInitVar(reg *ir.LoopRegion) bool {
 	for _, lv := range reg.Vars {
 		if lv.ZeroInit {
 			return true
+		}
+	}
+	return false
+}
+
+func hasGuardShape(reg *ir.LoopRegion) bool {
+	for _, blk := range reg.Blocks {
+		for i := range blk.Insts {
+			if !blk.Insts[i].Dead && blk.Insts[i].Op == ir.OpGuardShape {
+				return true
+			}
 		}
 	}
 	return false

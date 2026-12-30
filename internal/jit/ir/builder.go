@@ -166,10 +166,72 @@ func (b *loopBuilder) build() *LoopRegion {
 	// (loop-carried) or live across blocks or live out after the loop.
 	crossBlock := b.computeCrossBlockSlots(blockStarts)
 	if b.cand.InnerWhile != nil && b.cand.InnerWhile.IsFor {
-		ib := b.cand.InnerWhile.ForBase
+		iw := b.cand.InnerWhile
+		ib := iw.ForBase
 		crossBlock[ib] = true
 		crossBlock[ib+1] = true
 		crossBlock[ib+2] = true
+		// Detect outer-prefix OP_LOADI writes widened to TFloat inside a step-1 inner for loop
+		// (e.g. `for i=1,N do local a = 0; for j=1,N do a = a + ... end; y[i] = a end`).
+		// Only admit when !liveOut[slot] and every suffix read stores into a float array so
+		// even an empty inner loop (lo > hi) cannot expose 0 vs 0.0.
+		for pc := b.cand.BodyPC; pc < iw.EntryPC; pc++ {
+			w := b.code[pc]
+			if w.Op() != bytecode.OP_LOADI {
+				continue
+			}
+			slot := uint8(w.A())
+			if b.slotType[slot] != TFloat || b.liveOut[slot] {
+				continue
+			}
+			prefixOK := true
+			for p2 := b.cand.BodyPC; p2 < iw.EntryPC; p2++ {
+				if p2 == pc {
+					continue
+				}
+				w2 := b.code[p2]
+				if isMMBinOp(w2.Op()) {
+					continue
+				}
+				if b.instReadsSlot(w2, slot) || b.instWritesSlot(w2, slot) {
+					prefixOK = false
+					break
+				}
+			}
+			if !prefixOK {
+				continue
+			}
+			suffixOK := true
+			for p2 := iw.EndPC + 1; p2 < b.cand.EndPC; p2++ {
+				w2 := b.code[p2]
+				if isMMBinOp(w2.Op()) {
+					continue
+				}
+				if !b.instReadsSlot(w2, slot) {
+					continue
+				}
+				op2 := w2.Op()
+				if (op2 != bytecode.OP_SETTABLE && op2 != bytecode.OP_SETI) || w2.K() || uint8(w2.C()) != slot || uint8(w2.A()) == slot {
+					suffixOK = false
+					break
+				}
+				if op2 == bytecode.OP_SETTABLE && uint8(w2.B()) == slot {
+					suffixOK = false
+					break
+				}
+				ak := b.arrKindMap[uint8(w2.A())]
+				if ak != TArrFloat {
+					suffixOK = false
+					break
+				}
+			}
+			if suffixOK {
+				if b.widenedFloat == nil {
+					b.widenedFloat = make(map[uint8]bool, 4)
+				}
+				b.widenedFloat[slot] = true
+			}
+		}
 	}
 	for slot := uint8(0); slot < uint8(b.p.MaxStackSize); slot++ {
 		if !b.written[slot] {
@@ -270,6 +332,12 @@ func (b *loopBuilder) build() *LoopRegion {
 	}
 
 	b.validateNumFloatInits()
+	if b.cand.InnerWhile != nil && b.cand.InnerWhile.IsFor && len(b.widenedFloat) > 0 {
+		if b.reg.InnerWhileHeadBlk < 0 || b.reg.InnerWhileHeadBlk >= len(b.reg.Blocks) ||
+			!b.validateWidenedNestedFloats(b.reg.Blocks[b.reg.InnerWhileHeadBlk]) {
+			return nil
+		}
+	}
 	return b.reg
 }
 
@@ -721,7 +789,8 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 						changed = true
 					}
 				} else if at := b.slotType[a]; at == TInt || at == TFloat || at == TBool {
-					if b.cand.Inner != nil && (a == b.cand.Inner.ForBase || a == b.cand.Inner.ForBase+1) {
+					if (b.cand.Inner != nil && (a == b.cand.Inner.ForBase || a == b.cand.Inner.ForBase+1)) ||
+						(b.cand.InnerWhile != nil && b.cand.InnerWhile.IsFor && (a == b.cand.InnerWhile.ForBase || a == b.cand.InnerWhile.ForBase+1)) {
 						if b.mergeSlotType(bSlot, at) {
 							changed = true
 						}
@@ -2831,6 +2900,11 @@ func (b *loopBuilder) lowerGetUpval(blk *Block, a uint8, uv int, pc int) bool {
 			cw := b.code[cpc]
 			if cw.Op() == bytecode.OP_CALL && uint8(cw.A()) == a {
 				if tgt, ok := b.fb.InlineCalls[cpc]; ok && tgt != nil {
+					ck := calleeKey{fromLocal: false, idx: uv, protoIdx: tgt.ProtoIdx}
+					if cv, exists := b.calleeVal[ck]; exists {
+						b.curSlot[a] = cv
+						return true
+					}
 					v := b.emitPreRaw(Inst{
 						Op:       OpGuardCalleePro,
 						Type:     TInt,
@@ -2839,6 +2913,7 @@ func (b *loopBuilder) lowerGetUpval(blk *Block, a uint8, uv int, pc int) bool {
 						AuxU32:   tgt.ProtoIdx,
 						DeoptPC:  pc,
 					})
+					b.calleeVal[ck] = v
 					b.curSlot[a] = v
 					return true
 				}
@@ -4392,7 +4467,7 @@ func isLeafSimpleOp(p *bytecode.Proto, uvKinds []CalleeUpvalKind, w bytecode.Ins
 	switch op {
 	case bytecode.OP_MOVE, bytecode.OP_LOADI, bytecode.OP_LOADF, bytecode.OP_LOADK,
 		bytecode.OP_ADDI, bytecode.OP_ADDK, bytecode.OP_SUBK, bytecode.OP_MULK, bytecode.OP_DIVK,
-		bytecode.OP_ADD, bytecode.OP_SUB, bytecode.OP_MUL, bytecode.OP_DIV, bytecode.OP_UNM:
+		bytecode.OP_ADD, bytecode.OP_SUB, bytecode.OP_MUL, bytecode.OP_DIV, bytecode.OP_MOD, bytecode.OP_IDIV, bytecode.OP_UNM:
 		return true
 	case bytecode.OP_MODK, bytecode.OP_IDIVK:
 		k := p.Consts[w.C()]
@@ -4819,6 +4894,17 @@ func (b *loopBuilder) inlineLeafProtoTarget(blk *Block, tgt *InlineTarget, calle
 				ri := b.emitPre(Inst{Op: OpConstInt, Type: TInt, ImmI: k.Int})
 				curSlots[a] = b.emitBody(blk, Inst{Op: mapArithIOp(op), Type: TInt, Args: [3]ValID{lhs, ri, NoVal}, NumArgs: 2, DeoptPC: callPC})
 			}
+		case bytecode.OP_MOD, bytecode.OP_IDIV:
+			lhs, ok1 := curSlots[uint8(w.B())]
+			rhs, ok2 := curSlots[uint8(w.C())]
+			if !ok1 || !ok2 || b.valType(lhs) != TInt || b.valType(rhs) != TInt {
+				return false
+			}
+			iop := OpModI
+			if op == bytecode.OP_IDIV {
+				iop = OpIDivI
+			}
+			curSlots[a] = b.emitBody(blk, Inst{Op: iop, Type: TInt, Args: [3]ValID{lhs, rhs, NoVal}, NumArgs: 2, DeoptPC: callPC})
 		case bytecode.OP_ADD, bytecode.OP_SUB, bytecode.OP_MUL, bytecode.OP_DIV:
 			lhs, ok1 := curSlots[uint8(w.B())]
 			rhs, ok2 := curSlots[uint8(w.C())]
@@ -5041,7 +5127,14 @@ func isStatefulLeafOp(p *bytecode.Proto, fieldICs map[int]FieldFeedback, hasAbsU
 	case bytecode.OP_MOVE, bytecode.OP_LOADI, bytecode.OP_LOADF, bytecode.OP_LOADK,
 		bytecode.OP_LOADFALSE, bytecode.OP_LOADTRUE,
 		bytecode.OP_ADDI, bytecode.OP_ADDK, bytecode.OP_SUBK, bytecode.OP_MULK, bytecode.OP_DIVK,
-		bytecode.OP_ADD, bytecode.OP_SUB, bytecode.OP_MUL, bytecode.OP_DIV, bytecode.OP_UNM:
+		bytecode.OP_ADD, bytecode.OP_SUB, bytecode.OP_MUL, bytecode.OP_DIV, bytecode.OP_MOD, bytecode.OP_IDIV, bytecode.OP_UNM:
+		delete(absRegs, a)
+		return true
+	case bytecode.OP_MODK, bytecode.OP_IDIVK:
+		k := p.Consts[w.C()]
+		if k.Kind != bytecode.ConstInt || k.Int == 0 {
+			return false
+		}
 		delete(absRegs, a)
 		return true
 	case bytecode.OP_GETFIELD, bytecode.OP_SETFIELD:
@@ -5396,6 +5489,34 @@ func (b *loopBuilder) inlineLeafProtoWithICs(blk *Block, lp *bytecode.Proto, fie
 			} else {
 				return false
 			}
+		case bytecode.OP_MODK, bytecode.OP_IDIVK:
+			delete(curAbs, a)
+			lhs, ok := curSlots[uint8(w.B())]
+			if !ok || b.valType(lhs) != TInt {
+				return false
+			}
+			k := lp.Consts[w.C()]
+			if k.Kind != bytecode.ConstInt || k.Int == 0 {
+				return false
+			}
+			ri := b.emitPre(Inst{Op: OpConstInt, Type: TInt, ImmI: k.Int})
+			iop := OpModI
+			if op == bytecode.OP_IDIVK {
+				iop = OpIDivI
+			}
+			curSlots[a] = b.emitBody(blk, Inst{Op: iop, Type: TInt, Args: [3]ValID{lhs, ri, NoVal}, NumArgs: 2, DeoptPC: callPC})
+		case bytecode.OP_MOD, bytecode.OP_IDIV:
+			delete(curAbs, a)
+			lhs, ok1 := curSlots[uint8(w.B())]
+			rhs, ok2 := curSlots[uint8(w.C())]
+			if !ok1 || !ok2 || b.valType(lhs) != TInt || b.valType(rhs) != TInt {
+				return false
+			}
+			iop := OpModI
+			if op == bytecode.OP_IDIV {
+				iop = OpIDivI
+			}
+			curSlots[a] = b.emitBody(blk, Inst{Op: iop, Type: TInt, Args: [3]ValID{lhs, rhs, NoVal}, NumArgs: 2, DeoptPC: callPC})
 		case bytecode.OP_ADDK, bytecode.OP_SUBK, bytecode.OP_MULK, bytecode.OP_DIVK:
 			delete(curAbs, a)
 			lhs, ok := curSlots[uint8(w.B())]
