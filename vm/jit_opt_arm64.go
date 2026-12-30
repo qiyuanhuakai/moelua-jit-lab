@@ -58,9 +58,10 @@ type a64OptEmit struct {
 	deopt           arm64.Label
 	pollLbl         arm64.Label
 
-	cntVal  ir.ValID
-	stepVal ir.ValID
-	idxVar  int // index into reg.Vars of IsForIdx var (-1 for LoopWhile)
+	cntVal   ir.ValID
+	stepVal  ir.ValID
+	idxVar   int // index into reg.Vars of IsForIdx var (-1 for LoopWhile)
+	fusedLoc map[ir.ValID]ir.RegLoc
 }
 
 func (c *a64Baseline) emitAllOptLoops() {
@@ -2269,8 +2270,12 @@ func (e *a64OptEmit) constInt(blk *ir.Block, id ir.ValID) (int64, bool) {
 }
 
 func (e *a64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
-	for i := range blk.Insts {
-		if i == skipCmp || i == skipNot {
+	if len(e.fusedLoc) > 0 {
+		clear(e.fusedLoc)
+	}
+	skipConst := findUnusedFusedCmpConst(blk, skipCmp, 0, 4095)
+	for i := 0; i < len(blk.Insts); i++ {
+		if i == skipCmp || i == skipNot || i == skipConst {
 			continue
 		}
 		in := &blk.Insts[i]
@@ -2331,6 +2336,22 @@ func (e *a64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 			e.a.MUL(d, l, r)
 			e.storeG(loc, d)
 		case ir.OpAddIImm:
+			if setIdx, v, imm, usedByCmp, ok := matchInPlaceAddSetVar(blk, i, skipCmp, e.alloc); ok && imm > -4096 && imm < 4096 {
+				r := a64OptGPRs[e.alloc.VarLoc[v].Phys]
+				if imm > 0 {
+					e.a.ADDImm(r, r, uint32(imm))
+				} else if imm < 0 {
+					e.a.SUBImm(r, r, uint32(-imm))
+				}
+				if usedByCmp {
+					if e.fusedLoc == nil {
+						e.fusedLoc = make(map[ir.ValID]ir.RegLoc, 2)
+					}
+					e.fusedLoc[in.ID] = e.alloc.VarLoc[v]
+				}
+				i = setIdx
+				continue
+			}
 			l := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
 			d := e.dstG(loc, arm64.X14)
 			if in.ImmI >= 0 && in.ImmI < 4096 {
@@ -2649,6 +2670,19 @@ func (e *a64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 			e.storeG(loc, d)
 
 		case ir.OpLoadArrInt:
+			if endIdx, arrID, idxAID, idxBID, ok := matchSpilledArrIntSwap(blk, i, e.alloc); ok {
+				baseR := a64OptGPRs[e.alloc.ValLoc[arrID].Phys]
+				idxAR := a64OptGPRs[e.alloc.ValLoc[idxAID].Phys]
+				idxBR := a64OptGPRs[e.alloc.ValLoc[idxBID].Phys]
+				e.a.SUBImm(arm64.X14, idxAR, 1)
+				e.a.SUBImm(arm64.X16, idxBR, 1)
+				e.a.LDRReg(arm64.X12, baseR, arm64.X14, true)
+				e.a.LDRReg(arm64.X15, baseR, arm64.X16, true)
+				e.a.STRReg(arm64.X15, baseR, arm64.X14, true)
+				e.a.STRReg(arm64.X12, baseR, arm64.X16, true)
+				i = endIdx
+				continue
+			}
 			baseR := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
 			if in.BCE {
 				if k, ok := e.constInt(blk, in.Args[1]); ok && k >= 1 && k <= 512 {
@@ -6202,7 +6236,11 @@ func (e *a64OptEmit) constFloatBitsPre(id ir.ValID) (uint64, bool) {
 }
 
 func (e *a64OptEmit) emitCmpIImmOrReg(lID, rID ir.ValID, blk *ir.Block) {
-	l := e.loadG(e.alloc.ValLoc[lID], arm64.X12)
+	lLoc := e.alloc.ValLoc[lID]
+	if fl, ok := e.fusedLoc[lID]; ok {
+		lLoc = fl
+	}
+	l := e.loadG(lLoc, arm64.X12)
 	if c, ok := e.constIntPre(rID); ok && c >= 0 && c <= 4095 {
 		e.a.CMPImm(l, uint32(c))
 		return
@@ -6216,7 +6254,11 @@ func (e *a64OptEmit) emitCmpIImmOrReg(lID, rID ir.ValID, blk *ir.Block) {
 			}
 		}
 	}
-	r := e.loadG(e.alloc.ValLoc[rID], arm64.X13)
+	rLoc := e.alloc.ValLoc[rID]
+	if fl, ok := e.fusedLoc[rID]; ok {
+		rLoc = fl
+	}
+	r := e.loadG(rLoc, arm64.X13)
 	e.a.CMP(l, r)
 }
 

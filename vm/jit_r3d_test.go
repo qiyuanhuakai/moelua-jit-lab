@@ -115,6 +115,81 @@ for x = 1, 500 do
 end
 return tostring(tot)`,
 		},
+		{
+			name: "fannkuchredux_8",
+			code: `
+local function fannkuch(n)
+  local p, q, s, sign, maxflips, sum = {}, {}, {}, 1, 0, 0
+  for i=1,n do p[i] = i; q[i] = i; s[i] = i end
+  repeat
+    local q1 = p[1]
+    if q1 ~= 1 then
+      for i=2,n do q[i] = p[i] end
+      local flips = 1
+      repeat
+        local qq = q[q1]
+        if qq == 1 then
+          sum = sum + sign*flips
+          if flips > maxflips then maxflips = flips end
+          break
+        end
+        q[q1] = q1
+        if q1 >= 4 then
+          local i, j = 2, q1 - 1
+          repeat q[i], q[j] = q[j], q[i]; i = i + 1; j = j - 1; until i >= j
+        end
+        q1 = qq; flips = flips + 1
+      until false
+    end
+    if sign == 1 then
+      p[2], p[1] = p[1], p[2]; sign = -1
+    else
+      p[2], p[3] = p[3], p[2]; sign = 1
+      for i=3,n do
+        local sx = s[i]
+        if sx ~= 1 then s[i] = sx-1; break end
+        if i == n then return sum, maxflips end
+        s[i] = i
+        local t = p[1]; for j=1,i do p[j] = p[j+1] end; p[i+1] = t
+      end
+    end
+  until false
+end
+local sum, flips = fannkuch(8)
+return tostring(sum) .. "," .. tostring(flips)`,
+		},
+		{
+			name: "arr_swap_alias_and_converge",
+			code: `
+local a = {}
+for i = 1, 32 do a[i] = i * 3 end
+for r = 1, 200 do
+  local i, j = 1, 32
+  repeat
+    a[i], a[j] = a[j], a[i]
+    i = i + 1
+    j = j - 1
+  until i >= j
+  -- Self-swap (i == j)
+  local m = (r % 32) + 1
+  local k = m
+  a[m], a[k] = a[k], a[m]
+end
+local s = 0
+for i = 1, 32 do s = s + a[i] * i end
+return tostring(s)`,
+		},
+		{
+			name: "addi_setvar_wraparound",
+			code: `
+local x = math.maxinteger - 5
+local y = math.mininteger + 5
+for i = 1, 12 do
+  x = x + 1
+  y = y - 1
+end
+return tostring(x) .. "," .. tostring(y)`,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
