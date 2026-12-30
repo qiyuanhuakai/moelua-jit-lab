@@ -231,7 +231,13 @@ func compileBaselineNativeWithBudget(bp *boundProto, fb *ir.Feedback, canPublish
 		c.pcLabels[i] = c.a.NewLabel()
 	}
 
-	if optRegs := ir.OptimizeProto(bp.proto, fb, a64OptNumGPR, a64OptNumFP, a64OptMaxSpills); len(optRegs) > 0 {
+	var optRegs map[int]*ir.LoopRegion
+	if fb != nil && fb.HasPreOpt {
+		optRegs = fb.PreOptRegs
+	} else {
+		optRegs = ir.OptimizeProto(bp.proto, fb, a64OptNumGPR, a64OptNumFP, a64OptMaxSpills)
+	}
+	if len(optRegs) > 0 {
 		c.optByEntry = make(map[int]*a64OptLoopRef, len(optRegs))
 		c.optByEnd = make(map[int]*a64OptLoopRef, len(optRegs))
 		for ipc := 0; ipc < n; ipc++ {

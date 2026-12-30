@@ -680,6 +680,8 @@ type Feedback struct {
 	IntrinsicCalls map[int]IntrinsicCall // bytecode PC -> observed math.sqrt / math.abs
 	SelfCalls      map[int]*SelfCall     // OP_SELF bytecode PC -> monomorphic method inline target
 	BaseCallSelf   map[int]*SelfCall     // OP_CALL bytecode PC -> baseline monomorphic leaf-method inline target
+	HasPreOpt      bool                  // true when PreOptRegs holds cached OptimizeProto output
+	PreOptRegs     map[int]*LoopRegion   // cached OptimizeProto output when HasPreOpt is true
 }
 
 // OptimizeProto discovers, builds, optimizes, optionally vectorizes, and register-allocates

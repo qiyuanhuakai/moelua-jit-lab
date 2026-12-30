@@ -1503,6 +1503,8 @@ func tier2HasEffect(bp *boundProto, fb *ir.Feedback, algFlags ir.AlgFlags) (hasE
 		numGPR, numFP = 12, 16
 	}
 	regs := ir.OptimizeProto(bp.proto, fb, numGPR, numFP, 32)
+	fb.HasPreOpt = true
+	fb.PreOptRegs = regs
 	hasOptLoops = len(regs) > 0
 	if algFlags&ir.AlgEnabled != 0 && algFlags&ir.AlgR6DeadStore != 0 && algFlags&ir.AlgDryRun == 0 {
 		for _, reg := range regs {
