@@ -290,6 +290,56 @@ return s1 .. "," .. math.floor(s2) .. "," .. cnt
 	assertTableICParity(t, code)
 }
 
+func TestJITSetFieldGrowSlotsExtParity(t *testing.T) {
+	code := `
+local objs = {}
+for i = 1, 1500 do
+  local o = {}
+  o.f01 = i
+  o.f02 = i + 1
+  o.f03 = { v = i } -- 2 -> 4
+  o.f04 = i * 2
+  o.f05 = i + 3     -- 4 -> 8
+  o.f06 = i + 4
+  o.f07 = i + 5
+  o.f08 = i + 6
+  o.f09 = i + 7     -- 8 -> 16
+  o.f10 = i + 8
+  o.f11 = i + 9
+  o.f12 = i + 10
+  o.f13 = i + 11
+  o.f14 = i + 12
+  o.f15 = i + 13
+  o.f16 = i + 14
+  o.f17 = i + 15    -- 16 -> 32
+  o.f18 = i + 16
+  o.f19 = i + 17
+  if i % 3 == 0 then
+    o.f20 = "s" .. (i % 5)
+  end
+  objs[i] = o
+  if i % 100 == 0 then
+    collectgarbage("step", 150)
+  end
+end
+collectgarbage("collect")
+local sum = 0
+for i = 1, 1500 do
+  local o = objs[i]
+  sum = sum + o.f01 + o.f03.v + o.f05 + o.f09 + o.f17 + o.f19
+  if i % 3 == 0 then
+    assert(o.f20 == "s" .. (i % 5))
+  else
+    assert(o.f20 == nil)
+  end
+end
+local cnt = 0
+for k, v in pairs(objs[3]) do cnt = cnt + 1 end
+return sum .. "," .. cnt
+`
+	assertTableICParity(t, code)
+}
+
 func TestJITTableICDebugHookParity(t *testing.T) {
 	code := `
 local function work()
