@@ -47,6 +47,7 @@ const (
 	intrStringByte
 	intrStringSub
 	intrStringLen
+	intrStringChar
 	intrPCall
 	intrXPCall
 	intrDoFile

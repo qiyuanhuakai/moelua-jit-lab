@@ -29,6 +29,7 @@ type nativeRegistry struct {
 	floorIdx       uint16
 	errorIdx       uint16
 	bufBoxCloseIdx uint16
+	strCharIdx     uint16
 	shared         bool
 }
 
@@ -121,6 +122,10 @@ func (r *nativeRegistry) commitRegister(nf *NativeFunc, plan nativeRegPlan) uint
 		if r.strSubIdx == 0 {
 			r.strSubIdx = idx
 		}
+	case intrStringChar:
+		if r.strCharIdx == 0 && idx <= 0xffff {
+			r.strCharIdx = uint16(idx)
+		}
 	}
 	if nf == stdBaseAssert {
 		r.assertIdx = idx
@@ -187,6 +192,7 @@ func (r *nativeRegistry) rollback(cp nativeRegistryCheckpoint) int64 {
 	r.errorIdx = cp.saved.errorIdx
 	r.strByteIdx = cp.saved.strByteIdx
 	r.strSubIdx = cp.saved.strSubIdx
+	r.strCharIdx = cp.saved.strCharIdx
 	r.bufBoxCloseIdx = cp.saved.bufBoxCloseIdx
 	r.ownedBytes = cp.saved.ownedBytes
 	return int64(r.ownedBytes) - oldBytes

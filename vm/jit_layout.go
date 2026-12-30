@@ -91,6 +91,7 @@ type jitExecCtx struct {
 	noErrStrTag  uint64     // fixed "<no error object>" StringValue.tag
 	strByteIdx  uint32     // State-local descriptor for the original string.byte
 	strSubIdx   uint32     // State-local descriptor for the original string.sub
+	strCharIdx  uint32     // State-local descriptor for the original string.char
 	selectIdx   uint32     // State-local descriptor for the original base select
 	toStringIdx uint32     // State-local descriptor for the original base tostring (0 if stringMT has __tostring)
 	strMetaRefPtr uintptr  // &s.stringMetaRef (guard against debug.setmetatable("", ...))
@@ -165,6 +166,7 @@ const (
 	jitCtxNoErrStrVal = int32(unsafe.Offsetof(jitExecCtx{}.noErrStrBits))
 	jitCtxStrByteIdx     = int32(unsafe.Offsetof(jitExecCtx{}.strByteIdx))
 	jitCtxStrSubIdx      = int32(unsafe.Offsetof(jitExecCtx{}.strSubIdx))
+	jitCtxStrCharIdx     = int32(unsafe.Offsetof(jitExecCtx{}.strCharIdx))
 	jitCtxSelectIdx      = int32(unsafe.Offsetof(jitExecCtx{}.selectIdx))
 	jitCtxToStringIdx    = int32(unsafe.Offsetof(jitExecCtx{}.toStringIdx))
 	jitCtxStrMetaRefPtr  = int32(unsafe.Offsetof(jitExecCtx{}.strMetaRefPtr))

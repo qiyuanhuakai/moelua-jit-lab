@@ -1193,7 +1193,7 @@ var (
 	stdStringFuncs = [...]NativeFunc{
 		{Name: "len", Fn: nativeStringLen, Intrinsic: intrStringLen},
 		{Name: "byte", Fn: nativeStringByte, Intrinsic: intrStringByte},
-		{Name: "char", FastFn: nativeStringChar},
+		{Name: "char", FastFn: nativeStringChar, Intrinsic: intrStringChar},
 		{Name: "sub", FastFn: nativeStringSub, Intrinsic: intrStringSub},
 		{Name: "rep", FastFn: nativeStringRep},
 		{Name: "reverse", FastFn: nativeStringReverse},

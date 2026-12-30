@@ -5740,6 +5740,28 @@ func (c *x64Baseline) emitCall(ipc int, w bytecode.Instruction) {
 			c.a.JMP(lDone)
 			c.a.Bind(lNotFloor)
 		}
+		if c.callHints&hintChar != 0 && b == 2 && cArg == 2 {
+			lNotChar := c.a.NewLabel()
+			c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxStrCharIdx))
+			c.a.TESTL(amd64.RCX, amd64.RCX)
+			c.a.JCC(amd64.E, lNotChar)
+			c.a.CMPL(amd64.RAX, amd64.RCX)
+			c.a.JCC(amd64.NE, lNotChar)
+			c.a.MOVQLoad(amd64.R8, amd64.BaseDisp(x64Ctx, jitCtxByteStrsPtr))
+			c.a.TESTQ(amd64.R8, amd64.R8)
+			c.a.JCC(amd64.E, c.cold(ipc))
+			c.loadReg(a+1, amd64.RDI, amd64.RCX)
+			c.a.TESTQ(amd64.RCX, amd64.RCX)
+			c.a.JCC(amd64.NE, c.cold(ipc))
+			c.a.CMPQImm(amd64.RDI, 255)
+			c.a.JCC(amd64.A, c.cold(ipc))
+			c.a.MOVLLoad(amd64.RDI, amd64.Indexed(amd64.R8, amd64.RDI, 4, 0))
+			c.a.TESTL(amd64.RDI, amd64.RDI)
+			c.a.JCC(amd64.E, c.cold(ipc))
+			c.storeRegTagImm(a, amd64.RDI, int32(tagString))
+			c.a.JMP(lDone)
+			c.a.Bind(lNotChar)
+		}
 		if c.callHints&hintByte != 0 && (b == 2 || b == 3) {
 			lNotByte := c.a.NewLabel()
 			c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxStrByteIdx))

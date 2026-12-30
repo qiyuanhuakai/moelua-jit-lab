@@ -357,6 +357,7 @@ func (s *State) runJIT(th *Thread, entryDepth int) error {
 	}
 	ctx.strByteIdx = s.natives.strByteIdx
 	ctx.strSubIdx = s.natives.strSubIdx
+	ctx.strCharIdx = uint32(s.natives.strCharIdx)
 	ctx.selectIdx = s.nativeSelectIdx()
 	s.populateJITToStringGuard(&ctx)
 	ctx.stateNCCalls = uintptr(unsafe.Pointer(&s.nCcalls))
@@ -723,6 +724,38 @@ reloadFrame:
 				ctx.entryPC = jf.pcEntries[ipc+1]
 				goto reenter
 			}
+			// Fast-reenter string.char(b) for single-byte values (populates singleByteRefs on cold miss).
+			if w.B() == 2 && w.C() == 2 && !w.K() &&
+				ipc+1 < len(jf.pcEntries) && w.A() < len(regs)-1 &&
+				th.hookMask == 0 && !th.inHook && !th.suppressHook &&
+				s.memLimit == 0 && !s.allocCanFail() && !s.gcNeedsStep() &&
+				s.natives.strCharIdx != 0 && fn == staticNativeValue(uint32(s.natives.strCharIdx)) &&
+				s.tryFastStringChar(w, regs) {
+				pagesPtr := uintptr(unsafe.Pointer(unsafe.SliceData(s.arena.PagePtrs())))
+				ctx.pagePtrs = pagesPtr
+				ctx.pageMeta = s.arena.PageMetaPtr()
+				if pagesPtr != cachedUpvalPages {
+					cachedUpvalPages = pagesPtr
+					cachedUpvalCl = ev.cl
+					if ev.cl.upvalsRef != arena.NullRef {
+						ctx.clUpvals = uintptr(s.arena.PtrSmall(ev.cl.upvalsRef))
+					} else {
+						ctx.clUpvals = 0
+					}
+				}
+				if s.collector.CanFastJITAlloc() {
+					ctx.arenaPtr = uintptr(unsafe.Pointer(s.arena))
+					if s.jit.singleByteRefs != nil {
+						ctx.byteStrsPtr = uintptr(unsafe.Pointer(&s.jit.singleByteRefs[0]))
+					}
+				} else {
+					ctx.arenaPtr = 0
+					ctx.byteStrsPtr = 0
+				}
+				ctx.pc = int64(ipc + 1)
+				ctx.entryPC = jf.pcEntries[ipc+1]
+				goto reenter
+			}
 			// Pure 1-arg/1-result intrinsic calls avoid rebuilding ctx and stepping through stepAsmCold.
 			if w.B() == 2 && w.C() == 2 && !w.K() &&
 				ipc+1 < len(jf.pcEntries) && w.A() < len(regs)-1 &&
@@ -902,6 +935,27 @@ func (s *State) tryFastStringSub(th *Thread, ev *frameEnv, w bytecode.Instructio
 	if w.C() == 0 {
 		th.top = ev.base + a + 1
 	}
+	return true
+}
+
+func (s *State) tryFastStringChar(w bytecode.Instruction, regs *[256]Value) bool {
+	a := w.A()
+	bv := regs[a+1]
+	if !bv.IsInt() || uint64(bv.bits) > 255 {
+		return false
+	}
+	b := byte(bv.bits)
+	ls, err := s.Intern(string([]byte{b}))
+	if err != nil {
+		return false
+	}
+	if s.jit != nil && s.jit.enabled && !s.allocCanFail() && s.memLimit == 0 {
+		if s.jit.singleByteRefs == nil {
+			s.jit.singleByteRefs = new([256]arena.ObjRef)
+		}
+		s.jit.singleByteRefs[b] = ls.self
+	}
+	regs[a] = StringValue(ls)
 	return true
 }
 
@@ -1091,6 +1145,7 @@ func (s *State) callSortCompJIT(th *Thread, c *sortJITCache, fn, a, b Value) (bo
 		}
 		c.ctx.strByteIdx = s.natives.strByteIdx
 		c.ctx.strSubIdx = s.natives.strSubIdx
+		c.ctx.strCharIdx = uint32(s.natives.strCharIdx)
 		c.ctx.selectIdx = s.nativeSelectIdx()
 		s.populateJITToStringGuard(&c.ctx)
 		c.ctx.stateNCCalls = uintptr(unsafe.Pointer(&s.nCcalls))

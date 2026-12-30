@@ -5536,6 +5536,26 @@ func (c *a64Baseline) emitCall(ipc int, w bytecode.Instruction) {
 			c.a.B(lDone)
 			c.a.Bind(lNotFloor)
 		}
+		if c.callHints&hintChar != 0 && b == 2 && cArg == 2 {
+			lNotChar := c.a.NewLabel()
+			c.a.LDRW(arm64.X8, a64Ctx, jitCtxStrCharIdx)
+			c.a.CBZ(arm64.X8, lNotChar)
+			c.a.CMPW(arm64.X5, arm64.X8)
+			c.a.BCond(arm64.NE, lNotChar)
+			c.a.LDR(arm64.X13, a64Ctx, jitCtxByteStrsPtr)
+			c.a.CBZ(arm64.X13, c.cold(ipc))
+			c.loadReg(a+1, arm64.X9, arm64.X10)
+			c.a.CBNZ(arm64.X10, c.cold(ipc))
+			c.a.CMPImm(arm64.X9, 255)
+			c.a.BCond(arm64.HI, c.cold(ipc))
+			c.a.ADDShift(arm64.X13, arm64.X13, arm64.X9, arm64.ShiftLSL, 2)
+			c.a.LDRW(arm64.X9, arm64.X13, 0)
+			c.a.CBZ(arm64.X9, c.cold(ipc))
+			c.a.MOVZ(arm64.X10, uint16(tagString), 0)
+			c.storeReg(a, arm64.X9, arm64.X10)
+			c.a.B(lDone)
+			c.a.Bind(lNotChar)
+		}
 		if c.callHints&hintByte != 0 && (b == 2 || b == 3) {
 			lNotByte := c.a.NewLabel()
 			c.a.LDRW(arm64.X8, a64Ctx, jitCtxStrByteIdx)
