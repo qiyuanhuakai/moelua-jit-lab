@@ -196,3 +196,75 @@ return table.concat(out, "\n")
 `
 	runLuaComparePUC6(t, script)
 }
+
+func TestAffineBinRecParity(t *testing.T) {
+	script := `
+local out = {}
+local function emit(...)
+    local t = {}
+    for i = 1, select("#", ...) do t[i] = tostring(select(i, ...)) end
+    out[#out + 1] = table.concat(t, "\t")
+end
+
+-- Leonardo numbers: L(n) = L(n-1) + L(n-2) + 1
+local function leo(n)
+    if n < 2 then return 1 end
+    return leo(n - 1) + leo(n - 2) + 1
+end
+for _, i in ipairs({0, 1, 2, 3, 4, 5, 10, 15, 20, 24}) do
+    emit("leo", i, leo(i))
+end
+emit("leo_f", leo(5.0), leo(1.5))
+
+-- Non-const base with negative offset
+local function fibm(n)
+    if n < 2 then return n end
+    return fibm(n - 1) + fibm(n - 2) - 1
+end
+for i = 0, 15 do emit("fibm", i, fibm(i)) end
+
+-- SUB / MUL with additive offset
+local function subm(n)
+    if n <= 1 then return 2 end
+    return subm(n - 1) - subm(n - 2) + 3
+end
+for i = 0, 14 do emit("subm", i, subm(i)) end
+
+local function mulm(n)
+    if n < 2 then return 2 end
+    return mulm(n - 1) * mulm(n - 2) + 5
+end
+for i = 0, 6 do emit("mulm", i, mulm(i)) end
+
+-- Increasing recurrence with offset
+local function upm(n)
+    if n > 8 then return 1 end
+    return upm(n + 1) + upm(n + 2) + 2
+end
+for i = 0, 10 do emit("upm", i, upm(i)) end
+
+-- Rebind self upvalue after warmup
+local g
+g = function(n)
+    if n < 2 then return 1 end
+    return g(n - 1) + g(n - 2) + 1
+end
+emit("g1", g(18))
+local orig = g
+g = function(n) return n + 50 end
+emit("g2", orig(5))
+
+-- Debug hook parity
+local hits = 0
+debug.sethook(function() hits = hits + 1 end, "", 150)
+local hv = leo(12)
+debug.sethook()
+emit("hook", hv, hits > 0)
+
+return table.concat(out, "\n")
+`
+	out := runLuaComparePUC6(t, script)
+	if !strings.Contains(out, "leo\t24\t150049") {
+		t.Fatalf("unexpected leo output:\n%s", out)
+	}
+}

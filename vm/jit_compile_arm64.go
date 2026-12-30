@@ -268,8 +268,8 @@ func compileBaselineNativeWithBudget(bp *boundProto, fb *ir.Feedback, canPublish
 	if c.needRetRest {
 		c.emitReturnRestoreCaller()
 	}
-	for _, fn := range c.deferred {
-		fn()
+	for i := 0; i < len(c.deferred); i++ {
+		c.deferred[i]()
 	}
 	if c.needMetaIdx {
 		c.a.Bind(c.metaIdxLbl)
@@ -6735,6 +6735,9 @@ func (c *a64Baseline) emitPureBinRecEntry(plan *pureBinRecPlan) {
 		c.a.MOVImm64(arm64.X0, uint64(plan.combineVal(plan.baseConstVal, plan.baseConstVal)))
 	} else {
 		emitCombine(arm64.X0, arm64.X6, arm64.X7)
+		if plan.addConst != 0 {
+			emitAddDelta(arm64.X0, arm64.X0, plan.addConst)
+		}
 	}
 	c.a.B(lPop)
 
@@ -6764,6 +6767,9 @@ func (c *a64Baseline) emitPureBinRecEntry(plan *pureBinRecPlan) {
 	c.a.Bind(lPopSite1)
 	c.a.LDR(arm64.X6, arm64.X2, call1Off)
 	emitCombine(arm64.X0, arm64.X6, arm64.X0)
+	if plan.addConst != 0 {
+		emitAddDelta(arm64.X0, arm64.X0, plan.addConst)
+	}
 	c.a.B(lPop)
 
 	c.a.Bind(lFallback)
@@ -6934,33 +6940,35 @@ func (c *a64Baseline) emitReturn1(a int) {
 	c.a.ADDShift(arm64.X10, a64Stack, arm64.X7, arm64.ShiftLSL, 4)
 	c.a.STP(arm64.X14, arm64.X15, arm64.X10, 0)
 	c.a.ADDImm(arm64.X7, arm64.X7, 1)
-	c.a.B(lSetTop)
-	c.a.Bind(lNotOne)
-	c.a.CBZ(arm64.X6, lSetTop) // nres == 0 -> top = funcIdx
-	c.a.ADDShift(arm64.X10, a64Stack, arm64.X7, arm64.ShiftLSL, 4)
-	c.a.STP(arm64.X14, arm64.X15, arm64.X10, 0)
-	c.a.CMPImm(arm64.X6, 0)
-	lMultRet := c.a.NewLabel()
-	c.a.BCond(arm64.LT, lMultRet)
-	c.a.ADDImm(arm64.X10, arm64.X10, 16)
-	c.a.SUBImm(arm64.X11, arm64.X6, 1)
-	c.a.MOVZ(arm64.X12, uint16(tagNil), 0)
-	lLoop := c.a.NewLabel()
-	c.a.Bind(lLoop)
-	c.a.STP(arm64.XZR, arm64.X12, arm64.X10, 0)
-	c.a.ADDImm(arm64.X10, arm64.X10, 16)
-	c.a.SUBSImm(arm64.X11, arm64.X11, 1)
-	c.a.BCond(arm64.NE, lLoop)
-	c.a.ADD(arm64.X7, arm64.X7, arm64.X6)
-	c.a.B(lSetTop)
-	c.a.Bind(lMultRet)
-	c.a.ADDImm(arm64.X7, arm64.X7, 1)
 	c.a.Bind(lSetTop)
 	c.a.STR(arm64.X7, arm64.X8, jitThTop)
 	c.a.LDR(arm64.X10, a64Ctx, jitCtxEntryDepth)
 	c.a.CMP(arm64.X9, arm64.X10)
 	c.a.BCond(arm64.LE, c.doneLabel())
 	c.a.B(c.retRestoreLabel())
+	c.deferred = append(c.deferred, func() {
+		c.a.Bind(lNotOne)
+		c.a.CBZ(arm64.X6, lSetTop) // nres == 0 -> top = funcIdx
+		c.a.ADDShift(arm64.X10, a64Stack, arm64.X7, arm64.ShiftLSL, 4)
+		c.a.STP(arm64.X14, arm64.X15, arm64.X10, 0)
+		c.a.CMPImm(arm64.X6, 0)
+		lMultRet := c.a.NewLabel()
+		c.a.BCond(arm64.LT, lMultRet)
+		c.a.ADDImm(arm64.X10, arm64.X10, 16)
+		c.a.SUBImm(arm64.X11, arm64.X6, 1)
+		c.a.MOVZ(arm64.X12, uint16(tagNil), 0)
+		lLoop := c.a.NewLabel()
+		c.a.Bind(lLoop)
+		c.a.STP(arm64.XZR, arm64.X12, arm64.X10, 0)
+		c.a.ADDImm(arm64.X10, arm64.X10, 16)
+		c.a.SUBSImm(arm64.X11, arm64.X11, 1)
+		c.a.BCond(arm64.NE, lLoop)
+		c.a.ADD(arm64.X7, arm64.X7, arm64.X6)
+		c.a.B(lSetTop)
+		c.a.Bind(lMultRet)
+		c.a.ADDImm(arm64.X7, arm64.X7, 1)
+		c.a.B(lSetTop)
+	})
 }
 
 func (c *a64Baseline) emitReturn(ipc int, w bytecode.Instruction) {

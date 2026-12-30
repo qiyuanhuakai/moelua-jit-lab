@@ -249,8 +249,8 @@ func compileBaselineNativeWithBudget(bp *boundProto, fb *ir.Feedback, canPublish
 	if c.needRetRest {
 		c.emitReturnRestoreCaller()
 	}
-	for _, fn := range c.deferred {
-		fn()
+	for i := 0; i < len(c.deferred); i++ {
+		c.deferred[i]()
 	}
 	if c.needMetaIdx {
 		c.a.Bind(c.metaIdxLbl)
@@ -7040,6 +7040,9 @@ func (c *x64Baseline) emitPureBinRecEntry(plan *pureBinRecPlan) {
 	} else {
 		c.a.MOVQ(amd64.RAX, amd64.R8)
 		emitCombine(amd64.RAX, amd64.R9)
+		if plan.addConst != 0 {
+			c.a.ADDQImm(amd64.RAX, int32(plan.addConst))
+		}
 	}
 	c.a.JMP(lPop)
 
@@ -7070,9 +7073,12 @@ func (c *x64Baseline) emitPureBinRecEntry(plan *pureBinRecPlan) {
 	c.a.JMP(lHead)
 
 	c.a.Bind(lPopSite1)
-	// Returned from site 1: combine savedR1 (lhs) with ret (rhs), keep popping.
+	// Returned from site 1: combine savedR1 (lhs) with ret (rhs), apply optional addConst, keep popping.
 	c.a.MOVQLoad(amd64.R8, amd64.BaseDisp(amd64.RSI, call1Off))
 	emitCombine(amd64.R8, amd64.RAX)
+	if plan.addConst != 0 {
+		c.a.ADDQImm(amd64.R8, int32(plan.addConst))
+	}
 	c.a.MOVQ(amd64.RAX, amd64.R8)
 	c.a.JMP(lPop)
 
@@ -7247,36 +7253,38 @@ func (c *x64Baseline) emitReturn1(a int) {
 	c.a.MOVQStore(amd64.BaseDisp(amd64.RDI, 0), amd64.R10)
 	c.a.MOVQStore(amd64.BaseDisp(amd64.RDI, 8), amd64.R11)
 	c.a.ADDQImm(amd64.RDX, 1)
-	c.a.JMP(lSetTop)
-	c.a.Bind(lNotOne)
-	c.a.TESTQ(amd64.RCX, amd64.RCX)
-	c.a.JCC(amd64.E, lSetTop)
-	c.a.MOVQ(amd64.RDI, amd64.RDX)
-	c.a.SHLQImm(amd64.RDI, 4)
-	c.a.ADDQMem(amd64.RDI, amd64.BaseDisp(x64Ctx, jitCtxStack))
-	c.a.MOVQStore(amd64.BaseDisp(amd64.RDI, 0), amd64.R10)
-	c.a.MOVQStore(amd64.BaseDisp(amd64.RDI, 8), amd64.R11)
-	c.a.CMPQImm(amd64.RCX, 0)
-	lMultRet := c.a.NewLabel()
-	c.a.JCC(amd64.L, lMultRet)
-	c.a.ADDQImm(amd64.RDI, 16)
-	c.a.LEAQ(amd64.R10, amd64.BaseDisp(amd64.RCX, -1))
-	lLoop := c.a.NewLabel()
-	c.a.Bind(lLoop)
-	c.a.MOVQStoreImm32(amd64.BaseDisp(amd64.RDI, 0), 0)
-	c.a.MOVQStoreImm32(amd64.BaseDisp(amd64.RDI, 8), int32(tagNil))
-	c.a.ADDQImm(amd64.RDI, 16)
-	c.a.SUBQImm(amd64.R10, 1)
-	c.a.JCC(amd64.NE, lLoop)
-	c.a.ADDQ(amd64.RDX, amd64.RCX)
-	c.a.JMP(lSetTop)
-	c.a.Bind(lMultRet)
-	c.a.ADDQImm(amd64.RDX, 1)
 	c.a.Bind(lSetTop)
 	c.a.MOVQStore(amd64.BaseDisp(amd64.R8, jitThTop), amd64.RDX)
 	c.a.CMPQMem(amd64.R9, amd64.BaseDisp(x64Ctx, jitCtxEntryDepth))
 	c.a.JCC(amd64.LE, c.doneLabel())
 	c.a.JMP(c.retRestoreLabel())
+	c.deferred = append(c.deferred, func() {
+		c.a.Bind(lNotOne)
+		c.a.TESTQ(amd64.RCX, amd64.RCX)
+		c.a.JCC(amd64.E, lSetTop)
+		c.a.MOVQ(amd64.RDI, amd64.RDX)
+		c.a.SHLQImm(amd64.RDI, 4)
+		c.a.ADDQMem(amd64.RDI, amd64.BaseDisp(x64Ctx, jitCtxStack))
+		c.a.MOVQStore(amd64.BaseDisp(amd64.RDI, 0), amd64.R10)
+		c.a.MOVQStore(amd64.BaseDisp(amd64.RDI, 8), amd64.R11)
+		c.a.CMPQImm(amd64.RCX, 0)
+		lMultRet := c.a.NewLabel()
+		c.a.JCC(amd64.L, lMultRet)
+		c.a.ADDQImm(amd64.RDI, 16)
+		c.a.LEAQ(amd64.R10, amd64.BaseDisp(amd64.RCX, -1))
+		lLoop := c.a.NewLabel()
+		c.a.Bind(lLoop)
+		c.a.MOVQStoreImm32(amd64.BaseDisp(amd64.RDI, 0), 0)
+		c.a.MOVQStoreImm32(amd64.BaseDisp(amd64.RDI, 8), int32(tagNil))
+		c.a.ADDQImm(amd64.RDI, 16)
+		c.a.SUBQImm(amd64.R10, 1)
+		c.a.JCC(amd64.NE, lLoop)
+		c.a.ADDQ(amd64.RDX, amd64.RCX)
+		c.a.JMP(lSetTop)
+		c.a.Bind(lMultRet)
+		c.a.ADDQImm(amd64.RDX, 1)
+		c.a.JMP(lSetTop)
+	})
 }
 
 func (c *x64Baseline) emitReturn(ipc int, w bytecode.Instruction) {

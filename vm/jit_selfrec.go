@@ -27,10 +27,11 @@ const (
 // pure-integer binary recurrence:
 //
 //	if n <cmp> baseImm then return (baseConst | n) end
-//	return self(n + d1) <combine> self(n + d2)
+//	return self(n + d1) <combine> self(n + d2) + addConst
 //
-// where d1, d2 strictly approach baseImm (negative for LT/LE, positive for GT/GE)
-// and combine is wrapping int64 ADD/SUB/MUL (exact PUC Lua 5.5.1 parity).
+// where d1, d2 strictly approach baseImm (negative for LT/LE, positive for GT/GE),
+// combine is wrapping int64 ADD/SUB/MUL, and addConst is an optional int8 offset
+// (exact PUC Lua 5.5.1 parity).
 type pureBinRecPlan struct {
 	baseCmp      selfRecBaseCmp
 	baseImm      int64
@@ -39,6 +40,7 @@ type pureBinRecPlan struct {
 	d1           int64
 	d2           int64
 	combine      selfRecCombine
+	addConst     int64
 	selfUpIdx    int // -1 if no upvalue (unused), >=0 for OP_GETUPVAL self-closure guard
 	call1PC      int
 	call2PC      int
@@ -68,15 +70,18 @@ func (p *pureBinRecPlan) isBase(n int64) bool {
 }
 
 func (p *pureBinRecPlan) combineVal(a, b int64) int64 {
+	var r int64
 	switch p.combine {
 	case selfRecAdd:
-		return a + b
+		r = a + b
 	case selfRecSub:
-		return a - b
+		r = a - b
 	case selfRecMul:
-		return a * b
+		r = a * b
+	default:
+		r = a + b
 	}
-	return a + b
+	return r + p.addConst
 }
 
 // analyzePureBinRec matches pure 1-parameter binary integer self-recursive functions.
@@ -232,8 +237,14 @@ func analyzePureBinRec(bp *boundProto) *pureBinRecPlan {
 		return nil
 	}
 	resReg := wComb.A()
+	var addConst int64
 
 	pc = nextReal(pc + 1)
+	if pc < len(code) && code[pc].Op() == bytecode.OP_ADDI && code[pc].B() == resReg {
+		addConst = int64(code[pc].SC())
+		resReg = code[pc].A()
+		pc = nextReal(pc + 1)
+	}
 	if pc >= len(code) || code[pc].Op() != bytecode.OP_RETURN1 || code[pc].A() != resReg {
 		return nil
 	}
@@ -257,6 +268,7 @@ func analyzePureBinRec(bp *boundProto) *pureBinRecPlan {
 		d1:           d1,
 		d2:           d2,
 		combine:      comb,
+		addConst:     addConst,
 		selfUpIdx:    upIdx,
 		call1PC:      call1PC,
 		call2PC:      call2PC,
