@@ -1064,8 +1064,22 @@ func (c *x64Baseline) emitArithK(ipc int, w bytecode.Instruction) {
 		c.a.JMP(c.pcLabels[ipc+2])
 
 		c.a.Bind(lFloat)
-		// Defer float IDIVK/MODK to cold so we never require SSE4.1 ROUNDSD on baseline x86-64.
-		if op == bytecode.OP_IDIVK || op == bytecode.OP_MODK {
+		// Defer float IDIVK to cold so we never require SSE4.1 ROUNDSD on baseline x86-64.
+		if op == bytecode.OP_IDIVK {
+			c.a.JMP(c.cold(ipc))
+			return
+		}
+		if op == bytecode.OP_MODK {
+			if kc.Int > 0 && kc.Int < (1<<52) {
+				c.a.CMPQImm(amd64.RDX, int32(tagFloat))
+				c.a.JCC(amd64.NE, c.cold(ipc))
+				c.a.MOVQToX(amd64.XMM0, amd64.RAX)
+				c.emitFloatFloorModPosConst(ipc, float64(kc.Int))
+				c.a.MOVSDStore(c.regBits(a), amd64.XMM0)
+				c.a.MOVQStoreImm32(c.regTag(a), int32(tagFloat))
+				c.a.JMP(c.pcLabels[ipc+2])
+				return
+			}
 			c.a.JMP(c.cold(ipc))
 			return
 		}
@@ -1081,8 +1095,31 @@ func (c *x64Baseline) emitArithK(ipc int, w bytecode.Instruction) {
 		return
 	}
 
-	if op == bytecode.OP_IDIVK || op == bytecode.OP_MODK {
+	if op == bytecode.OP_IDIVK {
 		c.a.JMP(c.cold(ipc))
+		return
+	}
+	if op == bytecode.OP_MODK {
+		kf := kc.Float
+		if kc.Kind != bytecode.ConstFloat || !(kf > 0 && kf < float64(int64(1)<<52) && float64(int64(kf)) == kf) {
+			c.a.JMP(c.cold(ipc))
+			return
+		}
+		lModInt := c.a.NewLabel()
+		lModReady := c.a.NewLabel()
+		c.a.TESTQ(amd64.RDX, amd64.RDX)
+		c.a.JCC(amd64.E, lModInt)
+		c.a.CMPQImm(amd64.RDX, int32(tagFloat))
+		c.a.JCC(amd64.NE, c.cold(ipc))
+		c.a.MOVQToX(amd64.XMM0, amd64.RAX)
+		c.a.JMP(lModReady)
+		c.a.Bind(lModInt)
+		c.a.CVTSI2SDQ(amd64.XMM0, amd64.RAX)
+		c.a.Bind(lModReady)
+		c.emitFloatFloorModPosConst(ipc, kf)
+		c.a.MOVSDStore(c.regBits(a), amd64.XMM0)
+		c.a.MOVQStoreImm32(c.regTag(a), int32(tagFloat))
+		c.a.JMP(c.pcLabels[ipc+2])
 		return
 	}
 	var kf float64
@@ -1108,6 +1145,50 @@ func (c *x64Baseline) emitArithK(ipc int, w bytecode.Instruction) {
 	c.a.MOVSDStore(c.regBits(a), amd64.XMM0)
 	c.a.MOVQStoreImm32(c.regTag(a), int32(tagFloat))
 	c.a.JMP(c.pcLabels[ipc+2])
+}
+
+func (c *x64Baseline) emitFloatFloorModPosConst(ipc int, kf float64) {
+	// Baseline x86-64 (no SSE4.1 ROUNDSD) exact Lua 5.5.1 float modulo a % kf
+	// for exact positive integer kf < 2^52. Input: XMM0 = a (float64). Output: XMM0 = r.
+	// Guard |a| < 2^52 (also rejects NaN/Inf) before dividing so both trunc(a/kf) and
+	// trunc(a/kf)*kf stay strictly within the exact 53-bit IEEE-754 integer range (< 2^53).
+	c.a.MOVQFromX(amd64.R8, amd64.XMM0) // preserve original float signbit
+	c.a.MOVQ(amd64.RAX, amd64.R8)
+	c.a.MOVImm64(amd64.RDX, 0x7fffffffffffffff)
+	c.a.ANDQ(amd64.RAX, amd64.RDX)
+	c.a.MOVImm64(amd64.RDX, 0x4330000000000000) // bit pattern of 2^52
+	c.a.CMPQ(amd64.RAX, amd64.RDX)
+	c.a.JCC(amd64.AE, c.cold(ipc))
+	c.a.MOVImm64(amd64.RCX, math.Float64bits(kf))
+	c.a.MOVQToX(amd64.XMM1, amd64.RCX) // XMM1 = kf
+	c.a.MOVQ(amd64.RAX, amd64.R8)
+	c.a.MOVQToX(amd64.XMM2, amd64.RAX) // XMM2 = a (save)
+	c.a.DIVSD(amd64.XMM0, amd64.XMM1)  // XMM0 = q = a / kf
+	// Truncate q toward zero and compute r = a - trunc(q)*kf (strictly exact for |a|<2^52, 1<=kf<2^52).
+	c.a.CVTTSD2SIQ(amd64.RAX, amd64.XMM0)
+	c.a.CVTSI2SDQ(amd64.XMM0, amd64.RAX)
+	c.a.MULSD(amd64.XMM0, amd64.XMM1) // XMM0 = trunc(q) * kf
+	c.a.SUBSD(amd64.XMM2, amd64.XMM0) // XMM2 = r = a - trunc(q)*kf
+	c.a.XORPS(amd64.XMM0, amd64.XMM0) // XMM0 = +0.0
+	lDone := c.a.NewLabel()
+	lNeg := c.a.NewLabel()
+	lZero := c.a.NewLabel()
+	c.a.UCOMISD(amd64.XMM2, amd64.XMM0)
+	c.a.JCC(amd64.B, lNeg)
+	c.a.JCC(amd64.E, lZero)
+	c.a.MOVSD(amd64.XMM0, amd64.XMM2)
+	c.a.JMP(lDone)
+	c.a.Bind(lNeg)
+	c.a.ADDSD(amd64.XMM2, amd64.XMM1) // r += kf
+	c.a.MOVSD(amd64.XMM0, amd64.XMM2)
+	c.a.JMP(lDone)
+	c.a.Bind(lZero)
+	// Match PUC Lua 5.5.1 fmod sign: (-0.0)%k == -0.0 and (-n*k)%k == -0.0.
+	c.a.TESTQ(amd64.R8, amd64.R8)
+	c.a.JCC(amd64.GE, lDone)
+	c.a.MOVImm64(amd64.RAX, 0x8000000000000000)
+	c.a.MOVQToX(amd64.XMM0, amd64.RAX)
+	c.a.Bind(lDone)
 }
 
 func (c *x64Baseline) emitArith(ipc int, w bytecode.Instruction) {

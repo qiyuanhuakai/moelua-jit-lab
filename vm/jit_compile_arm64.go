@@ -1043,6 +1043,16 @@ func (c *a64Baseline) emitArithK(ipc int, w bytecode.Instruction) {
 
 		c.a.Bind(lFloat)
 		if op == bytecode.OP_MODK {
+			if kc.Int > 0 && kc.Int < (1<<52) {
+				c.a.CMPImm(arm64.X1, uint32(tagFloat))
+				c.a.BCond(arm64.NE, c.cold(ipc))
+				c.a.FMOVToF(arm64.D0, arm64.X0)
+				c.emitFloatFloorModPosConst(ipc, float64(kc.Int))
+				c.a.FMOVToG(arm64.X0, arm64.D0)
+				c.storeReg(a, arm64.X0, arm64.X1)
+				c.a.B(c.pcLabels[ipc+2])
+				return
+			}
 			c.a.B(c.cold(ipc))
 			return
 		}
@@ -1060,7 +1070,26 @@ func (c *a64Baseline) emitArithK(ipc int, w bytecode.Instruction) {
 
 	// Float constant or OP_DIVK: result is always float.
 	if op == bytecode.OP_MODK {
-		c.a.B(c.cold(ipc))
+		kf := kc.Float
+		if kc.Kind != bytecode.ConstFloat || !(kf > 0 && kf < float64(int64(1)<<52) && float64(int64(kf)) == kf) {
+			c.a.B(c.cold(ipc))
+			return
+		}
+		lModInt := c.a.NewLabel()
+		lModReady := c.a.NewLabel()
+		c.a.CBZ(arm64.X1, lModInt)
+		c.a.CMPImm(arm64.X1, uint32(tagFloat))
+		c.a.BCond(arm64.NE, c.cold(ipc))
+		c.a.FMOVToF(arm64.D0, arm64.X0)
+		c.a.B(lModReady)
+		c.a.Bind(lModInt)
+		c.a.SCVTF(arm64.D0, arm64.X0)
+		c.a.Bind(lModReady)
+		c.emitFloatFloorModPosConst(ipc, kf)
+		c.a.FMOVToG(arm64.X0, arm64.D0)
+		c.a.MOVZ(arm64.X1, uint16(tagFloat), 0)
+		c.storeReg(a, arm64.X0, arm64.X1)
+		c.a.B(c.pcLabels[ipc+2])
 		return
 	}
 	var kf float64
@@ -1086,6 +1115,48 @@ func (c *a64Baseline) emitArithK(ipc int, w bytecode.Instruction) {
 	c.a.MOVZ(arm64.X1, uint16(tagFloat), 0)
 	c.storeReg(a, arm64.X0, arm64.X1)
 	c.a.B(c.pcLabels[ipc+2])
+}
+
+func (c *a64Baseline) emitFloatFloorModPosConst(ipc int, kf float64) {
+	// Exact Lua 5.5.1 float modulo a % kf for exact positive integer kf < 2^52.
+	// Input: D0 = a (float64). Output: D0 = r. Clobbers X2, X3, X4, D1, D2.
+	// Guard |a| < 2^52 (also rejects NaN/Inf) before dividing so both trunc(a/kf) and
+	// trunc(a/kf)*kf stay strictly within the exact 53-bit IEEE-754 integer range (< 2^53).
+	c.a.FMOVToG(arm64.X4, arm64.D0) // preserve original float signbit
+	c.a.MOVImm64(arm64.X3, 0x7fffffffffffffff)
+	c.a.AND(arm64.X2, arm64.X4, arm64.X3)
+	c.a.MOVImm64(arm64.X3, 0x4330000000000000) // bit pattern of 2^52
+	c.a.CMP(arm64.X2, arm64.X3)
+	c.a.BCond(arm64.HS, c.cold(ipc))
+	c.a.MOVImm64(arm64.X2, math.Float64bits(kf))
+	c.a.FMOVToF(arm64.D1, arm64.X2) // D1 = kf
+	c.a.FMOVToF(arm64.D2, arm64.X4) // D2 = a (save)
+	c.a.FDIV(arm64.D0, arm64.D0, arm64.D1)
+	c.a.FCVTZS(arm64.X2, arm64.D0)
+	c.a.SCVTF(arm64.D0, arm64.X2)
+	c.a.FMUL(arm64.D0, arm64.D0, arm64.D1)
+	c.a.FSUB(arm64.D2, arm64.D2, arm64.D0)
+	c.a.FCMPZero(arm64.D2)
+	lDone := c.a.NewLabel()
+	lNeg := c.a.NewLabel()
+	lZero := c.a.NewLabel()
+	c.a.BCond(arm64.MI, lNeg)
+	c.a.BCond(arm64.EQ, lZero)
+	c.a.FMOVToG(arm64.X2, arm64.D2)
+	c.a.FMOVToF(arm64.D0, arm64.X2)
+	c.a.B(lDone)
+	c.a.Bind(lNeg)
+	c.a.FADD(arm64.D0, arm64.D2, arm64.D1)
+	c.a.B(lDone)
+	c.a.Bind(lZero)
+	c.a.MOVImm64(arm64.X2, 0)
+	c.a.CMP(arm64.X4, arm64.X2)
+	lPosZ := c.a.NewLabel()
+	c.a.BCond(arm64.GE, lPosZ)
+	c.a.MOVImm64(arm64.X2, 0x8000000000000000)
+	c.a.Bind(lPosZ)
+	c.a.FMOVToF(arm64.D0, arm64.X2)
+	c.a.Bind(lDone)
 }
 
 func (c *a64Baseline) emitFPBin(op bytecode.OpCode, fd, fn, fm arm64.FReg) {
