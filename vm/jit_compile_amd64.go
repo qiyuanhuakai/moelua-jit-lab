@@ -181,6 +181,10 @@ type x64Baseline struct {
 	inReuseLbl     amd64.Label
 	hasOutReuse    bool
 	outReuseLbl    amd64.Label
+	inSelfCall     bool
+	inSelfCallLbl  amd64.Label
+	hasOutSelfCall bool
+	outSelfCallLbl amd64.Label
 	algFlags       ir.AlgFlags
 	algSink        *ir.AlgReport
 }
@@ -263,11 +267,19 @@ func compileBaselineNativeWithBudget(bp *boundProto, fb *ir.Feedback, canPublish
 			c.outReuseLbl = c.a.NewLabel()
 			outNoProto = code[ipc].Op() == bytecode.OP_SETFIELD && code[ipc+1].Op() == bytecode.OP_SETFIELD
 		}
+		c.hasOutSelfCall = false
+		if c.canFuseSelfCallNext(ipc) {
+			c.hasOutSelfCall = true
+			c.outSelfCallLbl = c.a.NewLabel()
+		}
 		c.emitOp(ipc, code[ipc])
 		c.inReuseValid = c.hasOutReuse
 		c.inReuseNoProto = outNoProto
 		c.inReuseLbl = c.outReuseLbl
 		c.hasOutReuse = false
+		c.inSelfCall = c.hasOutSelfCall
+		c.inSelfCallLbl = c.outSelfCallLbl
+		c.hasOutSelfCall = false
 	}
 	c.a.Bind(c.pcLabels[n])
 
@@ -3993,6 +4005,28 @@ func (c *x64Baseline) canReuseTblNext(ipc int) bool {
 	}
 }
 
+func (c *x64Baseline) canFuseSelfCallNext(ipc int) bool {
+	if ipc+1 >= len(c.code) || ipc >= len(c.bp.icSlots) || c.bp.icSlots[ipc] < 0 {
+		return false
+	}
+	if c.optByEntry[ipc+1] != nil {
+		return false
+	}
+	w := c.code[ipc]
+	if w.Op() != bytecode.OP_SELF {
+		return false
+	}
+	wn := c.code[ipc+1]
+	switch wn.Op() {
+	case bytecode.OP_CALL:
+		return wn.A() == w.A() && wn.B() == 2
+	case bytecode.OP_TAILCALL:
+		return wn.A() == w.A() && wn.B() == 2 && !wn.K()
+	default:
+		return false
+	}
+}
+
 func (c *x64Baseline) emitGetField(ipc int, w bytecode.Instruction, isSelf bool) {
 	a := w.A()
 	reuseIn := c.inReuseValid && !isSelf
@@ -4258,6 +4292,10 @@ func (c *x64Baseline) emitGetField(ipc int, w bytecode.Instruction, isSelf bool)
 
 	c.a.Bind(lStore)
 	c.storeReg(a, amd64.RAX, amd64.RDX)
+	if isSelf && c.hasOutSelfCall {
+		c.a.CMPQImm(amd64.RDX, int32(tagClosure))
+		c.a.JCC(amd64.E, c.outSelfCallLbl)
+	}
 	if reuseOut {
 		outLbl := c.outReuseLbl
 		c.a.JMP(outLbl)
@@ -5440,6 +5478,9 @@ func (c *x64Baseline) emitCall(ipc int, w bytecode.Instruction) {
 	}
 
 	// RAX = cl.self; resolve *Closure -> RSI
+	if c.inSelfCall {
+		c.a.Bind(c.inSelfCallLbl)
+	}
 	c.emitResolveSmall(amd64.RAX, amd64.RSI, amd64.RCX)
 	c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.RSI, jitClProtoIdx)) // RCX = calleeProtoIdx
 	if sc := c.baseCallSelf[ipc]; sc != nil {
@@ -7586,6 +7627,9 @@ func (c *x64Baseline) emitTailCall(ipc int, w bytecode.Instruction) {
 	} else {
 		c.a.CMPQImm(amd64.RDX, int32(tagClosure))
 		c.a.JCC(amd64.NE, c.cold(ipc))
+		if c.inSelfCall {
+			c.a.Bind(c.inSelfCallLbl)
+		}
 	}
 
 	c.emitResolveSmall(amd64.RAX, amd64.RSI, amd64.RCX) // RSI = *Closure

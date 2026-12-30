@@ -200,6 +200,10 @@ type a64Baseline struct {
 	inReuseLbl     arm64.Label
 	hasOutReuse    bool
 	outReuseLbl    arm64.Label
+	inSelfCall     bool
+	inSelfCallLbl  arm64.Label
+	hasOutSelfCall bool
+	outSelfCallLbl arm64.Label
 	algFlags       ir.AlgFlags
 	algSink        *ir.AlgReport
 }
@@ -282,11 +286,19 @@ func compileBaselineNativeWithBudget(bp *boundProto, fb *ir.Feedback, canPublish
 			c.outReuseLbl = c.a.NewLabel()
 			outNoProto = code[ipc].Op() == bytecode.OP_SETFIELD && code[ipc+1].Op() == bytecode.OP_SETFIELD
 		}
+		c.hasOutSelfCall = false
+		if c.canFuseSelfCallNext(ipc) {
+			c.hasOutSelfCall = true
+			c.outSelfCallLbl = c.a.NewLabel()
+		}
 		c.emitOp(ipc, code[ipc])
 		c.inReuseValid = c.hasOutReuse
 		c.inReuseNoProto = outNoProto
 		c.inReuseLbl = c.outReuseLbl
 		c.hasOutReuse = false
+		c.inSelfCall = c.hasOutSelfCall
+		c.inSelfCallLbl = c.outSelfCallLbl
+		c.hasOutSelfCall = false
 	}
 	c.a.Bind(c.pcLabels[n])
 
@@ -3839,6 +3851,28 @@ func (c *a64Baseline) canReuseTblNext(ipc int) bool {
 	}
 }
 
+func (c *a64Baseline) canFuseSelfCallNext(ipc int) bool {
+	if ipc+1 >= len(c.code) || ipc >= len(c.bp.icSlots) || c.bp.icSlots[ipc] < 0 {
+		return false
+	}
+	if c.optByEntry[ipc+1] != nil {
+		return false
+	}
+	w := c.code[ipc]
+	if w.Op() != bytecode.OP_SELF {
+		return false
+	}
+	wn := c.code[ipc+1]
+	switch wn.Op() {
+	case bytecode.OP_CALL:
+		return wn.A() == w.A() && wn.B() == 2
+	case bytecode.OP_TAILCALL:
+		return wn.A() == w.A() && wn.B() == 2 && !wn.K()
+	default:
+		return false
+	}
+}
+
 func (c *a64Baseline) emitGetField(ipc int, w bytecode.Instruction, isSelf bool) {
 	a := w.A()
 	reuseIn := c.inReuseValid && !isSelf
@@ -4104,6 +4138,11 @@ func (c *a64Baseline) emitGetField(ipc int, w bytecode.Instruction, isSelf bool)
 
 	c.a.Bind(lStore)
 	c.storeReg(a, arm64.X0, arm64.X1)
+	if isSelf && c.hasOutSelfCall {
+		c.a.CMPImm(arm64.X1, uint32(tagClosure))
+		c.a.MOV(arm64.X5, arm64.X0)
+		c.a.BCond(arm64.EQ, c.outSelfCallLbl)
+	}
 	if reuseOut {
 		outLbl := c.outReuseLbl
 		c.a.B(outLbl)
@@ -5247,6 +5286,9 @@ func (c *a64Baseline) emitCall(ipc int, w bytecode.Instruction) {
 	}
 
 	// Fast native-to-native Lua call
+	if c.inSelfCall {
+		c.a.Bind(c.inSelfCallLbl)
+	}
 	c.emitResolveSmall(arm64.X5, arm64.X7, arm64.X8) // X7 = *Closure
 	c.a.LDRW(arm64.X8, arm64.X7, jitClProtoIdx)      // X8 = calleeProtoIdx
 	if sc := c.baseCallSelf[ipc]; sc != nil {
@@ -7293,6 +7335,9 @@ func (c *a64Baseline) emitTailCall(ipc int, w bytecode.Instruction) {
 	} else {
 		c.a.CMPImm(arm64.X6, uint32(tagClosure))
 		c.a.BCond(arm64.NE, c.cold(ipc))
+		if c.inSelfCall {
+			c.a.Bind(c.inSelfCallLbl)
+		}
 	}
 
 	c.emitResolveSmall(arm64.X5, arm64.X7, arm64.X8)
