@@ -32,6 +32,18 @@ const (
 	PeriodicOpFloatMax                       // s = max(s, v) (exact non-NaN, non-(-0.0) total order)
 )
 
+// PeriodicCombKind identifies the binary pointwise combine operator for 2-sequence R7 plans.
+type PeriodicCombKind uint8
+
+const (
+	PeriodicCombAdd PeriodicCombKind = iota // v1 + v2 (exact wrapping int64)
+	PeriodicCombSub                         // v1 - v2 (exact wrapping int64)
+	PeriodicCombMul                         // v1 * v2 (exact wrapping int64)
+	PeriodicCombXor                         // v1 ~ v2 (exact uint64)
+	PeriodicCombAnd                         // v1 & v2 (exact uint64)
+	PeriodicCombOr                          // v1 | v2 (exact uint64)
+)
+
 // PeriodicSeqPlan describes a counted integer loop whose sole body effect is
 // reducing a periodic sequence of bytes (string.byte) or dense int64 array
 // elements with constant non-zero stride and constant or loop-invariant runtime
@@ -41,25 +53,38 @@ const (
 //	    acc = op(acc, src[base + floorMod(i + off, P)])
 //	end
 //
+// When HasSeq2 is true, the body reduces a pointwise binary combine
+// f(seq1(i), seq2(i)) over combined period P = lcm(P1, P2) <= 4096.
 // Both AMD64 and ARM64 backends consume this shared plan identically.
 type PeriodicSeqPlan struct {
-	SrcKind   PeriodicSrcKind
-	OpKind    PeriodicOpKind
-	SrcVal    ValID // preheader OpUnboxStr (TStr) or OpGuardTableArr (TArrInt)
-	IdxVar    int   // LoopForInt index LoopVar
-	AccVar    int   // TInt or TFloat accumulator LoopVar
-	Step      int64 // non-zero constant step (+1, -1, +d, -d)
-	Base      int64 // >= 1 (1-based start offset in source)
-	OffDelta  int64 // signed delta added to idx before % P / & (P-1)
-	HasConstP bool
-	Period    int64 // 1 <= Period <= 4096 when HasConstP
-	PeriodVal ValID // loop-invariant preheader TInt ValID when !HasConstP
-	IsPow2    bool  // true when HasConstP && Period&(Period-1)==0
-	IsMask    bool  // true when index expression used & (P-1)
-	HasLut    bool  // true when body computes lut[src[base + floorMod(idx + off, P)]]
-	LutIsFlt  bool  // true when lut is TArrFloat (false = TArrInt)
-	LutVal    ValID // preheader OpGuardTableArr (TArrInt or TArrFloat) for lut
-	Trace     bool
+	SrcKind    PeriodicSrcKind
+	OpKind     PeriodicOpKind
+	SrcVal     ValID // preheader OpUnboxStr (TStr) or OpGuardTableArr (TArrInt)
+	IdxVar     int   // LoopForInt index LoopVar
+	AccVar     int   // TInt or TFloat accumulator LoopVar
+	Step       int64 // non-zero constant step (+1, -1, +d, -d)
+	Base       int64 // >= 1 (1-based start offset in source)
+	OffDelta   int64 // signed delta added to idx before % P / & (P-1)
+	HasConstP  bool
+	Period     int64 // 1 <= Period <= 4096 when HasConstP
+	PeriodVal  ValID // loop-invariant preheader TInt ValID when !HasConstP
+	IsPow2     bool  // true when HasConstP && Period&(Period-1)==0
+	IsMask     bool  // true when index expression used & (P-1)
+	HasLut     bool  // true when body computes lut[src[base + floorMod(idx + off, P)]]
+	LutIsFlt   bool  // true when lut is TArrFloat (false = TArrInt)
+	LutVal     ValID // preheader OpGuardTableArr (TArrInt or TArrFloat) for lut
+	HasSeq2    bool
+	CombKind   PeriodicCombKind
+	Src2Kind   PeriodicSrcKind
+	Src2Val    ValID
+	Base2      int64
+	Off2Delta  int64
+	HasConstP2 bool
+	Period2    int64
+	Period2Val ValID
+	IsPow2_2   bool
+	IsMask2    bool
+	Trace      bool
 }
 
 func tryAnalyzeR7PeriodicSeq(reg *LoopRegion, flags AlgFlags, sink *AlgReport, t0 time.Time) bool {
@@ -78,6 +103,14 @@ func tryAnalyzeR7PeriodicSeq(reg *LoopRegion, flags AlgFlags, sink *AlgReport, t
 		pDesc = fmt.Sprintf("v%d", ps.PeriodVal)
 	}
 	summary := fmt.Sprintf("R7(PeriodicSeq): src=%d op=%d P=%s base=%d off=%d step=%d", ps.SrcKind, ps.OpKind, pDesc, ps.Base, ps.OffDelta, ps.Step)
+	if ps.HasSeq2 {
+		p2Desc := fmt.Sprintf("%d", ps.Period2)
+		if !ps.HasConstP2 {
+			p2Desc = fmt.Sprintf("v%d", ps.Period2Val)
+		}
+		summary = fmt.Sprintf("R7(PeriodicSeq2): src=%d,%d comb=%d op=%d P=%s,%s base=%d,%d off=%d,%d step=%d",
+			ps.SrcKind, ps.Src2Kind, ps.CombKind, ps.OpKind, pDesc, p2Desc, ps.Base, ps.Base2, ps.OffDelta, ps.Off2Delta, ps.Step)
+	}
 	if sink != nil {
 		sink.R7.Identified++
 	}
@@ -217,7 +250,7 @@ func matchPeriodicSeqSingleBlock(
 		switch in.Op {
 		case OpConstInt:
 			consts[in.ID] = in.ImmI
-		case OpGetVar, OpAddIImm, OpAddI, OpSubI, OpAndI, OpModI, OpXorI, OpIntToFloat, OpAddF, OpCmpI, OpCmpF, OpNotB, OpSelectI, OpSelectF:
+		case OpGetVar, OpAddIImm, OpAddI, OpSubI, OpMulI, OpAndI, OpOrI, OpModI, OpXorI, OpIntToFloat, OpAddF, OpCmpI, OpCmpF, OpNotB, OpSelectI, OpSelectF:
 		case OpLoadStrByte:
 			if !preStr[in.Args[0]] || len(loads) >= 2 {
 				return nil
@@ -247,7 +280,7 @@ func matchPeriodicSeqSingleBlock(
 	}
 	srcLoad, lutLoad, ok := splitPeriodicLoads(loads)
 	if !ok {
-		return nil
+		return matchPeriodicSeq2SingleBlock(reg, loads, setAcc, idxVar, accVar, accType, preDefs, defs, consts)
 	}
 	valLoad := srcLoad
 	if lutLoad != nil {
@@ -371,7 +404,7 @@ func matchPeriodicSeqDiamondMinMax(
 		switch in.Op {
 		case OpConstInt:
 			consts[in.ID] = in.ImmI
-		case OpGetVar, OpAddIImm, OpAddI, OpSubI, OpAndI, OpModI, OpCmpI, OpCmpF, OpNotB:
+		case OpGetVar, OpAddIImm, OpAddI, OpSubI, OpMulI, OpAndI, OpOrI, OpXorI, OpModI, OpCmpI, OpCmpF, OpNotB:
 		case OpSetVar:
 			vi := int(in.AuxIdx)
 			if vi == idxVar || vi == accVar {
@@ -402,7 +435,7 @@ func matchPeriodicSeqDiamondMinMax(
 	}
 	srcLoad, lutLoad, ok := splitPeriodicLoads(loads)
 	if !ok {
-		return nil
+		return matchPeriodicSeq2DiamondMinMax(reg, loads, b0, setAcc, thenGet, thenOnTrue, lastVarVal, idxVar, accVar, accType, preDefs, defs, consts)
 	}
 	valLoad := srcLoad
 	if lutLoad != nil {
@@ -727,6 +760,229 @@ func buildPeriodicSeqPlan(
 		IsPow2:    isPow2,
 		IsMask:    isMask,
 	}
+}
+
+func periodicLCMUnderLimit(p1, p2 int64) (int64, bool) {
+	if p1 < 1 || p2 < 1 {
+		return 0, false
+	}
+	a, b := p1, p2
+	for b != 0 {
+		a, b = b, a%b
+	}
+	q := p1 / a
+	if q > r7MaxConstPeriod/p2 {
+		return 0, false
+	}
+	return q * p2, true
+}
+
+func periodicIntSrcKind(op Op) (PeriodicSrcKind, bool) {
+	switch op {
+	case OpLoadStrByte:
+		return PeriodicSrcStrByte, true
+	case OpLoadArrInt:
+		return PeriodicSrcArrInt, true
+	default:
+		return 0, false
+	}
+}
+
+func periodicCombKind(op Op) (PeriodicCombKind, bool) {
+	switch op {
+	case OpAddI:
+		return PeriodicCombAdd, true
+	case OpSubI:
+		return PeriodicCombSub, true
+	case OpMulI:
+		return PeriodicCombMul, true
+	case OpXorI:
+		return PeriodicCombXor, true
+	case OpAndI:
+		return PeriodicCombAnd, true
+	case OpOrI:
+		return PeriodicCombOr, true
+	default:
+		return 0, false
+	}
+}
+
+func matchPeriodicComb(candID ValID, loads []*Inst, defs map[ValID]*Inst) (comb *Inst, combKind PeriodicCombKind, src1, src2 *Inst, ok bool) {
+	if len(loads) != 2 {
+		return nil, 0, nil, nil, false
+	}
+	l0, l1 := loads[0], loads[1]
+	if _, ok0 := periodicIntSrcKind(l0.Op); !ok0 {
+		return nil, 0, nil, nil, false
+	}
+	if _, ok1 := periodicIntSrcKind(l1.Op); !ok1 {
+		return nil, 0, nil, nil, false
+	}
+	in := defs[candID]
+	if in == nil || in.Dead || in.NumArgs != 2 {
+		return nil, 0, nil, nil, false
+	}
+	ck, isComb := periodicCombKind(in.Op)
+	if !isComb {
+		return nil, 0, nil, nil, false
+	}
+	if in.Args[0] == l0.ID && in.Args[1] == l1.ID {
+		return in, ck, l0, l1, true
+	}
+	if in.Args[0] == l1.ID && in.Args[1] == l0.ID {
+		return in, ck, l1, l0, true
+	}
+	return nil, 0, nil, nil, false
+}
+
+func extractPeriodicCombCand(valID ValID, accVar int, accType Type, defs map[ValID]*Inst) (ValID, bool) {
+	in := defs[valID]
+	if in == nil || in.Dead {
+		return NoVal, false
+	}
+	switch in.Op {
+	case OpAddI, OpXorI:
+		if accType != TInt || in.NumArgs != 2 {
+			return NoVal, false
+		}
+		if isAccGetVar(in.Args[0], accVar, defs) {
+			return in.Args[1], true
+		}
+		if isAccGetVar(in.Args[1], accVar, defs) {
+			return in.Args[0], true
+		}
+	case OpAddF:
+		if accType != TFloat || in.NumArgs != 2 {
+			return NoVal, false
+		}
+		unwrap := func(id ValID) (ValID, bool) {
+			d := defs[id]
+			if d != nil && !d.Dead && d.Op == OpIntToFloat && d.NumArgs == 1 {
+				return d.Args[0], true
+			}
+			return NoVal, false
+		}
+		if isAccGetVar(in.Args[0], accVar, defs) {
+			return unwrap(in.Args[1])
+		}
+		if isAccGetVar(in.Args[1], accVar, defs) {
+			return unwrap(in.Args[0])
+		}
+	case OpSelectI:
+		if accType != TInt || in.NumArgs != 3 {
+			return NoVal, false
+		}
+		if isAccGetVar(in.Args[2], accVar, defs) {
+			return in.Args[1], true
+		}
+		if isAccGetVar(in.Args[1], accVar, defs) {
+			return in.Args[2], true
+		}
+	}
+	return NoVal, false
+}
+
+func buildPeriodicSeq2Plan(
+	reg *LoopRegion,
+	opKind PeriodicOpKind,
+	combKind PeriodicCombKind,
+	src1, src2 *Inst,
+	idxVar, accVar int,
+	preDefs, defs map[ValID]*Inst,
+	consts map[ValID]int64,
+) *PeriodicSeqPlan {
+	k1, ok1 := periodicIntSrcKind(src1.Op)
+	k2, ok2 := periodicIntSrcKind(src2.Op)
+	if !ok1 || !ok2 {
+		return nil
+	}
+	ps1 := buildPeriodicSeqPlan(reg, k1, opKind, src1.Args[0], src1.Args[1], idxVar, accVar, preDefs, defs, consts)
+	ps2 := buildPeriodicSeqPlan(reg, k2, opKind, src2.Args[0], src2.Args[1], idxVar, accVar, preDefs, defs, consts)
+	if ps1 == nil || ps2 == nil {
+		return nil
+	}
+	if ps1.HasConstP && ps2.HasConstP {
+		if _, ok := periodicLCMUnderLimit(ps1.Period, ps2.Period); !ok {
+			return nil
+		}
+	}
+	ps1.HasSeq2 = true
+	ps1.CombKind = combKind
+	ps1.Src2Kind = ps2.SrcKind
+	ps1.Src2Val = ps2.SrcVal
+	ps1.Base2 = ps2.Base
+	ps1.Off2Delta = ps2.OffDelta
+	ps1.HasConstP2 = ps2.HasConstP
+	ps1.Period2 = ps2.Period
+	ps1.Period2Val = ps2.PeriodVal
+	ps1.IsPow2_2 = ps2.IsPow2
+	ps1.IsMask2 = ps2.IsMask
+	return ps1
+}
+
+func matchPeriodicSeq2SingleBlock(
+	reg *LoopRegion,
+	loads []*Inst,
+	setAcc *Inst,
+	idxVar, accVar int,
+	accType Type,
+	preDefs, defs map[ValID]*Inst,
+	consts map[ValID]int64,
+) *PeriodicSeqPlan {
+	candID, ok := extractPeriodicCombCand(setAcc.Args[0], accVar, accType, defs)
+	if !ok {
+		return nil
+	}
+	comb, combKind, src1, src2, ok := matchPeriodicComb(candID, loads, defs)
+	if !ok {
+		return nil
+	}
+	opKind, ok := matchPeriodicOp(setAcc.Args[0], comb.ID, false, accVar, accType, defs)
+	if !ok {
+		return nil
+	}
+	return buildPeriodicSeq2Plan(reg, opKind, combKind, src1, src2, idxVar, accVar, preDefs, defs, consts)
+}
+
+func matchPeriodicSeq2DiamondMinMax(
+	reg *LoopRegion,
+	loads []*Inst,
+	b0 *Block,
+	setAcc, thenGet *Inst,
+	thenOnTrue bool,
+	lastVarVal map[int]ValID,
+	idxVar, accVar int,
+	accType Type,
+	preDefs, defs map[ValID]*Inst,
+	consts map[ValID]int64,
+) *PeriodicSeqPlan {
+	if accType != TInt {
+		return nil
+	}
+	var candID ValID
+	if thenGet != nil {
+		if setAcc.Args[0] != thenGet.ID {
+			return nil
+		}
+		candID = lastVarVal[int(thenGet.AuxIdx)]
+	} else {
+		candID = setAcc.Args[0]
+	}
+	comb, combKind, src1, src2, ok := matchPeriodicComb(candID, loads, defs)
+	if !ok {
+		return nil
+	}
+	cmp := defs[b0.Term.CondVal]
+	negated := !thenOnTrue
+	if cmp != nil && cmp.Op == OpNotB && cmp.NumArgs == 1 {
+		negated = !negated
+		cmp = defs[cmp.Args[0]]
+	}
+	opKind, ok := matchMinMaxCmp(cmp, comb.ID, accVar, negated, defs)
+	if !ok {
+		return nil
+	}
+	return buildPeriodicSeq2Plan(reg, opKind, combKind, src1, src2, idxVar, accVar, preDefs, defs, consts)
 }
 
 func r7ExtractIdxOff(xID ValID, idxVar int, defs map[ValID]*Inst, consts map[ValID]int64) (int64, bool) {
