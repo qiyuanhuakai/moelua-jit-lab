@@ -87,6 +87,12 @@ type jitExecCtx struct {
 	pcallIdx    uint32     // State-local descriptor for the original base pcall
 	strByteIdx  uint32     // State-local descriptor for the original string.byte
 	strSubIdx   uint32     // State-local descriptor for the original string.sub
+	selectIdx   uint32     // State-local descriptor for the original base select
+	toStringIdx uint32     // State-local descriptor for the original base tostring (0 if stringMT has __tostring)
+	strMetaRefPtr uintptr  // &s.stringMetaRef (guard against debug.setmetatable("", ...))
+	strMetaRef  uint32     // saved s.stringMetaRef
+	strMetaShape uint32    // saved stringMT.shapeRef
+	strMetaDictGen uint64  // saved stringMT hash dictGen (when hasHash)
 	byteStrsPtr uintptr    // &s.singleByteRefs[0] (0 disables inline JIT 1-byte string.sub)
 	stateNCCalls   uintptr // &s.nCcalls (for inline JIT pcall)
 	nextDictGenPtr uintptr // &s.nextDictGen (monotonic dictGen bump for lHashSetInt)
@@ -151,9 +157,15 @@ const (
 	jitCtxAssertIdx   = int32(unsafe.Offsetof(jitExecCtx{}.assertIdx))
 	jitCtxSetMetaIdx  = int32(unsafe.Offsetof(jitExecCtx{}.setMetaIdx))
 	jitCtxPCallIdx    = int32(unsafe.Offsetof(jitExecCtx{}.pcallIdx))
-	jitCtxStrByteIdx  = int32(unsafe.Offsetof(jitExecCtx{}.strByteIdx))
-	jitCtxStrSubIdx   = int32(unsafe.Offsetof(jitExecCtx{}.strSubIdx))
-	jitCtxByteStrsPtr = int32(unsafe.Offsetof(jitExecCtx{}.byteStrsPtr))
+	jitCtxStrByteIdx     = int32(unsafe.Offsetof(jitExecCtx{}.strByteIdx))
+	jitCtxStrSubIdx      = int32(unsafe.Offsetof(jitExecCtx{}.strSubIdx))
+	jitCtxSelectIdx      = int32(unsafe.Offsetof(jitExecCtx{}.selectIdx))
+	jitCtxToStringIdx    = int32(unsafe.Offsetof(jitExecCtx{}.toStringIdx))
+	jitCtxStrMetaRefPtr  = int32(unsafe.Offsetof(jitExecCtx{}.strMetaRefPtr))
+	jitCtxStrMetaRef     = int32(unsafe.Offsetof(jitExecCtx{}.strMetaRef))
+	jitCtxStrMetaShape   = int32(unsafe.Offsetof(jitExecCtx{}.strMetaShape))
+	jitCtxStrMetaDictGen = int32(unsafe.Offsetof(jitExecCtx{}.strMetaDictGen))
+	jitCtxByteStrsPtr    = int32(unsafe.Offsetof(jitExecCtx{}.byteStrsPtr))
 	jitCtxStateNCCalls   = int32(unsafe.Offsetof(jitExecCtx{}.stateNCCalls))
 	jitCtxNextDictGenPtr = int32(unsafe.Offsetof(jitExecCtx{}.nextDictGenPtr))
 	jitCtxTwupsPtr       = int32(unsafe.Offsetof(jitExecCtx{}.twupsPtr))

@@ -198,7 +198,7 @@ func cleanupSharedProtoEntry(wk protoWeakKey) {
 	}
 }
 
-type staticCallHints uint8
+type staticCallHints uint16
 
 const (
 	hintPCall staticCallHints = 1 << iota
@@ -208,11 +208,13 @@ const (
 	hintSqrt
 	hintAbs
 	hintAssert
+	hintSelect
+	hintToString
 )
 
 // staticNativeHintBit returns the call-hint bit for an exact runtime-resolved
 // static builtin identity on s, or 0 for any other value.
-func (s *State) staticNativeHintBit(v Value) uint8 {
+func (s *State) staticNativeHintBit(v Value) uint16 {
 	if v.tag != tagStaticNative || s == nil {
 		return 0
 	}
@@ -222,19 +224,23 @@ func (s *State) staticNativeHintBit(v Value) uint8 {
 	}
 	switch idx {
 	case s.natives.pcallIdx:
-		return uint8(hintPCall)
+		return uint16(hintPCall)
 	case s.natives.strSubIdx:
-		return uint8(hintSub)
+		return uint16(hintSub)
 	case s.natives.strByteIdx:
-		return uint8(hintByte)
+		return uint16(hintByte)
 	case uint32(s.natives.floorIdx):
-		return uint8(hintFloor)
+		return uint16(hintFloor)
 	case s.natives.sqrtIdx:
-		return uint8(hintSqrt)
+		return uint16(hintSqrt)
 	case s.natives.absIdx:
-		return uint8(hintAbs)
+		return uint16(hintAbs)
 	case s.natives.assertIdx:
-		return uint8(hintAssert)
+		return uint16(hintAssert)
+	case uint32(s.nativeSelectIdx()):
+		return uint16(hintSelect)
+	case uint32(s.nativeToStringIdx()):
+		return uint16(hintToString)
 	}
 	return 0
 }

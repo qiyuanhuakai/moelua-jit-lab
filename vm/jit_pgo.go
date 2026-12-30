@@ -34,7 +34,7 @@ type PGOProtoHint struct {
 	MaxStack        uint8          `json:"max_stack"`
 	IsVararg        bool           `json:"is_vararg"`
 	CodeLen         int            `json:"code_len"`
-	ObservedNatives uint8          `json:"observed_natives,omitempty"`
+	ObservedNatives uint16         `json:"observed_natives,omitempty"`
 	ArrKinds        map[uint8]uint8 `json:"arr_kinds,omitempty"`
 	UpvalArrs       map[int]uint8  `json:"upval_arrs,omitempty"`
 	HotLoopPCs      []int          `json:"hot_loop_pcs,omitempty"`
@@ -190,7 +190,7 @@ func (p *PGOProfile) lookup(proto *bytecode.Proto) *PGOProtoHint {
 	return hint
 }
 
-func (p *PGOProfile) recordProto(proto *bytecode.Proto, observedNatives uint8, arrKinds map[uint8]uint8, upvalArrs map[int]uint8, hasOptLoops bool, bumpHit bool) {
+func (p *PGOProfile) recordProto(proto *bytecode.Proto, observedNatives uint16, arrKinds map[uint8]uint8, upvalArrs map[int]uint8, hasOptLoops bool, bumpHit bool) {
 	if p == nil || proto == nil || len(proto.Code) == 0 {
 		return
 	}
@@ -285,7 +285,7 @@ func (s *State) SnapshotPGOProfile() *PGOProfile {
 			if f == nil || f.proto == nil {
 				continue
 			}
-			var bpObs uint8
+			var bpObs uint16
 			if idx > 0 && idx < len(s.protos) && s.protos[idx] != nil {
 				bpObs = s.protos[idx].observedNatives
 			}

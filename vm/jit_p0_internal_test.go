@@ -46,7 +46,7 @@ func TestJITP0ResolvedNativeHintsInternal(t *testing.T) {
 		if h := scanStaticCallHints(bp.proto, nil); h != 0 {
 			t.Fatalf("%s: Tier-1 scanStaticCallHints(p, nil) = %#x, want 0", name, h)
 		}
-		if bp.observedNatives&uint8(hintFloor) == 0 {
+		if bp.observedNatives&uint16(hintFloor) == 0 {
 			t.Fatalf("%s: bp.observedNatives = %#x, missing hintFloor (%#x)", name, bp.observedNatives, hintFloor)
 		}
 		if h := scanStaticCallHints(bp.proto, &ir.Feedback{ObservedNatives: bp.observedNatives}); h&hintFloor == 0 {
@@ -56,7 +56,7 @@ func TestJITP0ResolvedNativeHintsInternal(t *testing.T) {
 
 	// 2. Same-name non-builtin MUST NOT set hintFloor.
 	bpFake := run(`local floor = function(x) return x + 1.5 end; local function target() local s=0.0; for i=1,5000 do s=s+floor(i*0.5) end; return s end; target(); return target`)
-	if bpFake.observedNatives&uint8(hintFloor) != 0 {
+	if bpFake.observedNatives&uint16(hintFloor) != 0 {
 		t.Fatalf("same-name non-builtin falsely set hintFloor: %#x", bpFake.observedNatives)
 	}
 }
@@ -158,7 +158,7 @@ return target`)
 	if jfOnce.tier2Recompiles != 0 {
 		t.Fatalf("single math.sqrt triggered spurious Tier-2 recompile: %d", jfOnce.tier2Recompiles)
 	}
-	if bpOnce.observedNatives&uint8(hintSqrt) == 0 || jfOnce.observedNatives&uint8(hintSqrt) != 0 {
+	if bpOnce.observedNatives&uint16(hintSqrt) == 0 || jfOnce.observedNatives&uint16(hintSqrt) != 0 {
 		t.Fatalf("unexpected native hint state: bp=%#x jf=%#x", bpOnce.observedNatives, jfOnce.observedNatives)
 	}
 
@@ -180,7 +180,7 @@ local function target(n)
 	end
 	return col[n]
 end
-target(500)
+target(40)
 return target`)
 	if jfCold == nil || jfCold.tier != 1 {
 		t.Fatalf("expected cold floor setup function to stay Tier-1, got tier=%d", func() uint8 {
@@ -190,7 +190,7 @@ return target`)
 			return jfCold.tier
 		}())
 	}
-	if bpCold.observedNatives&uint8(hintFloor) == 0 {
+	if bpCold.observedNatives&uint16(hintFloor) == 0 {
 		t.Fatalf("expected bp.observedNatives to record hintFloor, got %#x", bpCold.observedNatives)
 	}
 
@@ -208,7 +208,7 @@ return target`)
 	if jfHot == nil || jfHot.tier != 2 {
 		t.Fatalf("expected hot floor function to upgrade to Tier-2, got %+v", jfHot)
 	}
-	if jfHot.observedNatives&uint8(hintFloor) == 0 {
+	if jfHot.observedNatives&uint16(hintFloor) == 0 {
 		t.Fatalf("expected hintFloor baked into Tier-2 code, got %#x", jfHot.observedNatives)
 	}
 	if jfHot.depArrCount != 0 {

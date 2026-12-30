@@ -356,6 +356,8 @@ func (e *a64OptEmit) emitForIntLoop() {
 		}
 	} else if e.reg.Vec != nil {
 		e.emitNEONVecLoop(lScalarLoop, lChunkDone)
+	} else if e.reg.PeriodicStrByte != nil && e.alloc.ValLoc[e.reg.PeriodicStrByte.StrVal].Phys >= 0 {
+		e.emitPeriodicStrByte(e.reg.PeriodicStrByte, lScalarLoop, lChunkDone)
 	} else if pa, ok := ir.MatchPeriodicAddFArr(e.reg); ok && e.alloc.ValLoc[pa.ArrVal].Phys >= 0 {
 		e.emitPeriodicAddFArrFast(pa, lChunkDone)
 		if u := canA64Unroll(e.reg); u > 0 {
@@ -890,6 +892,91 @@ func (e *a64OptEmit) emitPreheader(fail arm64.Label) {
 			e.a.CBZ(arm64.X14, fail)
 			e.a.CMP(arm64.X12, arm64.X14)
 			e.a.BCond(arm64.NE, fail)
+		case ir.OpGuardUpvalStrByte, ir.OpGuardUpvalStrSub, ir.OpGuardUpvalPCall:
+			e.emitLoadUpvalPre(int(in.AuxIdx), arm64.X12, arm64.X13, fail)
+			e.a.CMPImm(arm64.X13, uint32(tagStaticNative))
+			e.a.BCond(arm64.NE, fail)
+			off := jitCtxStrByteIdx
+			if in.Op == ir.OpGuardUpvalStrSub {
+				off = jitCtxStrSubIdx
+			} else if in.Op == ir.OpGuardUpvalPCall {
+				off = jitCtxPCallIdx
+			}
+			e.a.LDRW(arm64.X14, a64Ctx, off)
+			e.a.CBZ(arm64.X14, fail)
+			e.a.CMP(arm64.X12, arm64.X14)
+			e.a.BCond(arm64.NE, fail)
+		case ir.OpGuardTabUpPCall:
+			e.emitLoadUpvalPre(int(in.UpvalIdx), arm64.X12, arm64.X13, fail)
+			e.a.CMPImm(arm64.X13, uint32(tagTable))
+			e.a.BCond(arm64.NE, fail)
+			e.c.emitResolveSmall(arm64.X12, arm64.X15, arm64.X14) // X15 = *Table (_ENV)
+			e.a.LDR(arm64.X16, a64Ctx, jitCtxIC)
+			e.a.CBZ(arm64.X16, fail)
+			e.a.MOVImm32(arm64.X12, uint32(in.AuxIdx*jitICSize))
+			e.a.ADD(arm64.X16, arm64.X16, arm64.X12)
+			e.a.LDRB(arm64.X12, arm64.X16, jitICKind)
+			e.a.CMPImm(arm64.X12, uint32(icEnvSlot))
+			e.a.BCond(arm64.NE, fail)
+			e.a.LDRW(arm64.X12, arm64.X16, jitICHolderRef)
+			e.a.LDRW(arm64.X13, arm64.X15, jitTblSelf)
+			e.a.CMPW(arm64.X12, arm64.X13)
+			e.a.BCond(arm64.NE, fail)
+			e.a.LDRB(arm64.X12, arm64.X15, jitTblFlags)
+			e.a.TSTImm(arm64.X12, 1<<jitTblFlagHashBit)
+			e.a.BCond(arm64.EQ, fail)
+			e.a.LDRW(arm64.X12, arm64.X15, jitTblStorageRef)
+			e.a.CBZ(arm64.X12, fail)
+			e.c.branchBitSet(arm64.X12, jitArenaLargeBit, fail)
+			e.c.emitResolveSmall(arm64.X12, arm64.X15, arm64.X14) // X15 = *tableHash
+			e.a.LDR(arm64.X13, arm64.X15, jitThashDictGen)
+			e.a.LDR(arm64.X14, arm64.X16, jitICEpoch)
+			e.a.CMP(arm64.X13, arm64.X14)
+			e.a.BCond(arm64.NE, fail)
+			e.a.LDRW(arm64.X12, arm64.X15, jitThashNodesRef)
+			e.a.CBZ(arm64.X12, fail)
+			e.c.emitResolveFast(arm64.X12, arm64.X15, arm64.X14) // X15 = *hashNode[0]
+			e.a.LDRW(arm64.X13, arm64.X16, jitICSlot)
+			e.a.ADDShift(arm64.X14, arm64.X13, arm64.X13, arm64.ShiftLSL, 2)
+			e.a.ADDShift(arm64.X15, arm64.X15, arm64.X14, arm64.ShiftLSL, 3)
+			e.a.LDP(arm64.X12, arm64.X13, arm64.X15, jitHNodeVal)
+			e.a.CMPImm(arm64.X13, uint32(tagStaticNative))
+			e.a.BCond(arm64.NE, fail)
+			e.a.LDRW(arm64.X14, a64Ctx, jitCtxPCallIdx)
+			e.a.CBZ(arm64.X14, fail)
+			e.a.CMP(arm64.X12, arm64.X14)
+			e.a.BCond(arm64.NE, fail)
+		case ir.OpGuardRegStrByte, ir.OpGuardRegStrSub, ir.OpGuardRegPCall:
+			e.c.loadReg(int(in.Slot), arm64.X12, arm64.X13)
+			e.a.CMPImm(arm64.X13, uint32(tagStaticNative))
+			e.a.BCond(arm64.NE, fail)
+			off := jitCtxStrByteIdx
+			if in.Op == ir.OpGuardRegStrSub {
+				off = jitCtxStrSubIdx
+			} else if in.Op == ir.OpGuardRegPCall {
+				off = jitCtxPCallIdx
+			}
+			e.a.LDRW(arm64.X14, a64Ctx, off)
+			e.a.CBZ(arm64.X14, fail)
+			e.a.CMP(arm64.X12, arm64.X14)
+			e.a.BCond(arm64.NE, fail)
+		case ir.OpUnboxStr:
+			if in.UpvalIdx >= 0 {
+				e.emitLoadUpvalPre(int(in.AuxIdx), arm64.X12, arm64.X13, fail)
+			} else {
+				e.c.loadReg(int(in.Slot), arm64.X12, arm64.X13)
+			}
+			e.a.CMPImm(arm64.X13, uint32(tagString))
+			e.a.BCond(arm64.NE, fail)
+			e.c.emitResolveFast(arm64.X12, arm64.X12, arm64.X14)
+			e.a.LDRB(arm64.X13, arm64.X12, jitStrFlags)
+			e.c.branchBitSet(arm64.X13, 1, fail)
+			e.storeG(loc, arm64.X12)
+		case ir.OpGuardStrLen:
+			sR := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
+			e.a.LDR(arm64.X13, sR, jitStrLen)
+			e.a.CMPImm(arm64.X13, uint32(in.ImmI))
+			e.a.BCond(arm64.LT, fail)
 		case ir.OpGuardCalleePro:
 			if in.UpvalIdx >= 0 {
 				e.emitLoadUpvalPre(int(in.UpvalIdx), arm64.X12, arm64.X13, fail)
@@ -1772,6 +1859,32 @@ func (e *a64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 			d := e.dstG(loc, arm64.X14)
 			e.a.CMPImm(l, 0)
 			e.a.CNEG(d, l, arm64.LT)
+			e.storeG(loc, d)
+
+		case ir.OpLoadStrByte:
+			sR := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
+			iR := e.loadG(e.alloc.ValLoc[in.Args[1]], arm64.X13)
+			if iR != arm64.X13 {
+				e.a.MOV(arm64.X13, iR)
+			}
+			d := e.dstG(loc, arm64.X14)
+			if !in.BCE {
+				e.a.LDR(arm64.X15, sR, jitStrLen)
+				lNonNeg := e.a.NewLabel()
+				e.a.CMPImm(arm64.X13, 0)
+				e.a.BCond(arm64.GE, lNonNeg)
+				e.a.ADD(arm64.X13, arm64.X13, arm64.X15)
+				e.a.ADDImm(arm64.X13, arm64.X13, 1)
+				e.a.Bind(lNonNeg)
+				e.a.SUBImm(arm64.X13, arm64.X13, 1)
+				e.a.CMP(arm64.X13, arm64.X15)
+				e.a.BCond(arm64.HS, e.deopt)
+				e.a.ADDImm(arm64.X15, sR, uint32(jitStrHeaderSize))
+				e.a.LDRBReg(d, arm64.X15, arm64.X13)
+			} else {
+				e.a.ADDImm(arm64.X15, sR, uint32(jitStrHeaderSize-1))
+				e.a.LDRBReg(d, arm64.X15, arm64.X13)
+			}
 			e.storeG(loc, d)
 
 		case ir.OpAddF:
@@ -4382,4 +4495,87 @@ func mapA64FPCond(c ir.CmpCond) arm64.Cond {
 	default:
 		return arm64.GE
 	}
+}
+
+func (e *a64OptEmit) emitPeriodicStrByte(ps *ir.PeriodicStrBytePlan, lScalarLoop, lChunkDone arm64.Label) {
+	lSkip := e.a.NewLabel()
+	if e.reg.HasConstStep {
+		if e.reg.ConstStep != 1 {
+			return
+		}
+	} else if e.stepVal != ir.NoVal {
+		stR := e.loadG(e.alloc.ValLoc[e.stepVal], arm64.X12)
+		e.a.CMPImm(stR, 1)
+		e.a.BCond(arm64.NE, lSkip)
+	} else {
+		return
+	}
+
+	strR := e.loadG(e.alloc.ValLoc[ps.StrVal], arm64.X17)
+	cntR := e.loadG(e.alloc.ValLoc[e.cntVal], arm64.X12)
+	if cntR != arm64.X12 {
+		e.a.MOV(arm64.X12, cntR)
+	}
+	e.a.CMPImm(arm64.X12, 0)
+	e.a.BCond(arm64.LE, lChunkDone)
+	e.a.MOVImm64(arm64.X13, uint64(ps.Period))
+	e.a.UDIV(arm64.X14, arm64.X12, arm64.X13)             // X14 = nFull
+	e.a.MSUB(arm64.X15, arm64.X14, arm64.X13, arm64.X12) // X15 = rem
+	e.a.CBZ(arm64.X14, lSkip)
+	if ps.IsFloat {
+		e.a.MOVImm64(arm64.X16, uint64(1)<<44)
+		e.a.CMP(arm64.X14, arm64.X16)
+		e.a.BCond(arm64.HI, lSkip)
+	}
+
+	// Sum bytes [0 .. Period-1] into X16.
+	e.a.ADDImm(arm64.X12, strR, uint32(jitStrHeaderSize))
+	e.a.MOV(arm64.X16, arm64.XZR)
+	e.a.MOV(arm64.X13, arm64.XZR)
+	lSum := e.a.NewLabel()
+	e.a.Bind(lSum)
+	e.a.LDRBReg(arm64.X17, arm64.X12, arm64.X13)
+	e.a.ADD(arm64.X16, arm64.X16, arm64.X17)
+	e.a.ADDImm(arm64.X13, arm64.X13, 1)
+	e.a.CMPImm(arm64.X13, uint32(ps.Period))
+	e.a.BCond(arm64.LT, lSum)
+
+	// total = nFull * periodSum -> X16.
+	e.a.MUL(arm64.X16, arm64.X16, arm64.X14)
+
+	accLoc := e.alloc.VarLoc[ps.AccVar]
+	if ps.IsFloat {
+		accF := e.loadF(accLoc, arm64.D24)
+		if accF != arm64.D24 {
+			e.a.FMOV(arm64.D24, accF)
+		}
+		e.a.FABS(arm64.D25, arm64.D24)
+		e.a.SCVTF(arm64.D26, arm64.X16)
+		e.a.FADD(arm64.D25, arm64.D25, arm64.D26)
+		e.a.MOVImm64(arm64.X12, 0x4330000000000000) // 2^53
+		e.a.FMOVToF(arm64.D27, arm64.X12)
+		e.a.FCMP(arm64.D25, arm64.D27)
+		e.a.BCond(arm64.VS, lSkip)
+		e.a.BCond(arm64.HI, lSkip)
+		e.a.FADD(arm64.D24, arm64.D24, arm64.D26)
+		e.storeF(accLoc, arm64.D24)
+	} else {
+		accR := e.loadG(accLoc, arm64.X12)
+		e.a.ADD(arm64.X12, accR, arm64.X16)
+		e.storeG(accLoc, arm64.X12)
+	}
+
+	// idx += nFull * Period; cnt = rem.
+	e.a.MOVImm64(arm64.X13, uint64(ps.Period))
+	e.a.MUL(arm64.X14, arm64.X14, arm64.X13)
+	idxLoc := e.alloc.VarLoc[ps.IdxVar]
+	idxR := e.loadG(idxLoc, arm64.X12)
+	e.a.ADD(arm64.X12, idxR, arm64.X14)
+	e.storeG(idxLoc, arm64.X12)
+
+	e.storeG(e.alloc.ValLoc[e.cntVal], arm64.X15)
+	e.a.CBZ(arm64.X15, lChunkDone)
+	e.a.B(lScalarLoop)
+
+	e.a.Bind(lSkip)
 }
