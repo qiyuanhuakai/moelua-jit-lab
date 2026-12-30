@@ -1008,17 +1008,23 @@ func (e *x64OptEmit) emitPreheader(fail amd64.Label) {
 				e.storeG(loc, amd64.RCX)
 			}
 		case ir.OpLenTable:
-			e.c.loadReg(int(in.Slot), amd64.RAX, amd64.RCX)
-			e.a.CMPQImm(amd64.RCX, int32(tagTable))
+			var tblR amd64.Reg
+			if in.NumArgs == 1 {
+				tblR = e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RCX)
+			} else {
+				e.c.loadReg(int(in.Slot), amd64.RAX, amd64.RCX)
+				e.a.CMPQImm(amd64.RCX, int32(tagTable))
+				e.a.JCC(amd64.NE, fail)
+				e.c.emitResolveSmall(amd64.RAX, amd64.RCX, amd64.RDX)
+				tblR = amd64.RCX
+			}
+			e.a.CMPLMemImm(amd64.BaseDisp(tblR, jitTblMetaRef), 0)
 			e.a.JCC(amd64.NE, fail)
-			e.c.emitResolveSmall(amd64.RAX, amd64.RCX, amd64.RDX)
-			e.a.CMPLMemImm(amd64.BaseDisp(amd64.RCX, jitTblMetaRef), 0)
-			e.a.JCC(amd64.NE, fail)
-			e.a.MOVZXBL(amd64.RDX, amd64.BaseDisp(amd64.RCX, jitTblFlags))
+			e.a.MOVZXBL(amd64.RDX, amd64.BaseDisp(tblR, jitTblFlags))
 			e.a.TESTQImm(amd64.RDX, (1<<jitTblFlagHashBit)|(1<<jitTblFlagMayHaveNilBit))
 			e.a.JCC(amd64.NE, fail)
 			if hasLoc {
-				e.a.MOVLLoad(amd64.RAX, amd64.BaseDisp(amd64.RCX, jitTblArrLen))
+				e.a.MOVLLoad(amd64.RAX, amd64.BaseDisp(tblR, jitTblArrLen))
 				e.storeG(loc, amd64.RAX)
 			}
 		case ir.OpUnboxBool:

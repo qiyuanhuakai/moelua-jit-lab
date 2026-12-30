@@ -3776,6 +3776,11 @@ func (b *loopBuilder) lowerGetField(blk *Block, a, tblSlot uint8, pc int) bool {
 		if ic.ArrKind != ArrKindEmpty {
 			ak = arrKindToType(ic.ArrKind)
 		}
+		if pc+1 < b.cand.EndPC && b.code[pc+1].Op() == bytecode.OP_LEN &&
+			uint8(b.code[pc+1].A()) == a && uint8(b.code[pc+1].B()) == a {
+			b.curSlot[a] = res
+			return true
+		}
 		if ak.IsArray() {
 			arrV := b.emitBody(blk, Inst{Op: OpGuardValArr, Type: ak, Args: [3]ValID{res, NoVal, NoVal}, NumArgs: 1, DeoptPC: pc})
 			b.curSlot[a] = arrV

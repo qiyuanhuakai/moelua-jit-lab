@@ -228,7 +228,7 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 	// Also mark arrLen needed for every preheader OpGuardRange / OpGuardMaskBound / OpGuardArrMinLen / OpGuardArrGenericAllFloat / OpLoadArrTable!
 	for i := range reg.Preheader {
 		in := &reg.Preheader[i]
-		if !in.Dead && (in.Op == OpGuardRange || in.Op == OpGuardMaskBound || in.Op == OpGuardArrMinLen || in.Op == OpGuardArrGenericAllFloat || (in.Op == OpLoadArrTable && !in.BCE)) && in.Args[0] != NoVal {
+		if !in.Dead && (in.Op == OpGuardRange || in.Op == OpGuardMaskBound || in.Op == OpGuardArrMinLen || in.Op == OpGuardArrGenericAllFloat || in.Op == OpGuardIntLELen || in.Op == OpGuardArrUniformShape || (in.Op == OpLoadArrTable && !in.BCE)) && in.Args[0] != NoVal {
 			needsDynLen[in.Args[0]] = true
 		}
 	}

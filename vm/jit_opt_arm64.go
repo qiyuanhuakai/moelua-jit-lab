@@ -1028,17 +1028,23 @@ func (e *a64OptEmit) emitPreheader(fail arm64.Label) {
 				e.storeG(loc, arm64.X14)
 			}
 		case ir.OpLenTable:
-			e.c.loadReg(int(in.Slot), arm64.X12, arm64.X13)
-			e.a.CMPImm(arm64.X13, uint32(tagTable))
-			e.a.BCond(arm64.NE, fail)
-			e.c.emitResolveSmall(arm64.X12, arm64.X14, arm64.X15)
-			e.a.LDRW(arm64.X13, arm64.X14, jitTblMetaRef)
+			var tblR arm64.Reg
+			if in.NumArgs == 1 {
+				tblR = e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X14)
+			} else {
+				e.c.loadReg(int(in.Slot), arm64.X12, arm64.X13)
+				e.a.CMPImm(arm64.X13, uint32(tagTable))
+				e.a.BCond(arm64.NE, fail)
+				e.c.emitResolveSmall(arm64.X12, arm64.X14, arm64.X15)
+				tblR = arm64.X14
+			}
+			e.a.LDRW(arm64.X13, tblR, jitTblMetaRef)
 			e.a.CBNZ(arm64.X13, fail)
-			e.a.LDRB(arm64.X13, arm64.X14, jitTblFlags)
+			e.a.LDRB(arm64.X13, tblR, jitTblFlags)
 			e.c.branchBitSet(arm64.X13, jitTblFlagHashBit, fail)
 			e.c.branchBitSet(arm64.X13, jitTblFlagMayHaveNilBit, fail)
 			if hasLoc {
-				e.a.LDRW(arm64.X12, arm64.X14, jitTblArrLen)
+				e.a.LDRW(arm64.X12, tblR, jitTblArrLen)
 				e.storeG(loc, arm64.X12)
 			}
 		case ir.OpUnboxBool:

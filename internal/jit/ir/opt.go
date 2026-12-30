@@ -31,6 +31,7 @@ func OptimizeRegionWithConfig(reg *LoopRegion, algFlags AlgFlags, algSink *AlgRe
 	runLocalBCE(reg)
 	runDominatedStoreAndInnerWhileBCE(reg)
 	runLICM(reg)
+	hoistInvariantFieldGuards(reg)
 	runBCE(reg)
 	runSuperopt(reg)
 	if rs := runRelOpt(reg); rs.CmpsFolded > 0 || rs.BranchesEliminated > 0 {
@@ -1931,7 +1932,7 @@ func runUniformShapeBCE(reg *LoopRegion) {
 		}
 		isPre[in.ID] = true
 		preDef[in.ID] = in
-		if in.Op == OpGuardTableArr && in.Type == TArrGeneric {
+		if (in.Op == OpGuardTableArr || in.Op == OpGuardValArr) && in.Type == TArrGeneric {
 			if arrVal != NoVal {
 				// Stick to single generic array for clear, conservative proof.
 				return
@@ -3572,6 +3573,163 @@ func runLICM(reg *LoopRegion) {
 				}
 			}
 		}
+	}
+}
+
+// hoistInvariantFieldGuards hoists shape/table-field/array-view/length guards
+// (OpGuardShape, OpLoadSlotTable, OpGuardValArr, OpLenTable) from block 0 of a
+// counted LoopForInt to the preheader when no store in the loop can alias or
+// invalidate them, and eliminates identical guards/loads in downstream blocks.
+// This unlocks nested loops over object-held arrays like `self.bodies` (NBody).
+func hoistInvariantFieldGuards(reg *LoopRegion) {
+	if reg == nil || reg.Kind != LoopForInt || len(reg.Blocks) == 0 || reg.Blocks[0] == nil {
+		return
+	}
+	if len(reg.Blocks) < 2 {
+		hasLoadSlotTbl := false
+		for i := range reg.Blocks[0].Insts {
+			in := &reg.Blocks[0].Insts[i]
+			if !in.Dead && in.Op == OpLoadSlotTable {
+				hasLoadSlotTbl = true
+				break
+			}
+		}
+		if !hasLoadSlotTbl {
+			return
+		}
+	}
+	type shapeSlotKey struct {
+		shape uint32
+		slot  int32
+	}
+	shapeOf := make(map[ValID]uint32, 8)
+	polyShape := make(map[ValID]bool, 4)
+	for i := range reg.Preheader {
+		in := &reg.Preheader[i]
+		if !in.Dead && in.Op == OpGuardShape {
+			if in.ImmI2 != 0 {
+				polyShape[in.ID] = true
+			} else {
+				shapeOf[in.ID] = in.AuxU32
+			}
+		}
+	}
+	for _, blk := range reg.Blocks {
+		if blk == nil {
+			continue
+		}
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			if !in.Dead && in.Op == OpGuardShape {
+				if in.ImmI2 != 0 {
+					polyShape[in.ID] = true
+				} else {
+					shapeOf[in.ID] = in.AuxU32
+				}
+			}
+		}
+	}
+	unsafeAllSlots := false
+	writtenShapeSlots := make(map[shapeSlotKey]bool, 8)
+	for _, blk := range reg.Blocks {
+		if blk == nil {
+			continue
+		}
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			if in.Dead {
+				continue
+			}
+			switch in.Op {
+			case OpStoreSlotInt, OpStoreArrInt, OpStoreArrFlt, OpStoreArrGenericFlt,
+				OpStoreArrBool, OpStoreArrTable, OpGuardMetaNewIndexInc, OpNewTableSmall, OpStoreClosedInt:
+				return
+			case OpStoreSlotFloat:
+				if polyShape[in.Args[0]] {
+					unsafeAllSlots = true
+				} else if sh, ok := shapeOf[in.Args[0]]; ok {
+					writtenShapeSlots[shapeSlotKey{shape: sh, slot: in.AuxIdx}] = true
+				} else {
+					unsafeAllSlots = true
+				}
+			}
+		}
+	}
+	inPre := make(map[ValID]bool, len(reg.Preheader))
+	preCSE := make(map[cseKey]ValID, len(reg.Preheader))
+	makeKey := func(in *Inst) cseKey {
+		return cseKey{
+			op:     in.Op,
+			typ:    in.Type,
+			a0:     in.Args[0],
+			a1:     in.Args[1],
+			immI:   in.ImmI,
+			immU:   in.ImmU,
+			auxIdx: in.AuxIdx,
+			auxU32: in.AuxU32,
+		}
+	}
+	isHoistableOp := func(in *Inst) bool {
+		switch in.Op {
+		case OpGuardShape:
+			return in.NumArgs == 1 && in.ImmI2 == 0
+		case OpLoadSlotTable:
+			if unsafeAllSlots || in.NumArgs != 1 {
+				return false
+			}
+			sh, ok := shapeOf[in.Args[0]]
+			return ok && !writtenShapeSlots[shapeSlotKey{shape: sh, slot: in.AuxIdx}]
+		case OpGuardValArr:
+			return in.NumArgs == 1
+		case OpLenTable:
+			return in.NumArgs == 1
+		}
+		return false
+	}
+	for i := range reg.Preheader {
+		in := &reg.Preheader[i]
+		if !in.Dead {
+			inPre[in.ID] = true
+			if isHoistableOp(in) {
+				preCSE[makeKey(in)] = in.ID
+			}
+		}
+	}
+	remap := make(map[ValID]ValID, 8)
+	// Hoist safe invariant guards/loads from block 0 (always executed on loop entry)
+	// and deduplicate identical ops across all blocks.
+	for bi, blk := range reg.Blocks {
+		if blk == nil {
+			continue
+		}
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			if in.Dead {
+				continue
+			}
+			rewriteArgs(in, remap)
+			if !isHoistableOp(in) {
+				continue
+			}
+			if !inPre[in.Args[0]] {
+				continue
+			}
+			k := makeKey(in)
+			if prev, ok := preCSE[k]; ok {
+				remap[in.ID] = prev
+				in.Dead = true
+				continue
+			}
+			if bi == 0 {
+				reg.Preheader = append(reg.Preheader, *in)
+				inPre[in.ID] = true
+				preCSE[k] = in.ID
+				in.Dead = true
+			}
+		}
+	}
+	if len(remap) > 0 {
+		applyRemap(reg, remap)
 	}
 }
 
