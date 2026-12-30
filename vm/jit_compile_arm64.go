@@ -3783,23 +3783,20 @@ func (c *a64Baseline) emitCall(ipc int, w bytecode.Instruction) {
 	a := w.A()
 	b := w.B()
 	cArg := w.C()
-	if b == 0 && cArg != 2 {
-		c.a.B(c.cold(ipc))
-		return
-	}
 	nargs := b - 1
 	c.loadReg(a, arm64.X5, arm64.X6) // fn = (X5, X6)
 
+	hasStatic := b != 0 || cArg == 2
 	lCheckStatic := c.a.NewLabel()
-	if b == 0 {
-		c.a.B(lCheckStatic)
-	} else {
-		c.a.CMPImm(arm64.X6, uint32(tagClosure))
+	c.a.CMPImm(arm64.X6, uint32(tagClosure))
+	if hasStatic {
 		c.a.BCond(arm64.NE, lCheckStatic)
+	} else {
+		c.a.BCond(arm64.NE, c.cold(ipc))
 	}
 
-	// Fast self-closure recursive call path (non-vararg only), placed out-of-line so non-recursive calls fall straight through.
-	if !c.bp.isVararg {
+	// Fast self-closure recursive call path (non-vararg, fixed nargs only), placed out-of-line so non-recursive calls fall straight through.
+	if !c.bp.isVararg && b != 0 {
 		lSelf := c.a.NewLabel()
 		c.a.LDRW(arm64.X8, a64Ctx, jitCtxCurClRef)
 		c.a.CMPW(arm64.X5, arm64.X8)
@@ -3907,8 +3904,17 @@ func (c *a64Baseline) emitCall(ipc int, w bytecode.Instruction) {
 	}
 	c.a.ADDImm(arm64.X15, arm64.X14, 1) // newBase = funcIdx + 1
 	c.a.LDRB(arm64.X8, arm64.X10, jitBPMaxStack)
-	c.a.ADD(arm64.X9, arm64.X15, arm64.X8)                    // frameEnd = newBase + maxStack
-	c.a.ADDImm(arm64.X11, arm64.X9, uint32(nargs+stackSlack)) // need = newBase + nargs + maxStack + stackSlack (ldo.c:734)
+	c.a.ADD(arm64.X9, arm64.X15, arm64.X8) // frameEnd = newBase + maxStack
+	if b == 0 {
+		// Open-arg call: X3 = actualNargs = th.top - newBase (>= 0), kept live into lFillNil.
+		c.a.LDR(arm64.X3, arm64.X12, jitThTop)
+		c.a.SUBS(arm64.X3, arm64.X3, arm64.X15)
+		c.a.BCond(arm64.LT, c.cold(ipc))
+		c.a.ADD(arm64.X11, arm64.X9, arm64.X3)
+		c.a.ADDImm(arm64.X11, arm64.X11, uint32(stackSlack)) // need = newBase + maxStack + actualNargs + stackSlack
+	} else {
+		c.a.ADDImm(arm64.X11, arm64.X9, uint32(nargs+stackSlack)) // need = newBase + nargs + maxStack + stackSlack (ldo.c:734)
+	}
 	c.a.LDR(arm64.X2, arm64.X12, jitThStackLen)
 	c.a.CMP(arm64.X11, arm64.X2)
 	c.a.BCond(arm64.GT, c.cold(ipc))
@@ -3938,7 +3944,9 @@ func (c *a64Baseline) emitCall(ipc int, w bytecode.Instruction) {
 
 	// Fill missing params with nil if nargs < numParams
 	c.a.LDRB(arm64.X11, arm64.X10, jitBPNumParams)
-	c.a.MOVZ(arm64.X3, uint16(nargs), 0)
+	if b != 0 {
+		c.a.MOVZ(arm64.X3, uint16(nargs), 0)
+	}
 	lParamsDone := c.a.NewLabel()
 	lFillNil := c.a.NewLabel()
 	c.a.CMP(arm64.X3, arm64.X11)
@@ -4032,6 +4040,9 @@ func (c *a64Baseline) emitCall(ipc int, w bytecode.Instruction) {
 	c.a.Bind(lSameBP)
 	c.a.BR(arm64.X16)
 
+	if !hasStatic {
+		return
+	}
 	// Static builtin calls.
 	c.a.Bind(lCheckStatic)
 	if (cArg == 0 && b != 4) || (cArg != 0 && ((b < 2 && !(b == 0 && cArg == 2)) || cArg < 1 || cArg > 3)) {
@@ -4929,10 +4940,38 @@ func (c *a64Baseline) emitTailCall(ipc int, w bytecode.Instruction) {
 		c.a.CMP(arm64.X11, arm64.X12)
 		c.a.BCond(arm64.GT, c.cold(ipc))
 
-		// Validate t (X5 -> X2).
+		// Validate t (X5 -> X2). Allow replacing a pure single-key {__index=Parent}
+		// metatable (subclass constructors like IdentitySet.new).
 		c.emitResolveSmall(arm64.X5, arm64.X2, arm64.X11)
 		c.a.LDRW(arm64.X11, arm64.X2, jitTblMetaRef)
-		c.a.CBNZ(arm64.X11, c.cold(ipc))
+		lTMOldMTOK := c.a.NewLabel()
+		lTMCheckOldMT := c.a.NewLabel()
+		c.a.CBNZ(arm64.X11, lTMCheckOldMT)
+		c.a.Bind(lTMOldMTOK)
+		c.deferred = append(c.deferred, func() {
+			c.a.Bind(lTMCheckOldMT)
+			c.emitResolveSmall(arm64.X11, arm64.X12, arm64.X15)
+			c.a.LDRW(arm64.X11, arm64.X12, jitTblMetaRef)
+			c.a.CBNZ(arm64.X11, c.cold(ipc))
+			c.a.LDRW(arm64.X11, arm64.X12, jitTblArrLen)
+			c.a.CBNZ(arm64.X11, c.cold(ipc))
+			c.a.LDRB(arm64.X11, arm64.X12, jitTblFlags)
+			c.branchBitSet(arm64.X11, jitTblFlagHashBit, c.cold(ipc))
+			c.a.MOVZ(arm64.X15, uint16((1<<jitTblFlagIsProtoBit)|(1<<jitTblFlagIndexProxyBit)), 0)
+			c.a.AND(arm64.X11, arm64.X11, arm64.X15)
+			c.a.CMP(arm64.X11, arm64.X15)
+			c.a.BCond(arm64.NE, c.cold(ipc))
+			c.a.LDRB(arm64.X11, arm64.X12, jitTblSlotsLen)
+			c.a.CMPImm(arm64.X11, 1)
+			c.a.BCond(arm64.NE, c.cold(ipc))
+			c.a.LDRW(arm64.X11, arm64.X12, jitTblStorageRef)
+			c.a.CBNZ(arm64.X11, c.cold(ipc))
+			c.a.LDRW(arm64.X11, arm64.X12, jitTblShapeRef)
+			c.a.LDRW(arm64.X15, arm64.X4, jitICSlot)
+			c.a.CMPW(arm64.X11, arm64.X15)
+			c.a.BCond(arm64.NE, c.cold(ipc))
+			c.a.B(lTMOldMTOK)
+		})
 		c.a.LDRB(arm64.X11, arm64.X2, jitTblFlags)
 		c.branchBitSet(arm64.X11, jitTblFlagIsProtoBit, c.cold(ipc))
 		c.branchBitSet(arm64.X11, jitTblFlagIndexProxyBit, c.cold(ipc))

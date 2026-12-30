@@ -688,6 +688,11 @@ reloadFrame:
 			s.tryCachedSetMetatable(th, &ev, ipc, w, regs) {
 			goto reloadFrame
 		}
+		if w.Op() == bytecode.OP_TAILCALL && w.B() == 3 && !w.K() && w.A() < len(regs)-2 &&
+			regs[w.A()+1].IsTable() && regs[w.A()+2].IsTable() &&
+			s.tryFastReplaceProxySetMetatable(th, &ev, ipc, w, regs) {
+			goto reloadFrame
+		}
 		if w.Op() == bytecode.OP_CALL && (w.B() == 2 || w.B() == 3) && w.C() >= 1 && w.C() <= 3 &&
 			jf != nil && ipc+1 < len(jf.pcEntries) &&
 			s.natives.pcallIdx != 0 && s.natives.errorIdx != 0 &&
@@ -1405,4 +1410,78 @@ func (s *State) stepJITUncompiled(th *Thread, ev *frameEnv, ipc int, w bytecode.
 		return pc, false, false, nil
 	}
 	return s.stepAsmCold(th, ev, ipc, w, regs, entryDepth)
+}
+
+// tryFastReplaceProxySetMetatable handles subclass constructors of the form
+// `return setmetatable(obj, {__index = Child})` where obj already carries a pure
+// single-key `{__index = Parent}` metatable (no __metatable, __gc, or extra keys).
+// Records icTailSetMeta so subsequent calls execute entirely in native emitTailCall.
+func (s *State) tryFastReplaceProxySetMetatable(th *Thread, ev *frameEnv, ipc int, w bytecode.Instruction, regs *[256]Value) bool {
+	a := w.A()
+	fn := regs[a]
+	if fn.tag != tagStaticNative || s.asNative(fn) != stdBaseSetMetatable {
+		return false
+	}
+	v, m := regs[a+1], regs[a+2]
+	if v == m || s.allocCanFail() || s.memExceeded ||
+		s.gcCheckArmed || s.closeSelfPending || s.closeDeferred || s.intrFlag != nil ||
+		th.hookMask != 0 || th.topScopeID != 0 || int(th.tbclist) >= ev.base ||
+		th.nframe >= th.framesCap || s.needsHookedRun(th) {
+		return false
+	}
+	cf := &ev.frames[ev.ci]
+	if (cf.nresults != 1 && cf.nresults != -1) || cf.funcIdx+5 > th.stackLen-stackSlack {
+		return false
+	}
+	t, mt := s.asTable(v), s.asTable(m)
+	if t.metaRef == arena.NullRef || t.shapeRef == arena.NullRef ||
+		t.hdr.Flags&(tblFlagIsProto|tblFlagIndexProxy) != 0 || t.hdr.IsBlack() {
+		return false
+	}
+	oldMT := arena.AsSmall[Table](s.arena, t.metaRef)
+	if oldMT.metaRef != arena.NullRef || oldMT.arrLen != 0 || oldMT.storageRef != arena.NullRef ||
+		oldMT.slotsLen != 1 || oldMT.hdr.Flags&tblFlagHasHash != 0 ||
+		oldMT.hdr.Flags&(tblFlagIsProto|tblFlagIndexProxy) != (tblFlagIsProto|tblFlagIndexProxy) {
+		return false
+	}
+	if s.pureIndexProxyProto(oldMT) == nil {
+		return false
+	}
+	proxy := s.pureIndexProxyProto(mt)
+	if proxy == nil || mt.storageRef != arena.NullRef || mt.slotsLen != 1 || oldMT.shapeRef != mt.shapeRef {
+		return false
+	}
+	shape, _, _, _ := s.shapes.cachedMetaShape(s.arena, t.shapeRef, proxy.self, true)
+	if shape == arena.NullRef {
+		return false
+	}
+	origShape := t.shapeRef
+	s.commitMetatable(t, mt, proxy, mt.self, shape)
+	if ipc < len(ev.bp.icSlots) {
+		if ic := icAt(ev.bp.ic, ev.bp.icSlots[ipc]); ic != nil {
+			if ic.kind == icTailSetMeta && ic.holderRef == proxy.self && ic.slot == int32(mt.shapeRef) {
+				if ic.shapeRef != origShape {
+					ic.polySavePrimary(s)
+				}
+			} else {
+				ic.polyRef = arena.NullRef
+				ic.polyCount = 0
+			}
+			ic.kind = icTailSetMeta
+			ic.shapeRef = origShape
+			ic.targetShapeRef = shape
+			ic.holderRef = proxy.self
+			ic.slot = int32(mt.shapeRef)
+			ic.noMeta = true
+			ic.protoAbsent = false
+			ic.epoch = 0
+		}
+	}
+	cf.pc = ipc + 1
+	th.noteStack(ev.base + a + 3)
+	th.noteFrame(th.nframe + 1)
+	ev.stack[cf.funcIdx] = v
+	th.top = cf.funcIdx + 1
+	th.nframe--
+	return true
 }
