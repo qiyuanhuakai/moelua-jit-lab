@@ -523,7 +523,9 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 			// Trace backwards across OP_MOVE chains inside the loop body to find either
 			// an OP_GETUPVAL or an invariant pre-loop local register.
 			foundUV := false
-						uvIdx := -1
+			hasTabUp := false
+			tabUpICSlot := int32(-1)
+			uvIdx := -1
 			cur := a
 			aborted := false
 			for back := pc - 1; back >= cand.BodyPC; back-- {
@@ -536,6 +538,38 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 						foundUV = true
 						uvIdx = uv
 					}
+					break
+				}
+				if bop == bytecode.OP_GETTABUP && uint8(bw.A()) == cur && (w.C() == 3 || w.C() == 2) && w.B() >= 2 {
+					uv := bw.B()
+					if uv < len(upvalVals) && back < len(bp.icSlots) {
+						if slot := bp.icSlots[back]; slot >= 0 && int(slot) < len(bp.ic) {
+							ic := &bp.ic[slot]
+							env := upvalVals[uv]
+							if ic.kind == icEnvSlot && ic.slot >= 0 && env.IsTable() {
+								et := s.asTable(env)
+								if et != nil && et.self == ic.holderRef && et.hasHash() &&
+									et.storageRef != arena.NullRef && !et.storageRef.IsLarge() {
+									th := arena.AsSmall[tableHash](s.arena, et.storageRef)
+									if th.dictGen == ic.epoch && th.nodesRef != arena.NullRef {
+										nodes := th.nodesSlice(s.arena)
+										if int(ic.slot) < len(nodes) {
+											hn := &nodes[ic.slot]
+											if hn.val == staticNativeValue(s.natives.pcallIdx) && s.natives.pcallIdx != 0 {
+												callee = hn.val
+												foundUV = true
+												hasTabUp = true
+												tabUpICSlot = slot
+												uvIdx = uv
+												break
+											}
+										}
+									}
+								}
+							}
+						}
+					}
+					aborted = true
 					break
 				}
 				if bop == bytecode.OP_MOVE && uint8(bw.A()) == cur {
@@ -593,6 +627,70 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 						SrcIdx:    srcIdx,
 					}
 					continue
+				}
+				if w.C() == 3 || (w.C() == 2 && w.B() >= 2) {
+					if nIdx != 0 && nIdx == s.natives.pcallIdx && regs != nil && int(a+1) < int(bp.maxStack) {
+						// Trace a+1 back through OP_MOVE chains to the invariant pre-loop slot holding f
+						// (since OP_CALL overwrites a+1 with the second return value `v`).
+						fCur := a + 1
+						fAborted := false
+						for back := pc - 1; back >= cand.BodyPC; back-- {
+							bw := p.Code[back]
+							if bw.Op() == bytecode.OP_MOVE && uint8(bw.A()) == fCur {
+								fCur = uint8(bw.B())
+								continue
+							}
+							if uint8(bw.A()) == fCur {
+								switch bw.Op() {
+								case bytecode.OP_SETI, bytecode.OP_SETTABLE, bytecode.OP_SETFIELD,
+									bytecode.OP_EQ, bytecode.OP_LT, bytecode.OP_LE, bytecode.OP_EQK, bytecode.OP_EQI,
+									bytecode.OP_LTI, bytecode.OP_LEI, bytecode.OP_GTI, bytecode.OP_GEI,
+									bytecode.OP_TEST, bytecode.OP_JMP:
+								default:
+									fAborted = true
+									back = cand.BodyPC - 1
+								}
+							}
+						}
+						if !fAborted && int(fCur) < int(bp.maxStack) {
+							target := regs[fCur]
+							if target.IsClosure() {
+								tcl := s.asClosure(target)
+								if tcl != nil {
+									tbp := s.boundProtoOf(tcl)
+									if tbp != nil && tbp.proto != nil && !tbp.isVararg &&
+										w.B()-2 == int(tbp.numParams) && ir.CanInlinePurePCallLeaf(tbp.proto) {
+										if fb.IntrinsicCalls == nil {
+											fb.IntrinsicCalls = make(map[int]ir.IntrinsicCall, 4)
+										}
+										srcIdx := int(cur)
+										if foundUV {
+											srcIdx = uvIdx
+										}
+										fb.IntrinsicCalls[pc] = ir.IntrinsicCall{
+											Kind:        ir.IntrinsicPCall,
+											FromLocal:   !foundUV,
+											HasTabUp:    hasTabUp,
+											SrcIdx:      srcIdx,
+											TabUpICSlot: tabUpICSlot,
+										}
+										if fb.InlineCalls == nil {
+											fb.InlineCalls = make(map[int]*ir.InlineTarget, 4)
+										}
+										fb.InlineCalls[pc] = &ir.InlineTarget{
+											ProtoIdx:  tcl.protoIdx,
+											Proto:     tbp.proto,
+											NumParams: int(tbp.numParams),
+											FromLocal: true,
+											LocalSlot: fCur,
+											IsPCall:   true,
+										}
+										continue
+									}
+								}
+							}
+						}
+					}
 				}
 			}
 			if w.B() == 0 || w.C() == 3 || w.C() == 0 {

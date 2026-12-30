@@ -405,7 +405,10 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 		case bytecode.OP_GETUPVAL:
 			b.written[a] = true
 		case bytecode.OP_GETTABUP:
-			return false
+			if !b.isPCallTabUp(pc, a, b.cand.EndPC) {
+				return false
+			}
+			b.written[a] = true
 		case bytecode.OP_ADDI, bytecode.OP_ADDK, bytecode.OP_SUBK, bytecode.OP_MULK,
 			bytecode.OP_DIVK, bytecode.OP_IDIVK, bytecode.OP_MODK,
 			bytecode.OP_BANDK, bytecode.OP_BORK, bytecode.OP_BXORK,
@@ -480,6 +483,27 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 					b.readInLoop[a+uint8(k)] = true
 				}
 				b.written[a] = true
+				break
+			}
+			if cArg == 3 {
+				if b.fb == nil {
+					return false
+				}
+				tgt, ok := b.fb.InlineCalls[pc]
+				if !ok || tgt == nil || !tgt.IsPCall || !CanInlinePurePCallLeaf(tgt.Proto) || bArg != 2+tgt.NumParams {
+					return false
+				}
+				if tgt.FromLocal && b.written[tgt.LocalSlot] {
+					return false
+				}
+				if ic, ok := b.fb.IntrinsicCalls[pc]; !ok || ic.Kind != IntrinsicPCall || (ic.FromLocal && b.written[uint8(ic.SrcIdx)]) {
+					return false
+				}
+				for k := 0; k < bArg; k++ {
+					b.readInLoop[a+uint8(k)] = true
+				}
+				b.written[a] = true
+				b.written[a+1] = true
 				break
 			}
 			if (cArg != 2 && cArg != 1) || (bArg < 1 && bArg != 0) {
@@ -828,6 +852,17 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 						continue
 					}
 					if tgt, ok := b.fb.InlineCalls[pc]; ok && tgt != nil {
+						if tgt.IsPCall {
+							if b.mergeSlotType(a, TBool) {
+								changed = true
+							}
+							if w.C() == 3 {
+								if rt := inferLeafReturnTypeWithICs(tgt.Proto, nil); rt != TUnknown && b.mergeSlotType(a+1, rt) {
+									changed = true
+								}
+							}
+							continue
+						}
 						if rt := inferLeafReturnTypeWithICs(tgt.Proto, nil); rt != TUnknown && b.mergeSlotType(a, rt) {
 							changed = true
 						}
@@ -1080,6 +1115,16 @@ func (b *loopBuilder) isSupportedCall(pc int, a uint8, bArg int) bool {
 			return bArg-1 == sc.NumParams
 		}
 		if tgt, ok := b.fb.InlineCalls[pc]; ok && tgt != nil {
+			if tgt.IsPCall {
+				if !CanInlinePurePCallLeaf(tgt.Proto) || bArg != 2+tgt.NumParams {
+					return false
+				}
+				if tgt.FromLocal && b.written[tgt.LocalSlot] {
+					return false
+				}
+				ic, ok := b.fb.IntrinsicCalls[pc]
+				return ok && ic.Kind == IntrinsicPCall && (!ic.FromLocal || !b.written[uint8(ic.SrcIdx)])
+			}
 			if canInlineLeafProtoTarget(tgt) {
 				return bArg-1 == tgt.NumParams
 			}
@@ -2299,7 +2344,9 @@ func (b *loopBuilder) lowerBlock(blk *Block, startPC, endPC int, pcToBlock map[i
 				return false
 			}
 		case bytecode.OP_GETTABUP:
-			return false
+			if !b.isPCallTabUp(pc, a, endPC) {
+				return false
+			}
 
 		case bytecode.OP_ADDI:
 			sc := int64(w.SC())
@@ -3290,6 +3337,55 @@ func (b *loopBuilder) lowerCall(blk *Block, a uint8, bArg, pc int) bool {
 
 	// Case 1: Inline tiny pure/closed-upvalue leaf Lua function OR guarded pure pcall(leaf, ...).
 	if b.fb != nil {
+		if tgt, ok := b.fb.InlineCalls[pc]; ok && tgt != nil && tgt.IsPCall && CanInlinePurePCallLeaf(tgt.Proto) {
+			ic, ok := b.fb.IntrinsicCalls[pc]
+			if !ok || ic.Kind != IntrinsicPCall {
+				return false
+			}
+			if ic.FromLocal {
+				if b.written[uint8(ic.SrcIdx)] {
+					return false
+				}
+				b.emitPre(Inst{Op: OpGuardRegPCall, Type: TInt, Slot: uint8(ic.SrcIdx)})
+			} else if ic.HasTabUp {
+				b.emitPreRaw(Inst{Op: OpGuardTabUpPCall, Type: TInt, UpvalIdx: int16(ic.SrcIdx), AuxIdx: ic.TabUpICSlot, DeoptPC: pc})
+			} else {
+				b.emitPreRaw(Inst{Op: OpGuardUpvalPCall, Type: TInt, UpvalIdx: int16(ic.SrcIdx), AuxIdx: int32(ic.SrcIdx)})
+			}
+			if !tgt.FromLocal || b.written[tgt.LocalSlot] {
+				return false
+			}
+			ck := calleeKey{fromLocal: true, idx: int(tgt.LocalSlot), protoIdx: tgt.ProtoIdx}
+			if _, exists := b.calleeVal[ck]; !exists {
+				cv := b.emitPreRaw(Inst{
+					Op:       OpGuardCalleePro,
+					Type:     TInt,
+					Slot:     tgt.LocalSlot,
+					UpvalIdx: -1,
+					AuxU32:   tgt.ProtoIdx,
+					DeoptPC:  pc,
+				})
+				b.calleeVal[ck] = cv
+			}
+			args := make([]ValID, tgt.NumParams)
+			for i := 0; i < tgt.NumParams; i++ {
+				av, rok := b.readSlot(blk, a+2+uint8(i), TUnknown, pc)
+				if !rok {
+					return false
+				}
+				args[i] = av
+			}
+			res, rok := b.inlineLeafProtoWithICs(blk, tgt.Proto, nil, false, -1, args, pc)
+			if !rok {
+				return false
+			}
+			okV := b.emitPre(Inst{Op: OpConstBool, Type: TBool, ImmI: 1})
+			b.writeSlot(blk, a, okV, pc)
+			if b.code[pc].C() == 3 {
+				b.writeSlot(blk, a+1, res, pc)
+			}
+			return true
+		}
 		if tgt, ok := b.fb.InlineCalls[pc]; ok && tgt != nil && canInlineLeafProtoTarget(tgt) {
 			var calleeV ValID = NoVal
 			if tgt.FromLocal {

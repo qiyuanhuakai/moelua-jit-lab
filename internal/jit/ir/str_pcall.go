@@ -22,6 +22,39 @@ type PeriodicStrBytePlan struct {
 	OffDelta int64 // signed delta added to idx before % / & (e.g. -1 for (i-1)%M+1)
 }
 
+// CanInlinePurePCallLeaf reports whether p is a small, zero-upvalue, non-vararg,
+// single-return Lua function containing only pure non-throwing scalar ops.
+// Guarded caller argument unboxing still deopts safely to baseline pcall on
+// non-numeric inputs so error paths remain 100% PUC Lua 5.5.1 exact.
+func CanInlinePurePCallLeaf(p *bytecode.Proto) bool {
+	if p == nil || p.IsVararg() || len(p.Upvalues) > 0 || len(p.Code) > 28 {
+		return false
+	}
+	retIdx := leafReturnIndex(p)
+	if retIdx < 1 {
+		return false
+	}
+	for i := 0; i < retIdx; i++ {
+		w := p.Code[i]
+		op := w.Op()
+		if isMMBinOp(op) {
+			continue
+		}
+		switch op {
+		case bytecode.OP_MOVE, bytecode.OP_LOADI, bytecode.OP_LOADF, bytecode.OP_LOADK,
+			bytecode.OP_LOADFALSE, bytecode.OP_LOADTRUE,
+			bytecode.OP_ADDI, bytecode.OP_ADDK, bytecode.OP_SUBK, bytecode.OP_MULK,
+			bytecode.OP_ADD, bytecode.OP_SUB, bytecode.OP_MUL, bytecode.OP_UNM,
+			bytecode.OP_BNOT, bytecode.OP_BAND, bytecode.OP_BOR, bytecode.OP_BXOR,
+			bytecode.OP_BANDK, bytecode.OP_BORK, bytecode.OP_BXORK,
+			bytecode.OP_SHLI, bytecode.OP_SHRI, bytecode.OP_SHL, bytecode.OP_SHR:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // extractPeriodicStrIdx recognizes `((src + off) % M) + 1` or `((src + off) & (M-1)) + 1`
 // where 1 <= M <= 256 and src is an OpGetVar of a loop index (or an expression built from it).
 func extractPeriodicStrIdx(idxID ValID, defs map[ValID]*Inst, consts map[ValID]int64) (srcVar int, period, offDelta int64, isMask, ok bool) {
@@ -303,6 +336,27 @@ func detectPeriodicStrByte(reg *LoopRegion) {
 	}
 }
 
+func (b *loopBuilder) isPCallTabUp(tabUpPC int, dst uint8, endPC int) bool {
+	if b.fb == nil {
+		return false
+	}
+	for pc := tabUpPC + 1; pc < endPC; pc++ {
+		w := b.code[pc]
+		if w.Op() == bytecode.OP_CALL {
+			if uint8(w.A()) == dst {
+				if ic, ok := b.fb.IntrinsicCalls[pc]; ok && ic.Kind == IntrinsicPCall && ic.HasTabUp {
+					return true
+				}
+				return false
+			}
+		}
+		if b.instWritesSlot(w, dst) {
+			return false
+		}
+	}
+	return false
+}
+
 func (b *loopBuilder) isStrOrPCallArgMove(movePC int, dst uint8, endPC int) bool {
 	if b.fb == nil {
 		return false
@@ -312,7 +366,7 @@ func (b *loopBuilder) isStrOrPCallArgMove(movePC int, dst uint8, endPC int) bool
 		if w.Op() == bytecode.OP_CALL {
 			a := uint8(w.A())
 			if ic, ok := b.fb.IntrinsicCalls[pc]; ok && dst == a+1 {
-				if ic.Kind == IntrinsicStrSub || ic.Kind == IntrinsicStrByte {
+				if ic.Kind == IntrinsicStrSub || ic.Kind == IntrinsicStrByte || ic.Kind == IntrinsicPCall {
 					return true
 				}
 			}

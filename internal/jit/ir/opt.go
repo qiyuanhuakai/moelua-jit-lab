@@ -1415,8 +1415,8 @@ func isDedupablePreOp(op Op) bool {
 		OpUnboxInt, OpUnboxFloat, OpUnboxNumFloat, OpUnboxBool, OpUnboxTable, OpUnboxStr,
 		OpGuardTableArr, OpLoadArrLen, OpGuardStrLen,
 		OpGuardUpvalInt, OpGuardUpvalFlt, OpGuardUpvalSqrt, OpGuardUpvalAbs,
-		OpGuardUpvalStrByte, OpGuardUpvalStrSub,
-		OpGuardRegSqrt, OpGuardRegAbs, OpGuardRegStrByte, OpGuardRegStrSub,
+		OpGuardUpvalStrByte, OpGuardUpvalStrSub, OpGuardUpvalPCall, OpGuardTabUpPCall,
+		OpGuardRegSqrt, OpGuardRegAbs, OpGuardRegStrByte, OpGuardRegStrSub, OpGuardRegPCall,
 		OpGuardCalleePro,
 		OpGuardCalleeClosedInt, OpGuardCalleeUpvalArr, OpGuardProtoEpoch, OpGuardICCalleeAbs:
 		return true
@@ -3413,8 +3413,8 @@ func hasSideEffect(in *Inst) bool {
 		OpGuardInnerPoll, OpGuardDynamicRange, OpGuardDynamicRangeLen, OpGuardNotAlias,
 		OpGuardShape, OpLoadArrTable, OpGuardSlotTag, OpGuardSlotCalleePro,
 		OpGuardUpvalSqrt, OpGuardUpvalAbs, OpGuardRegSqrt, OpGuardRegAbs,
-		OpGuardUpvalStrByte, OpGuardUpvalStrSub,
-		OpGuardRegStrByte, OpGuardRegStrSub,
+		OpGuardUpvalStrByte, OpGuardUpvalStrSub, OpGuardUpvalPCall, OpGuardTabUpPCall,
+		OpGuardRegStrByte, OpGuardRegStrSub, OpGuardRegPCall,
 		OpGuardCalleePro, OpGuardCalleeClosedInt, OpGuardCalleeUpvalArr,
 		OpGuardProtoEpoch, OpGuardICCalleeAbs, OpIDivI, OpModI,
 		OpLoadSlotFloat, OpLoadSlotInt, OpLoadSlotTable, OpGuardValArr:

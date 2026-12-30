@@ -884,26 +884,72 @@ func (e *x64OptEmit) emitPreheader(fail amd64.Label) {
 			e.a.JCC(amd64.E, fail)
 			e.a.CMPQ(amd64.RAX, amd64.RDX)
 			e.a.JCC(amd64.NE, fail)
-		case ir.OpGuardUpvalStrByte, ir.OpGuardUpvalStrSub:
+		case ir.OpGuardUpvalStrByte, ir.OpGuardUpvalStrSub, ir.OpGuardUpvalPCall:
 			e.emitLoadUpvalPre(int(in.AuxIdx), amd64.RAX, amd64.RCX, fail)
 			e.a.CMPQImm(amd64.RCX, int32(tagStaticNative))
 			e.a.JCC(amd64.NE, fail)
 			off := jitCtxStrByteIdx
 			if in.Op == ir.OpGuardUpvalStrSub {
 				off = jitCtxStrSubIdx
+			} else if in.Op == ir.OpGuardUpvalPCall {
+				off = jitCtxPCallIdx
 			}
 			e.a.MOVLLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, off))
 			e.a.TESTL(amd64.RDX, amd64.RDX)
 			e.a.JCC(amd64.E, fail)
 			e.a.CMPQ(amd64.RAX, amd64.RDX)
 			e.a.JCC(amd64.NE, fail)
-		case ir.OpGuardRegStrByte, ir.OpGuardRegStrSub:
+		case ir.OpGuardTabUpPCall:
+			e.emitLoadUpvalPre(int(in.UpvalIdx), amd64.RAX, amd64.RCX, fail)
+			e.a.CMPQImm(amd64.RCX, int32(tagTable))
+			e.a.JCC(amd64.NE, fail)
+			e.c.emitResolveSmall(amd64.RAX, amd64.R11, amd64.RCX) // R11 = *Table (_ENV)
+			e.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxIC))
+			e.a.TESTQ(amd64.RDX, amd64.RDX)
+			e.a.JCC(amd64.E, fail)
+			e.a.ADDQImm(amd64.RDX, in.AuxIdx*jitICSize) // RDX = *ICEntry
+			e.a.CMPBMemImm(amd64.BaseDisp(amd64.RDX, jitICKind), uint8(icEnvSlot))
+			e.a.JCC(amd64.NE, fail)
+			e.a.MOVLLoad(amd64.RAX, amd64.BaseDisp(amd64.RDX, jitICHolderRef))
+			e.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.R11, jitTblSelf))
+			e.a.CMPL(amd64.RAX, amd64.RCX)
+			e.a.JCC(amd64.NE, fail)
+			e.a.MOVZXBL(amd64.RAX, amd64.BaseDisp(amd64.R11, jitTblFlags))
+			e.a.TESTQImm(amd64.RAX, 1<<jitTblFlagHashBit)
+			e.a.JCC(amd64.E, fail)
+			e.a.MOVLLoad(amd64.RAX, amd64.BaseDisp(amd64.R11, jitTblStorageRef))
+			e.a.TESTL(amd64.RAX, amd64.RAX)
+			e.a.JCC(amd64.E, fail)
+			e.a.TESTQImm(amd64.RAX, -1<<31)
+			e.a.JCC(amd64.NE, fail)
+			e.c.emitResolveSmall(amd64.RAX, amd64.R11, amd64.RCX) // R11 = *tableHash
+			e.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(amd64.R11, jitThashDictGen))
+			e.a.CMPQMem(amd64.RCX, amd64.BaseDisp(amd64.RDX, jitICEpoch))
+			e.a.JCC(amd64.NE, fail)
+			e.a.MOVLLoad(amd64.RAX, amd64.BaseDisp(amd64.R11, jitThashNodesRef))
+			e.a.TESTL(amd64.RAX, amd64.RAX)
+			e.a.JCC(amd64.E, fail)
+			e.c.emitResolveFast(amd64.RAX, amd64.R11, amd64.RCX) // R11 = *hashNode[0]
+			e.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.RDX, jitICSlot))
+			e.a.LEAQ(amd64.RCX, amd64.Indexed(amd64.RCX, amd64.RCX, 4, 0))
+			e.a.LEAQ(amd64.R11, amd64.Indexed(amd64.R11, amd64.RCX, 8, 0))
+			e.a.CMPQMemImm(amd64.BaseDisp(amd64.R11, jitHNodeVal+8), int32(tagStaticNative))
+			e.a.JCC(amd64.NE, fail)
+			e.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(amd64.R11, jitHNodeVal))
+			e.a.MOVLLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxPCallIdx))
+			e.a.TESTL(amd64.RDX, amd64.RDX)
+			e.a.JCC(amd64.E, fail)
+			e.a.CMPQ(amd64.RAX, amd64.RDX)
+			e.a.JCC(amd64.NE, fail)
+		case ir.OpGuardRegStrByte, ir.OpGuardRegStrSub, ir.OpGuardRegPCall:
 			e.c.loadReg(int(in.Slot), amd64.RAX, amd64.RCX)
 			e.a.CMPQImm(amd64.RCX, int32(tagStaticNative))
 			e.a.JCC(amd64.NE, fail)
 			off := jitCtxStrByteIdx
 			if in.Op == ir.OpGuardRegStrSub {
 				off = jitCtxStrSubIdx
+			} else if in.Op == ir.OpGuardRegPCall {
+				off = jitCtxPCallIdx
 			}
 			e.a.MOVLLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, off))
 			e.a.TESTL(amd64.RDX, amd64.RDX)

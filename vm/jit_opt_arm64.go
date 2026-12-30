@@ -892,25 +892,69 @@ func (e *a64OptEmit) emitPreheader(fail arm64.Label) {
 			e.a.CBZ(arm64.X14, fail)
 			e.a.CMP(arm64.X12, arm64.X14)
 			e.a.BCond(arm64.NE, fail)
-		case ir.OpGuardUpvalStrByte, ir.OpGuardUpvalStrSub:
+		case ir.OpGuardUpvalStrByte, ir.OpGuardUpvalStrSub, ir.OpGuardUpvalPCall:
 			e.emitLoadUpvalPre(int(in.AuxIdx), arm64.X12, arm64.X13, fail)
 			e.a.CMPImm(arm64.X13, uint32(tagStaticNative))
 			e.a.BCond(arm64.NE, fail)
 			off := jitCtxStrByteIdx
 			if in.Op == ir.OpGuardUpvalStrSub {
 				off = jitCtxStrSubIdx
+			} else if in.Op == ir.OpGuardUpvalPCall {
+				off = jitCtxPCallIdx
 			}
 			e.a.LDRW(arm64.X14, a64Ctx, off)
 			e.a.CBZ(arm64.X14, fail)
 			e.a.CMP(arm64.X12, arm64.X14)
 			e.a.BCond(arm64.NE, fail)
-		case ir.OpGuardRegStrByte, ir.OpGuardRegStrSub:
+		case ir.OpGuardTabUpPCall:
+			e.emitLoadUpvalPre(int(in.UpvalIdx), arm64.X12, arm64.X13, fail)
+			e.a.CMPImm(arm64.X13, uint32(tagTable))
+			e.a.BCond(arm64.NE, fail)
+			e.c.emitResolveSmall(arm64.X12, arm64.X15, arm64.X14) // X15 = *Table (_ENV)
+			e.a.LDR(arm64.X16, a64Ctx, jitCtxIC)
+			e.a.CBZ(arm64.X16, fail)
+			e.a.MOVImm32(arm64.X12, uint32(in.AuxIdx*jitICSize))
+			e.a.ADD(arm64.X16, arm64.X16, arm64.X12)
+			e.a.LDRB(arm64.X12, arm64.X16, jitICKind)
+			e.a.CMPImm(arm64.X12, uint32(icEnvSlot))
+			e.a.BCond(arm64.NE, fail)
+			e.a.LDRW(arm64.X12, arm64.X16, jitICHolderRef)
+			e.a.LDRW(arm64.X13, arm64.X15, jitTblSelf)
+			e.a.CMPW(arm64.X12, arm64.X13)
+			e.a.BCond(arm64.NE, fail)
+			e.a.LDRB(arm64.X12, arm64.X15, jitTblFlags)
+			e.a.TSTImm(arm64.X12, 1<<jitTblFlagHashBit)
+			e.a.BCond(arm64.EQ, fail)
+			e.a.LDRW(arm64.X12, arm64.X15, jitTblStorageRef)
+			e.a.CBZ(arm64.X12, fail)
+			e.c.branchBitSet(arm64.X12, jitArenaLargeBit, fail)
+			e.c.emitResolveSmall(arm64.X12, arm64.X15, arm64.X14) // X15 = *tableHash
+			e.a.LDR(arm64.X13, arm64.X15, jitThashDictGen)
+			e.a.LDR(arm64.X14, arm64.X16, jitICEpoch)
+			e.a.CMP(arm64.X13, arm64.X14)
+			e.a.BCond(arm64.NE, fail)
+			e.a.LDRW(arm64.X12, arm64.X15, jitThashNodesRef)
+			e.a.CBZ(arm64.X12, fail)
+			e.c.emitResolveFast(arm64.X12, arm64.X15, arm64.X14) // X15 = *hashNode[0]
+			e.a.LDRW(arm64.X13, arm64.X16, jitICSlot)
+			e.a.ADDShift(arm64.X14, arm64.X13, arm64.X13, arm64.ShiftLSL, 2)
+			e.a.ADDShift(arm64.X15, arm64.X15, arm64.X14, arm64.ShiftLSL, 3)
+			e.a.LDP(arm64.X12, arm64.X13, arm64.X15, jitHNodeVal)
+			e.a.CMPImm(arm64.X13, uint32(tagStaticNative))
+			e.a.BCond(arm64.NE, fail)
+			e.a.LDRW(arm64.X14, a64Ctx, jitCtxPCallIdx)
+			e.a.CBZ(arm64.X14, fail)
+			e.a.CMP(arm64.X12, arm64.X14)
+			e.a.BCond(arm64.NE, fail)
+		case ir.OpGuardRegStrByte, ir.OpGuardRegStrSub, ir.OpGuardRegPCall:
 			e.c.loadReg(int(in.Slot), arm64.X12, arm64.X13)
 			e.a.CMPImm(arm64.X13, uint32(tagStaticNative))
 			e.a.BCond(arm64.NE, fail)
 			off := jitCtxStrByteIdx
 			if in.Op == ir.OpGuardRegStrSub {
 				off = jitCtxStrSubIdx
+			} else if in.Op == ir.OpGuardRegPCall {
+				off = jitCtxPCallIdx
 			}
 			e.a.LDRW(arm64.X14, a64Ctx, off)
 			e.a.CBZ(arm64.X14, fail)
