@@ -14,6 +14,9 @@ const (
 	leafPlanBoolAndGetter
 	leafPlanArrMultiStore
 	leafPlanLinkedWalk
+	leafPlanCallCmp3
+	leafPlanCallArith2
+	leafPlanCallFieldGet
 )
 
 type leafExprKind uint8
@@ -78,22 +81,43 @@ type baselineLeafPlan struct {
 	walkProtoEpoch uint64
 	walkParamX     uint8
 	walkParamY     uint8
+
+	// For leafPlanCallArith2 (`return a <op> b`)
+	arithOp   bytecode.OpCode
+	arithSwap bool
+
+	// For leafPlanCallFieldGet (`return t.f`)
+	getFieldSlot   uint16
+	getFieldNoMeta bool
+	getFieldAbsent bool
+	getFieldEpoch  uint64
 }
 
 // analyzeBaselineLeafMethod symbolically verifies a 0-upvalue leaf method prototype
 // and returns a transactional inline plan (or nil if unsupported).
 func analyzeBaselineLeafMethod(sc *ir.SelfCall) *baselineLeafPlan {
-	if sc == nil || sc.MethodProto == nil || sc.ShapeRef == 0 || sc.NumParams < 2 || sc.NumParams > 16 {
+	if sc == nil || sc.MethodProto == nil || sc.NumParams < 1 || sc.NumParams > 16 {
 		return nil
 	}
 	p := sc.MethodProto
 	if len(p.Upvalues) != 0 || len(p.Code) == 0 || len(p.Code) > 24 {
 		return nil
 	}
-	if len(sc.CalleeFieldICs) == 0 {
+	if plan := matchCallCmp3(sc); plan != nil {
+		return plan
+	}
+	if plan := matchCallArith2(sc); plan != nil {
+		return plan
+	}
+	if sc.ShapeRef == 0 || len(sc.CalleeFieldICs) == 0 {
 		return nil
 	}
-
+	if plan := matchCallFieldGet(sc); plan != nil {
+		return plan
+	}
+	if sc.NumParams < 2 {
+		return nil
+	}
 	if plan := matchBoolAndGetter(sc); plan != nil {
 		return plan
 	}
@@ -104,6 +128,137 @@ func analyzeBaselineLeafMethod(sc *ir.SelfCall) *baselineLeafPlan {
 		return plan
 	}
 	return nil
+}
+
+// matchCallCmp3 matches the exact 2-param 3-way numeric comparator:
+//
+//	if a == b then return 0
+//	elseif a < b then return -1
+//	elseif a > b then return 1
+//	elseif a == a then return 1
+//	else return -1 end
+func matchCallCmp3(sc *ir.SelfCall) *baselineLeafPlan {
+	if sc.NumParams != 2 {
+		return nil
+	}
+	code := sc.MethodProto.Code
+	if len(code) < 22 || len(code) > 24 {
+		return nil
+	}
+	checkBranch := func(pc int, op bytecode.OpCode, a, b int, retVal int) bool {
+		if pc+4 >= len(code) {
+			return false
+		}
+		wCmp, wJmp, wLd, wRet := code[pc], code[pc+1], code[pc+2], code[pc+3]
+		if wCmp.Op() != op || wCmp.K() || wCmp.A() != a || wCmp.B() != b {
+			return false
+		}
+		if wJmp.Op() != bytecode.OP_JMP || (pc+2+wJmp.SJ()) != pc+5 {
+			return false
+		}
+		if wLd.Op() != bytecode.OP_LOADI || wLd.SBx() != retVal {
+			return false
+		}
+		if wRet.Op() != bytecode.OP_RETURN1 || wRet.A() != wLd.A() {
+			return false
+		}
+		if code[pc+4].Op() != bytecode.OP_JMP {
+			return false
+		}
+		return true
+	}
+	eqOK := checkBranch(0, bytecode.OP_EQ, 0, 1, 0) || checkBranch(0, bytecode.OP_EQ, 1, 0, 0)
+	if !eqOK {
+		return nil
+	}
+	if !checkBranch(5, bytecode.OP_LT, 0, 1, -1) {
+		return nil
+	}
+	if !checkBranch(10, bytecode.OP_LT, 1, 0, 1) {
+		return nil
+	}
+	if !checkBranch(15, bytecode.OP_EQ, 0, 0, 1) {
+		return nil
+	}
+	wLd, wRet := code[20], code[21]
+	if wLd.Op() != bytecode.OP_LOADI || wLd.SBx() != -1 {
+		return nil
+	}
+	if wRet.Op() != bytecode.OP_RETURN1 || wRet.A() != wLd.A() {
+		return nil
+	}
+	return &baselineLeafPlan{
+		kind:      leafPlanCallCmp3,
+		numParams: 2,
+	}
+}
+
+// matchCallArith2 matches `return a <ADD|SUB|MUL> b` (or reversed for ADD/MUL).
+func matchCallArith2(sc *ir.SelfCall) *baselineLeafPlan {
+	if sc.NumParams != 2 {
+		return nil
+	}
+	code := sc.MethodProto.Code
+	if len(code) < 3 || len(code) > 5 {
+		return nil
+	}
+	w0 := code[0]
+	op := w0.Op()
+	if op != bytecode.OP_ADD && op != bytecode.OP_SUB && op != bytecode.OP_MUL {
+		return nil
+	}
+	swap := false
+	if w0.B() == 0 && w0.C() == 1 {
+		swap = false
+	} else if w0.B() == 1 && w0.C() == 0 {
+		swap = true
+	} else {
+		return nil
+	}
+	pc := 1
+	for pc < len(code) && isMMBin(code[pc].Op()) {
+		pc++
+	}
+	if pc >= len(code) || code[pc].Op() != bytecode.OP_RETURN1 || code[pc].A() != w0.A() {
+		return nil
+	}
+	return &baselineLeafPlan{
+		kind:      leafPlanCallArith2,
+		numParams: 2,
+		arithOp:   op,
+		arithSwap: swap,
+	}
+}
+
+// matchCallFieldGet matches `return t.f` (`GETFIELD r, 0, k; RETURN1 r`).
+func matchCallFieldGet(sc *ir.SelfCall) *baselineLeafPlan {
+	if sc.NumParams != 1 {
+		return nil
+	}
+	code := sc.MethodProto.Code
+	if len(code) < 2 || len(code) > 3 {
+		return nil
+	}
+	w0, w1 := code[0], code[1]
+	if w0.Op() != bytecode.OP_GETFIELD || w0.B() != 0 {
+		return nil
+	}
+	if w1.Op() != bytecode.OP_RETURN1 || w1.A() != w0.A() {
+		return nil
+	}
+	ff, ok := sc.CalleeFieldICs[0]
+	if !ok || ff.ShapeRef != sc.ShapeRef {
+		return nil
+	}
+	return &baselineLeafPlan{
+		kind:           leafPlanCallFieldGet,
+		shapeRef:       sc.ShapeRef,
+		numParams:      1,
+		getFieldSlot:   ff.Slot,
+		getFieldNoMeta: ff.NoMeta,
+		getFieldAbsent: ff.OwnNilSafe,
+		getFieldEpoch:  ff.ProtoEpoch,
+	}
 }
 
 func isMMBin(op bytecode.OpCode) bool {

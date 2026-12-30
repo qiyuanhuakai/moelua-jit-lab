@@ -223,9 +223,10 @@ const (
 	jitShapeLength    = int32(unsafe.Offsetof(Shape{}.length))
 
 	// Mode tags packed into helperGetFieldDict's RDI/X3 argument (constIdx < 65536).
-	jitDictOpSetFieldWalk = 1 << 16
+	jitDictOpSetFieldWalk  = 1 << 16
 	jitDictOpGrowSlots2To4 = 1 << 17
 	jitDictOpGetTblHashInt = 1 << 18
+	jitDictOpBarrierBack   = 1 << 19
 
 	// LuaString layout for dict/hash GETFIELD
 	jitStrHash            = int32(unsafe.Offsetof(LuaString{}.Hash))
@@ -344,7 +345,13 @@ const (
 	jitArenaAlignShift   = arena.AlignShift
 	jitArenaLargeBit     = arena.LargeBit
 	jitMarkBlackBit      = arena.MarkBlackBit
+	jitMarkColorMask     = int32(arena.MarkColorMask)
 	jitMarkWhiteBits     = int32(arena.MarkWhiteBits)
+	jitAgeShift          = arena.AgeShift
+	jitAgeMask           = int32(arena.AgeMask)
+	jitAgeSurvival       = arena.AgeSurvival
+	jitAgeTouched1       = arena.AgeTouched1
+	jitAgeTouched2       = arena.AgeTouched2
 	jitTblFlagIsProtoBit       = tblFlagIsProtoBit
 	jitTblFlagHashBit          = tblFlagHasHashBit
 	jitTblFlagIndexProxyBit    = 4

@@ -1001,6 +1001,91 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 		}
 	}
 
+	// Also collect monomorphic 0-upvalue OP_CALL leaf functions (pure cmp3/arith2/fieldget).
+	if regs != nil {
+		for pc := 0; pc < len(p.Code); pc++ {
+			if fb.BaseCallSelf != nil {
+				if _, exists := fb.BaseCallSelf[pc]; exists {
+					continue
+				}
+			}
+			w := p.Code[pc]
+			if w.Op() != bytecode.OP_CALL || w.C() != 2 || (w.B() != 2 && w.B() != 3) {
+				continue
+			}
+			a := w.A()
+			if a >= int(bp.maxStack) || !regs[a].IsClosure() {
+				continue
+			}
+			ccl := s.asClosure(regs[a])
+			if ccl == nil || ccl.nUpvals != 0 {
+				continue
+			}
+			cbp := s.boundProtoOf(ccl)
+			if cbp == nil || cbp.proto == nil || cbp.isVararg || len(cbp.proto.Code) > 24 || int(cbp.numParams) != w.B()-1 {
+				continue
+			}
+			cand := &ir.SelfCall{
+				MethodProtoIdx: ccl.protoIdx,
+				MethodProto:    cbp.proto,
+				NumParams:      int(cbp.numParams),
+				ProtoEpoch:     s.protoEpoch,
+			}
+			if matchCallCmp3(cand) == nil && matchCallArith2(cand) == nil {
+				// Try 1-arg field getter: return t.f
+				if cbp.numParams != 1 || len(cbp.proto.Code) < 2 || cbp.proto.Code[0].Op() != bytecode.OP_GETFIELD || cbp.proto.Code[0].B() != 0 {
+					continue
+				}
+				if a+1 >= int(bp.maxStack) || !regs[a+1].IsTable() {
+					continue
+				}
+				rt := s.asTable(regs[a+1])
+				if rt == nil || rt.shapeRef == arena.NullRef || cbp.consts == nil {
+					continue
+				}
+				kIdx := cbp.proto.Code[0].C()
+				if kIdx < 0 || kIdx >= len(cbp.consts) || !cbp.consts[kIdx].IsString() {
+					continue
+				}
+				key := s.asString(cbp.consts[kIdx])
+				if key == nil || !key.IsShort() {
+					continue
+				}
+				tsh := arena.AsSmall[Shape](s.arena, rt.shapeRef)
+				matchSlot := tsh.lookupKey(s, key)
+				if matchSlot < 0 {
+					continue
+				}
+				noMeta := rt.metaRef == arena.NullRef
+				ownNilSafe := noMeta
+				if !noMeta && 0 < len(cbp.icSlots) && cbp.icSlots[0] >= 0 && int(cbp.icSlots[0]) < len(cbp.ic) {
+					cic := &cbp.ic[cbp.icSlots[0]]
+					if cic.kind == icOwnSlot && cic.shapeRef == rt.shapeRef && cic.slot == matchSlot {
+						noMeta = cic.noMeta
+						ownNilSafe = cic.noMeta || (cic.protoAbsent && cic.epoch == s.protoEpoch)
+					}
+				}
+				cand.ShapeRef = uint32(rt.shapeRef)
+				cand.CalleeFieldICs = map[int]ir.FieldFeedback{
+					0: {
+						ShapeRef:   uint32(rt.shapeRef),
+						Slot:       uint16(matchSlot),
+						ProtoEpoch: s.protoEpoch,
+						NoMeta:     noMeta,
+						OwnNilSafe: ownNilSafe,
+					},
+				}
+				if matchCallFieldGet(cand) == nil {
+					continue
+				}
+			}
+			if fb.BaseCallSelf == nil {
+				fb.BaseCallSelf = make(map[int]*ir.SelfCall, 4)
+			}
+			fb.BaseCallSelf[pc] = cand
+		}
+	}
+
 	if s.jit != nil && s.jit.pgoRecord != nil {
 		s.jit.pgoRecord.recordProto(p, fb.ObservedNatives, fb.ArrKinds, fb.UpvalArrs, false, true)
 	}
