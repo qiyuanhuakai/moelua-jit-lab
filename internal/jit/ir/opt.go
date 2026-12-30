@@ -1584,9 +1584,53 @@ func verifyOrHoistDeoptSafety(reg *LoopRegion) bool {
 	// If a nested inner loop contains any memory store, a deopt inside the inner
 	// loop on a later inner iteration would replay from the outer loop's BodyPC
 	// and double-apply earlier inner-iteration memory stores.
+	// Restrict the check strictly to blocks inside the inner loop (blocks reachable
+	// from InnerWhileHeadBlk that can reach InnerWhileHeadBlk without leaving via
+	// the outer backedge), so outer-suffix stores (e.g. `y[i] = a` after inner `j`)
+	// do not falsely reject the outer nested loop.
+	var inInnerLoop []bool
 	innerHasMemStore := false
-	if reg.HasInnerWhile && reg.InnerWhileHeadBlk >= 0 {
-		for bi := reg.InnerWhileHeadBlk; bi < nBlks; bi++ {
+	if reg.HasInnerWhile && reg.InnerWhileHeadBlk >= 0 && reg.InnerWhileHeadBlk < nBlks {
+		hb := reg.InnerWhileHeadBlk
+		// Find blocks strictly dominated/reachable backwards from edges -> hb (stopping at hb).
+		inInnerLoop = make([]bool, nBlks)
+		inInnerLoop[hb] = true
+		var stack []int
+		for bi, blk := range reg.Blocks {
+			if blk == nil || bi < hb {
+				continue
+			}
+			for s := 0; s < 2; s++ {
+				succ := blk.Term.Succ[s]
+				if ((s == 0 && (blk.Term.Kind == TermJump || blk.Term.Kind == TermCondBr)) ||
+					(s == 1 && blk.Term.Kind == TermCondBr)) && succ == hb && !inInnerLoop[bi] {
+					inInnerLoop[bi] = true
+					stack = append(stack, bi)
+				}
+			}
+		}
+		for len(stack) > 0 {
+			cur := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			for bi, blk := range reg.Blocks {
+				if blk == nil || bi < hb || inInnerLoop[bi] {
+					continue
+				}
+				for s := 0; s < 2; s++ {
+					succ := blk.Term.Succ[s]
+					if ((s == 0 && (blk.Term.Kind == TermJump || blk.Term.Kind == TermCondBr)) ||
+						(s == 1 && blk.Term.Kind == TermCondBr)) && succ == cur {
+						inInnerLoop[bi] = true
+						stack = append(stack, bi)
+						break
+					}
+				}
+			}
+		}
+		for bi := hb; bi < nBlks; bi++ {
+			if !inInnerLoop[bi] {
+				continue
+			}
 			blk := reg.Blocks[bi]
 			if blk == nil {
 				continue
@@ -1618,7 +1662,7 @@ func verifyOrHoistDeoptSafety(reg *LoopRegion) bool {
 		localGetVar := make(map[ValID]int32, 4)
 		clobberedVar := make(map[int32]bool, 4)
 		seenMemStoreBlk := false
-		seenMut := mutatedBefore || (innerHasMemStore && bi >= reg.InnerWhileHeadBlk)
+		seenMut := mutatedBefore || (innerHasMemStore && inInnerLoop != nil && inInnerLoop[bi])
 		for i := range blk.Insts {
 			in := &blk.Insts[i]
 			if in.Dead {
