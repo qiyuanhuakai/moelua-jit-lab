@@ -220,6 +220,28 @@ type AlgPlan struct {
 	Summary  string
 }
 
+// R3Subring reports whether a homogeneous constant 2x2 R3 plan lies in the commutative
+// subring u*I + v*J where J = [[0,1],[1,1]] (or swapped [[1,1],[1,0]]), allowing zero-spill
+// modular exponentiation with 3 fewer multiplies per squaring step.
+func (p *AlgPlan) R3Subring() (u, v int64, swap bool, ok bool) {
+	if p == nil || p.Kind != AlgR3LinRec2Recur || p.R3HasAffine {
+		return 0, 0, false, false
+	}
+	if !p.R3AConst || !p.R3BConst || !p.R3CConst || !p.R3DConst {
+		return 0, 0, false, false
+	}
+	if p.R3BImm != p.R3CImm {
+		return 0, 0, false, false
+	}
+	if p.R3DImm == p.R3AImm+p.R3BImm {
+		return p.R3AImm, p.R3BImm, false, true
+	}
+	if p.R3AImm == p.R3DImm+p.R3BImm {
+		return p.R3DImm, p.R3BImm, true, true
+	}
+	return 0, 0, false, false
+}
+
 // AlgRuleStats collects compile-time and optional runtime telemetry for one rule.
 type AlgRuleStats struct {
 	Identified uint64
@@ -742,12 +764,6 @@ func AnalyzeAlgPlan(reg *LoopRegion, flags AlgFlags, sink *AlgReport) {
 	if len(reg.Vars) != 2 {
 		if sink != nil {
 			sink.RecordDecision(AlgDecision{EntryPC: reg.EntryPC, Reason: AlgRejectStateShape})
-		}
-		return
-	}
-	if flags&(AlgR1ArithRed|AlgR2Affine) == 0 {
-		if sink != nil {
-			sink.RecordDecision(AlgDecision{EntryPC: reg.EntryPC, Reason: AlgRejectDisabled})
 		}
 		return
 	}

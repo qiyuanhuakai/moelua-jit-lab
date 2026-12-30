@@ -315,7 +315,11 @@ func (e *x64OptEmit) emitForIntLoop() {
 				e.c.algSink.RecordEmit(ir.AlgR2AffineRecur, 0, ir.AlgRejectRegPressure)
 			}
 		case ir.AlgR3LinRec2Recur:
-			if e.alloc.UsedSpills <= 17 {
+			if e.tryEmitAlgR3Subring(e.reg.Alg, lScalarLoop, lChunkDone) {
+				if e.c.algSink != nil {
+					e.c.algSink.RecordEmit(ir.AlgR3LinRec2Recur, e.a.Len()-startLen, ir.AlgRejectNone)
+				}
+			} else if e.alloc.UsedSpills <= 17 {
 				e.emitAlgR3(e.reg.Alg, lScalarLoop, lChunkDone)
 				if e.c.algSink != nil {
 					e.c.algSink.RecordEmit(ir.AlgR3LinRec2Recur, e.a.Len()-startLen, ir.AlgRejectNone)
@@ -3569,6 +3573,135 @@ func (e *x64OptEmit) emitAlgR2(p *ir.AlgPlan, lScalarLoop, lChunkDone amd64.Labe
 	e.a.JMP(lScalarLoop)
 }
 
+// tryEmitAlgR3Subring emits a zero-spill register-only binary exponentiation path when a
+// homogeneous constant 2x2 R3 plan lies in the commutative subring u*I + v*J (mod 2^64).
+func (e *x64OptEmit) tryEmitAlgR3Subring(p *ir.AlgPlan, lScalarLoop, lChunkDone amd64.Label) bool {
+	u, v, swap, ok := p.R3Subring()
+	if !ok {
+		return false
+	}
+	v0, v1 := p.StateVar, p.R3StateVar2
+	if swap {
+		v0, v1 = p.R3StateVar2, p.StateVar
+	}
+	if e.alloc.VarLoc[v0].Phys < 0 || e.alloc.VarLoc[v1].Phys < 0 || e.alloc.ValLoc[e.cntVal].Phys < 0 {
+		return false
+	}
+	r0 := x64OptGPRs[e.alloc.VarLoc[v0].Phys]
+	r1 := x64OptGPRs[e.alloc.VarLoc[v1].Phys]
+	remR := x64OptGPRs[e.alloc.ValLoc[e.cntVal].Phys]
+	if r0 == r1 || r0 == remR || r1 == remR {
+		return false
+	}
+	busy := map[amd64.Reg]bool{r0: true, r1: true, remR: true}
+	if e.alloc.VarLoc[p.IdxVar].Phys >= 0 {
+		idxG := x64OptGPRs[e.alloc.VarLoc[p.IdxVar].Phys]
+		if idxG == r0 || idxG == r1 || idxG == remR {
+			return false
+		}
+		busy[idxG] = true
+	}
+	var free []amd64.Reg
+	for _, g := range x64OptGPRs {
+		if !busy[g] {
+			free = append(free, g)
+		}
+	}
+	if len(free) < 2 {
+		return false
+	}
+	b0, b1 := free[0], free[1]
+	lFallback := e.a.NewLabel()
+	lMatTop := e.a.NewLabel()
+	lSkipMul := e.a.NewLabel()
+	lDone := e.a.NewLabel()
+
+	e.a.CMPQImm(remR, int32(p.MinSteps))
+	e.a.JCC(amd64.B, lFallback)
+
+	// Advance idx = i0 + remR * d up front (all remR steps consumed).
+	if p.HasConstStep {
+		idxR := e.loadG(e.alloc.VarLoc[p.IdxVar], amd64.RAX)
+		if p.ConstStep == 1 {
+			e.a.ADDQ(idxR, remR)
+		} else if p.ConstStep == -1 {
+			e.a.SUBQ(idxR, remR)
+		} else {
+			e.a.MOVQ(amd64.RCX, remR)
+			e.a.MOVImm64(amd64.RDX, uint64(p.ConstStep))
+			e.a.IMULQ(amd64.RCX, amd64.RDX)
+			e.a.ADDQ(idxR, amd64.RCX)
+		}
+		e.storeG(e.alloc.VarLoc[p.IdxVar], idxR)
+	} else {
+		e.a.MOVQ(amd64.RAX, remR)
+		dR := e.loadG(e.alloc.ValLoc[p.StepVal], amd64.RCX)
+		e.a.IMULQ(amd64.RAX, dR)
+		idxR := e.loadG(e.alloc.VarLoc[p.IdxVar], amd64.RCX)
+		e.a.ADDQ(idxR, amd64.RAX)
+		e.storeG(e.alloc.VarLoc[p.IdxVar], idxR)
+	}
+
+	if u == 0 {
+		e.a.XORL(b0, b0)
+	} else {
+		e.a.MOVImm64(b0, uint64(u))
+	}
+	if v == 1 {
+		e.a.MOVImm32(b1, 1)
+	} else if v == 0 {
+		e.a.XORL(b1, b1)
+	} else {
+		e.a.MOVImm64(b1, uint64(v))
+	}
+	e.a.Bind(lMatTop)
+	e.a.TESTQImm(remR, 1)
+	e.a.JCC(amd64.E, lSkipMul)
+	// t0 = b0*r0 + b1*r1 (RCX)
+	e.a.MOVQ(amd64.RAX, b0)
+	e.a.IMULQ(amd64.RAX, r0)
+	e.a.MOVQ(amd64.RDX, b1)
+	e.a.IMULQ(amd64.RDX, r1)
+	e.a.LEAQ(amd64.RCX, amd64.Indexed(amd64.RAX, amd64.RDX, 1, 0))
+	// t1 = b1*(r0 + r1) + b0*r1 (RAX)
+	e.a.LEAQ(amd64.RAX, amd64.Indexed(r0, r1, 1, 0))
+	e.a.IMULQ(amd64.RAX, b1)
+	e.a.MOVQ(amd64.RDX, b0)
+	e.a.IMULQ(amd64.RDX, r1)
+	e.a.ADDQ(amd64.RAX, amd64.RDX)
+	e.a.MOVQ(r0, amd64.RCX)
+	e.a.MOVQ(r1, amd64.RAX)
+	e.a.Bind(lSkipMul)
+	e.a.SHRQImm(remR, 1)
+	e.a.TESTQ(remR, remR)
+	e.a.JCC(amd64.E, lDone)
+	// nb0 = b0*b0 + b1*b1 (RCX)
+	e.a.MOVQ(amd64.RAX, b0)
+	e.a.IMULQ(amd64.RAX, b0)
+	e.a.MOVQ(amd64.RDX, b1)
+	e.a.IMULQ(amd64.RDX, b1)
+	e.a.LEAQ(amd64.RCX, amd64.Indexed(amd64.RAX, amd64.RDX, 1, 0))
+	// nb1 = b1*(2*b0 + b1) (RAX)
+	e.a.LEAQ(amd64.RAX, amd64.Indexed(b1, b0, 2, 0))
+	e.a.IMULQ(amd64.RAX, b1)
+	e.a.MOVQ(b0, amd64.RCX)
+	e.a.MOVQ(b1, amd64.RAX)
+	e.a.JMP(lMatTop)
+
+	e.a.Bind(lDone)
+	if p.Trace {
+		e.emitAlgBumpStat(4)
+	}
+	e.a.JMP(lChunkDone)
+
+	e.a.Bind(lFallback)
+	if p.Trace {
+		e.emitAlgBumpStat(5)
+	}
+	e.a.JMP(lScalarLoop)
+	return true
+}
+
 func (e *x64OptEmit) emitAlgR3(p *ir.AlgPlan, lScalarLoop, lChunkDone amd64.Label) {
 	lFallback := e.a.NewLabel()
 	lExpLoop := e.a.NewLabel()
@@ -3792,7 +3925,7 @@ func (e *x64OptEmit) emitAlgR5(p *ir.AlgPlan, lChunkDone amd64.Label) {
 	remCur := e.loadG(e.alloc.ValLoc[e.cntVal], amd64.RDX)
 	e.a.MOVQ(amd64.RAX, remCur)
 	e.a.CMPQ(amd64.RAX, x64Poll)
-	e.a.CMOVQ(amd64.G, amd64.RAX, x64Poll)
+	e.a.CMOVQ(amd64.A, amd64.RAX, x64Poll)
 	e.a.MOVQ(amd64.RCX, remCur)
 	e.a.SUBQ(amd64.RCX, amd64.RAX)
 	e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptOuterRem), amd64.RCX)
@@ -3866,7 +3999,7 @@ func (e *x64OptEmit) emitAlgR5(p *ir.AlgPlan, lChunkDone amd64.Label) {
 	remCur = e.loadG(e.alloc.ValLoc[e.cntVal], amd64.RDX)
 	e.a.MOVQ(amd64.RAX, remCur)
 	e.a.CMPQ(amd64.RAX, x64Poll)
-	e.a.CMOVQ(amd64.G, amd64.RAX, x64Poll)
+	e.a.CMOVQ(amd64.A, amd64.RAX, x64Poll)
 	e.a.MOVQ(amd64.RCX, remCur)
 	e.a.SUBQ(amd64.RCX, amd64.RAX)
 	e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptOuterRem), amd64.RCX)

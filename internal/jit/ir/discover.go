@@ -203,7 +203,7 @@ func DiscoverLoops(p *bytecode.Proto) []LoopCandidate {
 // or stores in its prefix or inner body, and no external entries.
 func matchSimpleNestedFor(code []bytecode.Instruction, raw []LoopCandidate, idx int) (*InnerForLoop, bool) {
 	c := raw[idx]
-	if c.Kind != LoopForInt || !c.HasConstStep || c.ConstStep != 1 {
+	if c.Kind != LoopForInt || !c.HasConstStep || c.ConstStep == 0 {
 		return nil, false
 	}
 	innerIdx := -1
