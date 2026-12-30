@@ -2421,6 +2421,135 @@ func (e *a64OptEmit) emitAlgR4(p *ir.AlgPlan, lChunkDone arm64.Label) {
 		e.emitPureAddFIdxFast(p.R4AccVar, p.R4Offset, p.Trace, lChunkDone)
 	case ir.AlgR4SlotAddFInv:
 		e.emitSlotAddFInvFast(p.R4Slot, p.Trace, lChunkDone)
+	case ir.AlgR4PredAddFInv:
+		e.emitPredAddFInvFast(p, lChunkDone)
+	}
+}
+
+// emitPredHitCount computes exact k_true = (rem >> p) + (d < (rem & mask) ? 1 : 0)
+// into X12 for step in {+1, -1}, clobbering X12..X16.
+func (e *a64OptEmit) emitPredHitCount(p *ir.AlgPlan) {
+	remR := e.loadG(e.alloc.ValLoc[e.cntVal], arm64.X12)
+	if remR != arm64.X12 {
+		e.a.MOV(arm64.X12, remR)
+	}
+	e.a.LSRImm(arm64.X13, arm64.X12, p.PredShift) // X13 = rem >> p
+	e.a.MOVImm64(arm64.X14, uint64(p.PredMask))
+	e.a.AND(arm64.X15, arm64.X12, arm64.X14) // X15 = rem & mask
+
+	idxR := e.loadG(e.alloc.VarLoc[e.idxVar], arm64.X12)
+	e.a.AND(arm64.X12, idxR, arm64.X14) // X12 = idx & mask
+	e.a.MOVImm64(arm64.X16, uint64(p.PredTarget))
+	if p.ConstStep == 1 {
+		e.a.SUB(arm64.X12, arm64.X16, arm64.X12) // target - (idx & mask)
+	} else {
+		e.a.SUB(arm64.X12, arm64.X12, arm64.X16) // (idx & mask) - target
+	}
+	e.a.AND(arm64.X12, arm64.X12, arm64.X14) // X12 = d
+	e.a.CMP(arm64.X12, arm64.X15)
+	lNoExtra := e.a.NewLabel()
+	e.a.BCond(arm64.HS, lNoExtra)
+	e.a.ADDImm(arm64.X13, arm64.X13, 1)
+	e.a.Bind(lNoExtra)
+	e.a.MOV(arm64.X12, arm64.X13)
+}
+
+func (e *a64OptEmit) emitPredAddFInvFast(p *ir.AlgPlan, lChunkDone arm64.Label) {
+	lFallback := e.a.NewLabel()
+	lExact := e.a.NewLabel()
+	lPredFinish := e.a.NewLabel()
+
+	remR := e.loadG(e.alloc.ValLoc[e.cntVal], arm64.X12)
+	e.a.CMPImm(remR, 4)
+	e.a.BCond(arm64.LO, lFallback)
+	e.a.MOVImm32(arm64.X13, 65536)
+	e.a.CMP(remR, arm64.X13)
+	e.a.BCond(arm64.HI, lFallback)
+
+	// X12 = exact hit count k_true in [0, rem].
+	e.emitPredHitCount(p)
+	e.a.CBZ(arm64.X12, lPredFinish)
+
+	var xF arm64.FReg
+	if p.PredIsSlot {
+		tblR := e.loadG(e.alloc.ValLoc[p.PredTblVal], arm64.X13)
+		e.a.LDRW(arm64.X14, tblR, jitTblShapeRef)
+		e.a.MOVImm32(arm64.X15, p.PredShape)
+		e.a.CMP(arm64.X14, arm64.X15)
+		e.a.BCond(arm64.NE, lFallback)
+		e.a.LDRB(arm64.X14, tblR, jitTblFlags)
+		e.c.branchBitSet(arm64.X14, jitTblFlagIsProtoBit, lFallback)
+		e.a.LDRW(arm64.X14, tblR, jitTblStorageRef)
+		lExt := e.a.NewLabel()
+		lBase := e.a.NewLabel()
+		e.a.CBNZ(arm64.X14, lExt)
+		e.a.ADDImm(arm64.X15, tblR, uint32(jitTblInlineSlots))
+		e.a.B(lBase)
+		e.a.Bind(lExt)
+		e.c.emitResolveSmall(arm64.X14, arm64.X15, arm64.X16)
+		e.a.Bind(lBase)
+		off := p.PredSlotIdx * 16
+		if off <= 504 {
+			e.a.LDP(arm64.X13, arm64.X14, arm64.X15, off)
+		} else {
+			e.a.ADDImm(arm64.X15, arm64.X15, uint32(off))
+			e.a.LDP(arm64.X13, arm64.X14, arm64.X15, 0)
+		}
+		e.a.CMPImm(arm64.X14, uint32(tagFloat))
+		e.a.BCond(arm64.NE, lFallback)
+		e.a.FMOVToF(arm64.D28, arm64.X13)
+		xF = arm64.D28
+	} else {
+		xF = e.loadF(e.alloc.ValLoc[p.R4InvVal], arm64.D28)
+	}
+	e.a.FMOVToG(arm64.X13, xF)
+	e.a.ANDImm(arm64.X14, arm64.X13, 0xFFFFFFFFF)
+	e.a.CBNZ(arm64.X14, lFallback)
+	e.a.LSRImm(arm64.X13, arm64.X13, 52)
+	e.a.ANDImm(arm64.X13, arm64.X13, 0x7FF)
+	e.a.SUBImm(arm64.X14, arm64.X13, 500)
+	e.a.CMPImm(arm64.X14, 1000)
+	e.a.BCond(arm64.HI, lFallback)
+
+	sF := e.loadF(e.alloc.VarLoc[p.R4AccVar], arm64.D29)
+	e.a.FMOVToG(arm64.X14, sF)
+	e.a.CBZ(arm64.X14, lExact)
+	e.a.ANDImm(arm64.X15, arm64.X14, 0xFFFFF)
+	e.a.CBNZ(arm64.X15, lFallback)
+	e.a.LSRImm(arm64.X14, arm64.X14, 52)
+	e.a.ANDImm(arm64.X14, arm64.X14, 0x7FF)
+	e.a.SUBImm(arm64.X15, arm64.X14, 500)
+	e.a.CMPImm(arm64.X15, 1000)
+	e.a.BCond(arm64.HI, lFallback)
+	e.a.SUB(arm64.X14, arm64.X14, arm64.X13)
+	e.a.ADDImm(arm64.X14, arm64.X14, 2)
+	e.a.CMPImm(arm64.X14, 36)
+	e.a.BCond(arm64.HI, lFallback)
+
+	e.a.Bind(lExact)
+	e.a.SCVTF(arm64.D30, arm64.X12)
+	e.a.FMUL(arm64.D30, arm64.D30, xF)
+	e.a.FADD(sF, sF, arm64.D30)
+	e.storeF(e.alloc.VarLoc[p.R4AccVar], sF)
+
+	e.a.Bind(lPredFinish)
+	remR = e.loadG(e.alloc.ValLoc[e.cntVal], arm64.X12)
+	idxR := e.loadG(e.alloc.VarLoc[p.IdxVar], arm64.X13)
+	if e.reg.ConstStep == 1 {
+		e.a.ADD(idxR, idxR, remR)
+	} else {
+		e.a.SUB(idxR, idxR, remR)
+	}
+	e.storeG(e.alloc.VarLoc[p.IdxVar], idxR)
+	e.storeG(e.alloc.ValLoc[e.cntVal], arm64.XZR)
+	if p.Trace {
+		e.emitAlgBumpStat(6)
+	}
+	e.a.B(lChunkDone)
+
+	e.a.Bind(lFallback)
+	if p.Trace {
+		e.emitAlgBumpStat(7)
 	}
 }
 
@@ -3108,6 +3237,47 @@ func (e *a64OptEmit) emitAlgBumpStat(slot uint32) {
 }
 
 func (e *a64OptEmit) emitAlgR1(p *ir.AlgPlan, lScalarLoop, lChunkDone arm64.Label) {
+	if p.PredPeriodic {
+		lFallback := e.a.NewLabel()
+		remR := e.loadG(e.alloc.ValLoc[e.cntVal], arm64.X12)
+		e.a.MOVImm64(arm64.X13, uint64(p.MinSteps))
+		e.a.CMP(remR, arm64.X13)
+		e.a.BCond(arm64.LO, lFallback)
+		e.emitPredHitCount(p) // X12 = k_true
+		if p.PredInvConst {
+			if p.PredInvImm != 0 {
+				e.a.MOVImm64(arm64.X13, uint64(p.PredInvImm))
+				e.a.MUL(arm64.X13, arm64.X12, arm64.X13)
+				sR := e.loadG(e.alloc.VarLoc[p.StateVar], arm64.X14)
+				e.a.ADD(arm64.X14, sR, arm64.X13)
+				e.storeG(e.alloc.VarLoc[p.StateVar], arm64.X14)
+			}
+		} else {
+			vR := e.loadG(e.alloc.ValLoc[p.PredInvVal], arm64.X13)
+			e.a.MUL(arm64.X13, arm64.X12, vR)
+			sR := e.loadG(e.alloc.VarLoc[p.StateVar], arm64.X14)
+			e.a.ADD(arm64.X14, sR, arm64.X13)
+			e.storeG(e.alloc.VarLoc[p.StateVar], arm64.X14)
+		}
+		remR = e.loadG(e.alloc.ValLoc[e.cntVal], arm64.X12)
+		idxR := e.loadG(e.alloc.VarLoc[p.IdxVar], arm64.X13)
+		if p.ConstStep == 1 {
+			e.a.ADD(idxR, idxR, remR)
+		} else {
+			e.a.SUB(idxR, idxR, remR)
+		}
+		e.storeG(e.alloc.VarLoc[p.IdxVar], idxR)
+		e.storeG(e.alloc.ValLoc[e.cntVal], arm64.XZR)
+		if p.Trace {
+			e.emitAlgBumpStat(0)
+		}
+		e.a.B(lChunkDone)
+		e.a.Bind(lFallback)
+		if p.Trace {
+			e.emitAlgBumpStat(1)
+		}
+		return
+	}
 	lFallback := e.a.NewLabel()
 	lOdd := e.a.NewLabel()
 	lAfterT := e.a.NewLabel()
