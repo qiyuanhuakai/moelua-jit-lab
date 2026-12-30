@@ -446,6 +446,18 @@ type SlotAddFInv struct {
 	SlotIdx  int32
 }
 
+// IdempSlotStorePlan describes a single-block step-±1 counted LoopForInt whose entire live
+// body is an invariant own-slot write `o.x = v` (float or int, zero GC barrier).
+// The emitter guards shape, !isProto, and slot tag != tagNil (deopting on iteration 1 if nil
+// so __newindex always fires faithfully) and performs 1 store per chunk.
+type IdempSlotStorePlan struct {
+	TblVal     ValID
+	Val        ValID
+	ValIsFloat bool
+	ShapeRef   uint32
+	SlotIdx    int32
+}
+
 // LoopRegion is the complete optimized IR for one natural loop inside a *bytecode.Proto.
 type LoopRegion struct {
 	HasInvariantReceiver bool // guarded local table in the preheader
@@ -461,6 +473,7 @@ type LoopRegion struct {
 	InnerRowVec          *InnerRowVecPlan
 	InnerGatherDot       *InnerGatherDotPlan
 	InnerRowSOR          *InnerRowSORPlan
+	IdempStore           *IdempSlotStorePlan
 	Kind                 LoopKind
 	EntryPC              int
 	BodyPC               int

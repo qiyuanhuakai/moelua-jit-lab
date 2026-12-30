@@ -102,6 +102,8 @@ const (
 	AlgR4PureAddFInv
 	AlgR4PureAddFIdx
 	AlgR4SlotAddFInv
+	AlgR4PredAddFInv
+	AlgR4SwapAddF
 )
 
 // AlgRejectReason records why a loop was declined or fell back by the algorithmic optimizer.
@@ -206,6 +208,26 @@ type AlgPlan struct {
 	R4InvVal ValID
 	R4Offset int64
 	R4Slot   SlotAddFInv
+
+	// Predicated periodic reduction (R1 int or R4 float):
+	// if (idx & PredMask) == PredTarget then acc += inv (period = 1 << PredShift).
+	PredPeriodic bool
+	PredShift    uint8
+	PredMask     int64
+	PredTarget   int64
+	PredInvConst bool
+	PredInvImm   int64
+	PredInvVal   ValID
+	PredIsSlot   bool
+	PredTblVal   ValID
+	PredShape    uint32
+	PredSlotIdx  int32
+
+	// 2-periodic TTable swap reduction (R4SwapAddF): s = s + a.x; a, b = b, a.
+	SwapTblA  int
+	SwapTblB  int
+	SwapShape uint32
+	SwapSlot  int32
 
 	// R5: read-only dense integer array repeated reduction O(nm) -> O(n) per chunk.
 	R5ArrVal     ValID
@@ -737,6 +759,76 @@ func AnalyzeAlgPlan(reg *LoopRegion, flags AlgFlags, sink *AlgReport) {
 		}
 		return
 	}
+	if reg.Kind == LoopForInt && !reg.HasInnerFor && !reg.HasInnerWhile && len(reg.Blocks) == 3 && reg.Vec == nil {
+		if pp, ok := MatchPredPeriodicAdd(reg); ok {
+			idxVar := 0
+			for i, lv := range reg.Vars {
+				if lv.IsForIdx {
+					idxVar = i
+					break
+				}
+			}
+			if pp.IsFloat && flags&AlgR4FloatExact != 0 {
+				summary := fmt.Sprintf("R4(PredAddFInv): if (idx&%d)==%d then v%d += inv (slot=%v)", pp.Mask, pp.Target, pp.AccVar, pp.IsSlot)
+				if sink != nil {
+					sink.R4.Identified++
+				}
+				if flags&AlgDryRun != 0 {
+					dec := &AlgDecision{EntryPC: reg.EntryPC, Kind: AlgR4ExactFloatRed, Accepted: false, Reason: AlgRejectDryRun, Summary: summary, CompileNs: time.Since(t0).Nanoseconds()}
+					reg.AlgDiag = dec
+					if sink != nil {
+						sink.RecordDecision(*dec)
+						sink.R4.CompileNs += uint64(dec.CompileNs)
+					}
+					return
+				}
+				reg.Alg = &AlgPlan{
+					Kind: AlgR4ExactFloatRed, R4Kind: AlgR4PredAddFInv,
+					IdxVar: idxVar, R4AccVar: pp.AccVar, R4InvVal: pp.InvVal,
+					HasConstStep: reg.HasConstStep, ConstStep: reg.ConstStep,
+					PredPeriodic: true, PredShift: pp.Shift, PredMask: pp.Mask, PredTarget: pp.Target,
+					PredIsSlot: pp.IsSlot, PredTblVal: pp.TblVal, PredShape: pp.ShapeRef, PredSlotIdx: pp.SlotIdx,
+					MinSteps: 4, Trace: flags&AlgTrace != 0, Summary: summary,
+				}
+				dec := &AlgDecision{EntryPC: reg.EntryPC, Kind: AlgR4ExactFloatRed, Accepted: true, Reason: AlgRejectNone, Summary: summary, CompileNs: time.Since(t0).Nanoseconds()}
+				reg.AlgDiag = dec
+				if sink != nil {
+					sink.RecordDecision(*dec)
+					sink.R4.CompileNs += uint64(dec.CompileNs)
+				}
+				return
+			}
+			if !pp.IsFloat && flags&AlgR1ArithRed != 0 {
+				summary := fmt.Sprintf("R1(PredPeriodic): if (idx&%d)==%d then v%d += inv", pp.Mask, pp.Target, pp.AccVar)
+				if sink != nil {
+					sink.R1.Identified++
+				}
+				if flags&AlgDryRun != 0 {
+					dec := &AlgDecision{EntryPC: reg.EntryPC, Kind: AlgR1IntArithRed, Accepted: false, Reason: AlgRejectDryRun, Summary: summary, CompileNs: time.Since(t0).Nanoseconds()}
+					reg.AlgDiag = dec
+					if sink != nil {
+						sink.RecordDecision(*dec)
+						sink.R1.CompileNs += uint64(dec.CompileNs)
+					}
+					return
+				}
+				reg.Alg = &AlgPlan{
+					Kind: AlgR1IntArithRed, IdxVar: idxVar, StateVar: pp.AccVar,
+					HasConstStep: reg.HasConstStep, ConstStep: reg.ConstStep,
+					PredPeriodic: true, PredShift: pp.Shift, PredMask: pp.Mask, PredTarget: pp.Target,
+					PredInvConst: pp.InvConst, PredInvImm: pp.InvImm, PredInvVal: pp.InvVal,
+					MinSteps: 2, Trace: flags&AlgTrace != 0, Summary: summary,
+				}
+				dec := &AlgDecision{EntryPC: reg.EntryPC, Kind: AlgR1IntArithRed, Accepted: true, Reason: AlgRejectNone, Summary: summary, CompileNs: time.Since(t0).Nanoseconds()}
+				reg.AlgDiag = dec
+				if sink != nil {
+					sink.RecordDecision(*dec)
+					sink.R1.CompileNs += uint64(dec.CompileNs)
+				}
+				return
+			}
+		}
+	}
 	if reg.Kind != LoopForInt || reg.HasInnerFor || reg.HasInnerWhile || len(reg.Blocks) != 1 || reg.Blocks[0].Term.Kind != TermBackedge {
 		if sink != nil {
 			sink.RecordDecision(AlgDecision{EntryPC: reg.EntryPC, Reason: AlgRejectNotSingleBlockFor})
@@ -745,6 +837,68 @@ func AnalyzeAlgPlan(reg *LoopRegion, flags AlgFlags, sink *AlgReport) {
 	}
 	if flags&AlgR4FloatExact != 0 && reg.Vec == nil {
 		if tryAnalyzeR4(reg, flags, sink, t0) {
+			return
+		}
+	}
+	if flags&AlgR1ArithRed != 0 && reg.Vec == nil {
+		if pp, ok := MatchPredPeriodicAdd(reg); ok && !pp.IsFloat {
+			summary := fmt.Sprintf("R1(PredPeriodic): if (idx&%d)==%d then v%d += inv", pp.Mask, pp.Target, pp.AccVar)
+			if sink != nil {
+				sink.R1.Identified++
+			}
+			if flags&AlgDryRun != 0 {
+				dec := &AlgDecision{
+					EntryPC:   reg.EntryPC,
+					Kind:      AlgR1IntArithRed,
+					Accepted:  false,
+					Reason:    AlgRejectDryRun,
+					Summary:   summary,
+					CompileNs: time.Since(t0).Nanoseconds(),
+				}
+				reg.AlgDiag = dec
+				if sink != nil {
+					sink.RecordDecision(*dec)
+					sink.R1.CompileNs += uint64(dec.CompileNs)
+				}
+				return
+			}
+			idxVar := 0
+			for i, lv := range reg.Vars {
+				if lv.IsForIdx {
+					idxVar = i
+					break
+				}
+			}
+			reg.Alg = &AlgPlan{
+				Kind:         AlgR1IntArithRed,
+				IdxVar:       idxVar,
+				StateVar:     pp.AccVar,
+				HasConstStep: reg.HasConstStep,
+				ConstStep:    reg.ConstStep,
+				PredPeriodic: true,
+				PredShift:    pp.Shift,
+				PredMask:     pp.Mask,
+				PredTarget:   pp.Target,
+				PredInvConst: pp.InvConst,
+				PredInvImm:   pp.InvImm,
+				PredInvVal:   pp.InvVal,
+				MinSteps:     2,
+				Trace:        flags&AlgTrace != 0,
+				Summary:      summary,
+			}
+			dec := &AlgDecision{
+				EntryPC:   reg.EntryPC,
+				Kind:      AlgR1IntArithRed,
+				Accepted:  true,
+				Reason:    AlgRejectNone,
+				Summary:   summary,
+				CompileNs: time.Since(t0).Nanoseconds(),
+			}
+			reg.AlgDiag = dec
+			if sink != nil {
+				sink.RecordDecision(*dec)
+				sink.R1.CompileNs += uint64(dec.CompileNs)
+			}
 			return
 		}
 	}
@@ -1480,6 +1634,39 @@ func tryAnalyzeR4(reg *LoopRegion, flags AlgFlags, sink *AlgReport, t0 time.Time
 			HasConstStep: reg.HasConstStep,
 			ConstStep:    reg.ConstStep,
 			MinSteps:     4,
+			Trace:        flags&AlgTrace != 0,
+			Summary:      summary,
+		}
+	} else if pp, ok := MatchPredPeriodicAdd(reg); ok && pp.IsFloat {
+		summary = fmt.Sprintf("R4(PredAddFInv): if (idx&%d)==%d then v%d += v%d", pp.Mask, pp.Target, pp.AccVar, pp.InvVal)
+		plan = &AlgPlan{
+			Kind:         AlgR4ExactFloatRed,
+			R4Kind:       AlgR4PredAddFInv,
+			R4AccVar:     pp.AccVar,
+			R4InvVal:     pp.InvVal,
+			PredPeriodic: true,
+			PredShift:    pp.Shift,
+			PredMask:     pp.Mask,
+			PredTarget:   pp.Target,
+			HasConstStep: reg.HasConstStep,
+			ConstStep:    reg.ConstStep,
+			MinSteps:     4,
+			Trace:        flags&AlgTrace != 0,
+			Summary:      summary,
+		}
+	} else if sw, ok := MatchTableSwapAddF(reg); ok {
+		summary = fmt.Sprintf("R4(SwapAddF): v%d += v%d.slot[%d]; swap(v%d,v%d)", sw.AccVar, sw.TblVarA, sw.SlotIdx, sw.TblVarA, sw.TblVarB)
+		plan = &AlgPlan{
+			Kind:         AlgR4ExactFloatRed,
+			R4Kind:       AlgR4SwapAddF,
+			R4AccVar:     sw.AccVar,
+			SwapTblA:     sw.TblVarA,
+			SwapTblB:     sw.TblVarB,
+			SwapShape:    sw.ShapeRef,
+			SwapSlot:     sw.SlotIdx,
+			HasConstStep: reg.HasConstStep,
+			ConstStep:    reg.ConstStep,
+			MinSteps:     2,
 			Trace:        flags&AlgTrace != 0,
 			Summary:      summary,
 		}
