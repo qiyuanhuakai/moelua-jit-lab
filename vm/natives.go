@@ -2254,28 +2254,36 @@ func nativeTableSort(s *State, args []Value) ([]Value, error) {
 				return nil, nil
 			}
 			if t.arrKind == arrFloat && int64(t.arrLen) == n64 {
-				// Fall back to auxsort when NaN is present so Lua 5.5 comparison semantics match PUC-Rio C Lua.
 				fs := t.arrFloatSlice(s.arena)
-				hasNaN := false
-				for _, fv := range fs {
-					if math.IsNaN(fv) {
-						hasNaN = true
-						break
+				if len(fs) >= 512 && s.memLimit == 0 {
+					// Fused NaN check + in-place 6-pass radix sort + last-pass unflip.
+					if radixSortFloat64Checked(fs) {
+						if t.isProto() {
+							s.onProtoMutate(t)
+						}
+						if rev {
+							slices.Reverse(fs)
+						}
+						return nil, nil
 					}
-				}
-				if !hasNaN {
-					if t.isProto() {
-						s.onProtoMutate(t)
+				} else {
+					hasNaN := false
+					for _, fv := range fs {
+						if math.IsNaN(fv) {
+							hasNaN = true
+							break
+						}
 					}
-					if len(fs) >= 512 && s.memLimit == 0 {
-						radixSortFloat64(fs)
-					} else {
+					if !hasNaN {
+						if t.isProto() {
+							s.onProtoMutate(t)
+						}
 						slices.Sort(fs)
+						if rev {
+							slices.Reverse(fs)
+						}
+						return nil, nil
 					}
-					if rev {
-						slices.Reverse(fs)
-					}
-					return nil, nil
 				}
 			}
 		}
@@ -2432,12 +2440,18 @@ var radixFloatPool = sync.Pool{
 }
 
 // radixSortFloat64 sorts a NaN-free float64 slice in ascending order in place using
-// order-preserving IEEE-754 uint64 keys and a 6-pass (11,11,11,11,10,10) LSD radix sort,
-// skipping any pass where all keys share the same bucket.
+// order-preserving IEEE-754 uint64 keys and a 6-pass (11,11,11,11,10,10) LSD radix sort.
 func radixSortFloat64(fs []float64) {
+	radixSortFloat64Checked(fs)
+}
+
+// radixSortFloat64Checked fuses NaN detection with flip+histogram and fuses unflip into
+// the last non-skipped radix pass (eliminating 2 full sweeps). Returns false without
+// modifying fs if any NaN is encountered.
+func radixSortFloat64Checked(fs []float64) bool {
 	n := len(fs)
 	if n <= 1 {
-		return
+		return true
 	}
 	rb := radixFloatPool.Get().(*radixFloatBuf)
 	rb.hist = [6][2048]int{}
@@ -2446,9 +2460,24 @@ func radixSortFloat64(fs []float64) {
 	}
 	tmp := rb.tmp[:n]
 	keys := unsafe.Slice((*uint64)(unsafe.Pointer(unsafe.SliceData(fs))), n)
+	const (
+		minInfKey = uint64(0x000fffffffffffff)
+		maxInfKey = uint64(0xfff0000000000000)
+		infSpan   = maxInfKey - minInfKey
+	)
 	for i := 0; i < n; i++ {
 		b := keys[i]
 		k := b ^ (uint64(int64(b)>>63) | (1 << 63))
+		if k-minInfKey > infSpan {
+			for j := 0; j < i; j++ {
+				pj := keys[j]
+				keys[j] = pj ^ (((pj >> 63) - 1) | (1 << 63))
+			}
+			if cap(rb.tmp) <= 1<<20 {
+				radixFloatPool.Put(rb)
+			}
+			return false
+		}
 		keys[i] = k
 		rb.hist[0][k&0x7ff]++
 		rb.hist[1][(k>>11)&0x7ff]++
@@ -2460,6 +2489,23 @@ func radixSortFloat64(fs []float64) {
 	shifts := [6]uint{0, 11, 22, 33, 44, 54}
 	masks := [6]uint64{0x7ff, 0x7ff, 0x7ff, 0x7ff, 0x3ff, 0x3ff}
 	sizes := [6]int{2048, 2048, 2048, 2048, 1024, 1024}
+	k0 := keys[0]
+	lastPass := -1
+	for pass := 0; pass < 6; pass++ {
+		if rb.hist[pass][(k0>>shifts[pass])&masks[pass]] != n {
+			lastPass = pass
+		}
+	}
+	if lastPass < 0 {
+		// All elements share the exact same key bit pattern; just unflip once.
+		for i, k := range keys {
+			keys[i] = k ^ (((k >> 63) - 1) | (1 << 63))
+		}
+		if cap(rb.tmp) <= 1<<20 {
+			radixFloatPool.Put(rb)
+		}
+		return true
+	}
 	src, dst := keys, tmp
 	for pass := 0; pass < 6; pass++ {
 		shift := shifts[pass]
@@ -2474,6 +2520,25 @@ func radixSortFloat64(fs []float64) {
 			rb.off[b] = sum
 			sum += h[b]
 		}
+		if pass == lastPass {
+			// Fuse unflip directly into the final pass. Only write straight into keys
+			// when reading from tmp (never alias src and dst in the same loop).
+			if unsafe.SliceData(src) != unsafe.SliceData(keys) {
+				for _, k := range src {
+					bt := (k >> shift) & mask
+					keys[rb.off[bt]] = k ^ (((k >> 63) - 1) | (1 << 63))
+					rb.off[bt]++
+				}
+			} else {
+				for _, k := range src {
+					bt := (k >> shift) & mask
+					dst[rb.off[bt]] = k ^ (((k >> 63) - 1) | (1 << 63))
+					rb.off[bt]++
+				}
+				copy(keys, dst)
+			}
+			break
+		}
 		for _, k := range src {
 			bt := (k >> shift) & mask
 			dst[rb.off[bt]] = k
@@ -2481,12 +2546,10 @@ func radixSortFloat64(fs []float64) {
 		}
 		src, dst = dst, src
 	}
-	for i, k := range src {
-		keys[i] = k ^ (((k >> 63) - 1) | (1 << 63))
-	}
 	if cap(rb.tmp) <= 1<<20 {
 		radixFloatPool.Put(rb)
 	}
+	return true
 }
 
 func nativeStringChar(s *State, args []Value) (Value, error) {
