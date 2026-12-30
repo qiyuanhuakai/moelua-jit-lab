@@ -541,7 +541,7 @@ func (e *x64OptEmit) emitForIntLoop() {
 	e.a.JMP(lBodyFail)
 
 	e.a.Bind(e.preFail)
-	if hasArrStore(e.reg) && !e.reg.HasInvariantReceiver {
+	if hasArrStore(e.reg) {
 		e.a.MOVQStoreImm32(amd64.BaseDisp(x64Ctx, jitCtxBlockedFor), int32(e.reg.EndPC+1))
 	}
 	cntPF := e.loadG(e.alloc.ValLoc[e.cntVal], amd64.RAX)

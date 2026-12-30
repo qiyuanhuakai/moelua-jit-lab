@@ -550,7 +550,7 @@ func (e *a64OptEmit) emitForIntLoop() {
 	e.a.B(lBodyFail)
 
 	e.a.Bind(e.preFail)
-	if hasArrStoreA64(e.reg) && !e.reg.HasInvariantReceiver {
+	if hasArrStoreA64(e.reg) {
 		e.a.MOVImm64(arm64.X12, uint64(e.reg.EndPC+1))
 		e.a.STR(arm64.X12, a64Ctx, jitCtxBlockedFor)
 	}
