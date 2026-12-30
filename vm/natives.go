@@ -12,9 +12,11 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unsafe"
 
+	"github.com/yuchanns/moelua/bytecode"
 	"github.com/yuchanns/moelua/internal/arena"
 	"github.com/yuchanns/moelua/internal/luastdlib"
 )
@@ -1865,14 +1867,19 @@ func nativeTableUnpack(s *State, args []Value) ([]Value, error) {
 // active table.sort frame stack with zero closure allocations, refreshing its cached
 // stack slice only if a callback reallocates Thread.stack.
 type tableSorter struct {
-	s        *State
-	th       *Thread
-	st       []Value
-	stackGen uint32
-	tblSlot  int
-	compSlot int
-	pivotRng uint32
-	jitCache sortJITCache
+	s         *State
+	th        *Thread
+	st        []Value
+	stackGen  uint32
+	tblSlot   int
+	compSlot  int
+	pivotRng  uint32
+	fastValid bool
+	fastKind  arrKind
+	fastLen   int
+	fastInts  []int64
+	fastFlts  []float64
+	jitCache  sortJITCache
 }
 
 func (sr *tableSorter) refresh() {
@@ -1882,8 +1889,45 @@ func (sr *tableSorter) refresh() {
 	}
 }
 
+func (sr *tableSorter) loadFastArr() {
+	tbl := sr.st[sr.tblSlot]
+	if !tbl.IsTable() {
+		return
+	}
+	t := sr.s.asTable(tbl)
+	if t.hasMeta() || t.isProto() || t.arrLen == 0 {
+		return
+	}
+	switch t.arrKind {
+	case arrFloat:
+		sr.fastFlts = t.arrFloatSlice(sr.s.arena)
+		sr.fastInts = nil
+		sr.fastKind = arrFloat
+		sr.fastLen = int(t.arrLen)
+		sr.fastValid = true
+	case arrInt:
+		sr.fastInts = t.arrIntSlice(sr.s.arena)
+		sr.fastFlts = nil
+		sr.fastKind = arrInt
+		sr.fastLen = int(t.arrLen)
+		sr.fastValid = true
+	}
+}
+
 func (sr *tableSorter) pushGet(idx int) error {
 	top := sr.th.top
+	if !sr.fastValid {
+		sr.loadFastArr()
+	}
+	if sr.fastValid && idx >= 1 && idx <= sr.fastLen {
+		if sr.fastKind == arrFloat {
+			sr.st[top] = FloatValue(sr.fastFlts[idx-1])
+		} else {
+			sr.st[top] = IntValue(sr.fastInts[idx-1])
+		}
+		sr.th.top = top + 1
+		return nil
+	}
 	tbl := sr.st[sr.tblSlot]
 	if tbl.IsTable() {
 		t := sr.s.asTable(tbl)
@@ -1899,6 +1943,7 @@ func (sr *tableSorter) pushGet(idx int) error {
 	if err != nil {
 		return err
 	}
+	sr.fastValid = false
 	sr.refresh()
 	sr.st[top] = v
 	sr.th.top = top + 1
@@ -1907,8 +1952,21 @@ func (sr *tableSorter) pushGet(idx int) error {
 
 func (sr *tableSorter) popSet(idx int) error {
 	top := sr.th.top
-	tbl := sr.st[sr.tblSlot]
 	val := sr.st[top-1]
+	if sr.fastValid && idx >= 1 && idx <= sr.fastLen {
+		if sr.fastKind == arrFloat && val.IsFloat() {
+			sr.fastFlts[idx-1] = val.Float()
+			sr.th.top = top - 1
+			return nil
+		}
+		if sr.fastKind == arrInt && val.IsInt() {
+			sr.fastInts[idx-1] = val.Int()
+			sr.th.top = top - 1
+			return nil
+		}
+		sr.fastValid = false
+	}
+	tbl := sr.st[sr.tblSlot]
 	if tbl.IsTable() {
 		t := sr.s.asTable(tbl)
 		if !t.hasMeta() && idx >= 1 && idx <= int(t.arrLen) && !val.IsNil() {
@@ -1942,6 +2000,7 @@ func (sr *tableSorter) popSet(idx int) error {
 	if err := sr.s.tableSetInt(tbl, int64(idx), val); err != nil {
 		return err
 	}
+	sr.fastValid = false
 	sr.refresh()
 	sr.th.top = top - 1
 	return nil
@@ -1973,6 +2032,7 @@ func (sr *tableSorter) sortComp(relA, relB int) (bool, error) {
 		sr.refresh()
 		return lt, err
 	}
+	sr.fastValid = false
 	if handled, lt, err := sr.s.callSortCompJIT(sr.th, &sr.jitCache, cfn, a, b); handled {
 		sr.refresh()
 		return lt, err
@@ -2168,12 +2228,29 @@ func nativeTableSort(s *State, args []Value) ([]Value, error) {
 		if n64 >= math.MaxInt32 {
 			return nil, s.badArgErr(1, "array too big")
 		}
-		// Fast path: homogeneous int64/float64 array without custom comparator!
+		// Fast path: homogeneous int64/float64 array without custom comparator or with a
+		// provably pure strict 2-arg OP_LT closure (e.g. `function(x,y) return x>y end`).
 		thFast := s.cur()
 		hasComp := len(args) >= 2 && !args[1].IsNil()
-		if OptimizeEnabled && !hasComp && (thFast.hookMask&HookMaskRet == 0 || thFast.inHook || thFast.suppressHook) {
+		rev := false
+		pureCmp := false
+		if OptimizeEnabled && hasComp && thFast.hookMask == 0 && args[1].IsClosure() {
+			if cl := s.asClosure(args[1]); cl != nil {
+				if bp := s.boundProtoOf(cl); bp != nil {
+					rev, pureCmp = matchPureStrictCmp(bp.proto)
+				}
+			}
+		}
+		if OptimizeEnabled && (!hasComp || pureCmp) && (thFast.hookMask&HookMaskRet == 0 || thFast.inHook || thFast.suppressHook) {
 			if t.arrKind == arrInt && int64(t.arrLen) == n64 {
-				slices.Sort(t.arrIntSlice(s.arena))
+				if t.isProto() {
+					s.onProtoMutate(t)
+				}
+				is := t.arrIntSlice(s.arena)
+				slices.Sort(is)
+				if rev {
+					slices.Reverse(is)
+				}
 				return nil, nil
 			}
 			if t.arrKind == arrFloat && int64(t.arrLen) == n64 {
@@ -2187,10 +2264,16 @@ func nativeTableSort(s *State, args []Value) ([]Value, error) {
 					}
 				}
 				if !hasNaN {
+					if t.isProto() {
+						s.onProtoMutate(t)
+					}
 					if len(fs) >= 512 && s.memLimit == 0 {
 						radixSortFloat64(fs)
 					} else {
 						slices.Sort(fs)
+					}
+					if rev {
+						slices.Reverse(fs)
 					}
 					return nil, nil
 				}
@@ -2310,50 +2393,99 @@ func nativeStringByte(s *State, args []Value) ([]Value, error) {
 	return out, nil
 }
 
-// radixSortFloat64 sorts a NaN-free float64 slice in ascending order using
-// order-preserving IEEE-754 uint64 keys and an 8-pass LSD radix sort, skipping
-// any byte pass where all keys share the same byte value.
+// matchPureStrictCmp recognizes a side-effect-free Lua 5.5 2-parameter strict
+// less-than comparator closure (`function(x,y) return x<y end` or `y<x` / `x>y`).
+// Strictly rejects OP_LE, negated comparisons, upvalues, varargs, and extra ops.
+func matchPureStrictCmp(p *bytecode.Proto) (rev bool, ok bool) {
+	if p == nil || p.NumParams != 2 || p.IsVararg() || len(p.Upvalues) != 0 || len(p.Code) < 5 {
+		return false, false
+	}
+	w0, w1, w2, w3, w4 := p.Code[0], p.Code[1], p.Code[2], p.Code[3], p.Code[4]
+	if w0.Op() != bytecode.OP_LT || !w0.K() {
+		return false, false
+	}
+	a0, b0 := w0.A(), w0.B()
+	if !((a0 == 0 && b0 == 1) || (a0 == 1 && b0 == 0)) {
+		return false, false
+	}
+	if w1.Op() != bytecode.OP_JMP || w1.SJ() != 1 {
+		return false, false
+	}
+	if w2.Op() != bytecode.OP_LFALSESKIP || w3.Op() != bytecode.OP_LOADTRUE || w4.Op() != bytecode.OP_RETURN1 {
+		return false, false
+	}
+	r := w2.A()
+	if w3.A() != r || w4.A() != r {
+		return false, false
+	}
+	return a0 == 1, true
+}
+
+type radixFloatBuf struct {
+	hist [6][2048]int
+	off  [2048]int
+	tmp  []uint64
+}
+
+var radixFloatPool = sync.Pool{
+	New: func() any { return new(radixFloatBuf) },
+}
+
+// radixSortFloat64 sorts a NaN-free float64 slice in ascending order in place using
+// order-preserving IEEE-754 uint64 keys and a 6-pass (11,11,11,11,10,10) LSD radix sort,
+// skipping any pass where all keys share the same bucket.
 func radixSortFloat64(fs []float64) {
 	n := len(fs)
-	var hist [8][256]int
-	keys := make([]uint64, n)
-	for i, f := range fs {
-		b := math.Float64bits(f)
+	if n <= 1 {
+		return
+	}
+	rb := radixFloatPool.Get().(*radixFloatBuf)
+	rb.hist = [6][2048]int{}
+	if cap(rb.tmp) < n {
+		rb.tmp = make([]uint64, n)
+	}
+	tmp := rb.tmp[:n]
+	keys := unsafe.Slice((*uint64)(unsafe.Pointer(unsafe.SliceData(fs))), n)
+	for i := 0; i < n; i++ {
+		b := keys[i]
 		k := b ^ (uint64(int64(b)>>63) | (1 << 63))
 		keys[i] = k
-		hist[0][byte(k)]++
-		hist[1][byte(k>>8)]++
-		hist[2][byte(k>>16)]++
-		hist[3][byte(k>>24)]++
-		hist[4][byte(k>>32)]++
-		hist[5][byte(k>>40)]++
-		hist[6][byte(k>>48)]++
-		hist[7][byte(k>>56)]++
+		rb.hist[0][k&0x7ff]++
+		rb.hist[1][(k>>11)&0x7ff]++
+		rb.hist[2][(k>>22)&0x7ff]++
+		rb.hist[3][(k>>33)&0x7ff]++
+		rb.hist[4][(k>>44)&0x3ff]++
+		rb.hist[5][k>>54]++
 	}
-	tmp := make([]uint64, n)
+	shifts := [6]uint{0, 11, 22, 33, 44, 54}
+	masks := [6]uint64{0x7ff, 0x7ff, 0x7ff, 0x7ff, 0x3ff, 0x3ff}
+	sizes := [6]int{2048, 2048, 2048, 2048, 1024, 1024}
 	src, dst := keys, tmp
-	for pass := 0; pass < 8; pass++ {
-		shift := uint(pass * 8)
-		first := byte(src[0] >> shift)
-		if hist[pass][first] == n {
+	for pass := 0; pass < 6; pass++ {
+		shift := shifts[pass]
+		mask := masks[pass]
+		sz := sizes[pass]
+		h := &rb.hist[pass]
+		if h[(src[0]>>shift)&mask] == n {
 			continue
 		}
-		var off [256]int
 		sum := 0
-		for b := 0; b < 256; b++ {
-			off[b] = sum
-			sum += hist[pass][b]
+		for b := 0; b < sz; b++ {
+			rb.off[b] = sum
+			sum += h[b]
 		}
 		for _, k := range src {
-			bt := byte(k >> shift)
-			dst[off[bt]] = k
-			off[bt]++
+			bt := (k >> shift) & mask
+			dst[rb.off[bt]] = k
+			rb.off[bt]++
 		}
 		src, dst = dst, src
 	}
 	for i, k := range src {
-		b := k ^ (((k >> 63) - 1) | (1 << 63))
-		fs[i] = math.Float64frombits(b)
+		keys[i] = k ^ (((k >> 63) - 1) | (1 << 63))
+	}
+	if cap(rb.tmp) <= 1<<20 {
+		radixFloatPool.Put(rb)
 	}
 }
 
