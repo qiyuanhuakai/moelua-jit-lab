@@ -2205,21 +2205,23 @@ func runLICM(reg *LoopRegion) {
 }
 
 // PredPeriodicAdd describes a counted LoopForInt (single-block OpSelect or 3-block diamond CFG)
-// performing `if ((idx + off) & mask) == target then acc = acc + inv end` where mask = 2^Shift - 1
-// (0 <= target <= mask, Shift in [1, 20]), for either TInt or TFloat accumulator/invariant.
+// performing `if ((idx + off) & mask) == target` (power-of-2, Mod == 0) OR
+// `if ((idx + off) % mod) == target` (arbitrary positive Mod in [2, 1<<30]),
+// for either TInt or TFloat accumulator/invariant.
 type PredPeriodicAdd struct {
-	AccVar    int
-	IsFloat   bool
-	InvVal    ValID
-	InvConst  bool
-	InvImm    int64
-	Mask      int64
-	Shift     uint8
-	Target    int64
-	IsSlot    bool
-	TblVal    ValID
-	ShapeRef  uint32
-	SlotIdx   int32
+	AccVar   int
+	IsFloat  bool
+	InvVal   ValID
+	InvConst bool
+	InvImm   int64
+	Mask     int64
+	Shift    uint8
+	Mod      int64 // 0 for power-of-2 bitmask, else arbitrary positive modulus in [2, 1<<30]
+	Target   int64
+	IsSlot   bool
+	TblVal   ValID
+	ShapeRef uint32
+	SlotIdx  int32
 }
 
 // MatchPredPeriodicAdd matches predicated periodic reductions emitted either as a single-block
@@ -2266,7 +2268,7 @@ func MatchPredPeriodicAdd(reg *LoopRegion) (PredPeriodicAdd, bool) {
 		}
 	}
 
-	parseCond := func(defs map[ValID]*Inst, constInt map[ValID]int64, cmp *Inst, invert bool) (mask int64, shift uint8, normTarget int64, ok bool) {
+	parseCond := func(defs map[ValID]*Inst, constInt map[ValID]int64, cmp *Inst, invert bool) (mask int64, shift uint8, mod int64, normTarget int64, ok bool) {
 		getConstInt := func(id ValID) (int64, bool) {
 			if c, okC := constInt[id]; okC {
 				return c, true
@@ -2279,48 +2281,76 @@ func MatchPredPeriodicAdd(reg *LoopRegion) (PredPeriodicAdd, bool) {
 			return in != nil && in.Op == OpGetVar && int(in.AuxIdx) == idxVar
 		}
 		if cmp == nil || cmp.Op != OpCmpI || cmp.NumArgs != 2 {
-			return 0, 0, 0, false
+			return 0, 0, 0, 0, false
 		}
 		cond := cmp.AuxCond
 		if invert {
 			cond = cond.Invert()
 		}
 		if cond != CmpEQ && cond != CmpNE {
-			return 0, 0, 0, false
+			return 0, 0, 0, 0, false
 		}
-		var andInst *Inst
+		var predInst *Inst
 		var target int64
 		var okT bool
 		if c, okC := getConstInt(cmp.Args[1]); okC {
-			andInst = defs[cmp.Args[0]]
+			predInst = defs[cmp.Args[0]]
 			target, okT = c, true
 		} else if c, okC := getConstInt(cmp.Args[0]); okC {
-			andInst = defs[cmp.Args[1]]
+			predInst = defs[cmp.Args[1]]
 			target, okT = c, true
 		}
-		if !okT || andInst == nil || andInst.Op != OpAndI || andInst.NumArgs != 2 {
-			return 0, 0, 0, false
+		if !okT || predInst == nil || predInst.NumArgs != 2 {
+			return 0, 0, 0, 0, false
 		}
 		var idxExpr ValID = NoVal
-		var okM bool
-		if c, okC := getConstInt(andInst.Args[1]); okC {
-			idxExpr = andInst.Args[0]
-			mask, okM = c, true
-		} else if c, okC := getConstInt(andInst.Args[0]); okC {
-			idxExpr = andInst.Args[1]
-			mask, okM = c, true
-		}
-		if !okM || mask < 1 || mask >= (1<<20) || (mask&(mask+1)) != 0 {
-			return 0, 0, 0, false
-		}
-		if target < 0 || target > mask {
-			return 0, 0, 0, false
-		}
-		if cond == CmpNE {
-			if mask != 1 {
-				return 0, 0, 0, false
+		isMod := false
+		switch predInst.Op {
+		case OpAndI:
+			var okM bool
+			if c, okC := getConstInt(predInst.Args[1]); okC {
+				idxExpr = predInst.Args[0]
+				mask, okM = c, true
+			} else if c, okC := getConstInt(predInst.Args[0]); okC {
+				idxExpr = predInst.Args[1]
+				mask, okM = c, true
 			}
-			target = 1 - target
+			if !okM || mask < 1 || mask >= (1<<20) || (mask&(mask+1)) != 0 {
+				return 0, 0, 0, 0, false
+			}
+			if target < 0 || target > mask {
+				return 0, 0, 0, 0, false
+			}
+			if cond == CmpNE {
+				if mask != 1 {
+					return 0, 0, 0, 0, false
+				}
+				target = 1 - target
+			}
+		case OpModI:
+			c, okC := getConstInt(predInst.Args[1])
+			if !okC || c < 2 || c > (1<<30) {
+				return 0, 0, 0, 0, false
+			}
+			idxExpr = predInst.Args[0]
+			if target < 0 || target >= c {
+				return 0, 0, 0, 0, false
+			}
+			if cond == CmpNE {
+				if c != 2 {
+					return 0, 0, 0, 0, false
+				}
+				target = 1 - target
+			}
+			// Power-of-2 modulus uses the faster bitmask path!
+			if (c & (c - 1)) == 0 {
+				mask = c - 1
+			} else {
+				mod = c
+				isMod = true
+			}
+		default:
+			return 0, 0, 0, 0, false
 		}
 		var idxOff int64
 		if isGetIdx(idxExpr) {
@@ -2332,29 +2362,36 @@ func MatchPredPeriodicAdd(reg *LoopRegion) (PredPeriodicAdd, bool) {
 				if c, okC := getConstInt(d.Args[1]); okC {
 					idxOff = c
 				} else {
-					return 0, 0, 0, false
+					return 0, 0, 0, 0, false
 				}
 			} else if isGetIdx(d.Args[1]) {
 				if c, okC := getConstInt(d.Args[0]); okC {
 					idxOff = c
 				} else {
-					return 0, 0, 0, false
+					return 0, 0, 0, 0, false
 				}
 			} else {
-				return 0, 0, 0, false
+				return 0, 0, 0, 0, false
 			}
 		} else if d != nil && d.Op == OpSubI && isGetIdx(d.Args[0]) {
 			if c, okC := getConstInt(d.Args[1]); okC {
 				idxOff = -c
 			} else {
-				return 0, 0, 0, false
+				return 0, 0, 0, 0, false
 			}
 		} else {
-			return 0, 0, 0, false
+			return 0, 0, 0, 0, false
+		}
+		if isMod {
+			rem := (target - (idxOff % mod)) % mod
+			if rem < 0 {
+				rem += mod
+			}
+			return 0, 0, mod, rem, true
 		}
 		normTarget = (target - idxOff) & mask
 		shift = uint8(bits.TrailingZeros64(uint64(mask + 1)))
-		return mask, shift, normTarget, true
+		return mask, shift, 0, normTarget, true
 	}
 
 	// 3-block diamond CFG: b0 (cond -> b1|b2), b1 (acc += inv -> b2), b2 (empty backedge).
@@ -2391,13 +2428,13 @@ func MatchPredPeriodicAdd(reg *LoopRegion) (PredPeriodicAdd, bool) {
 			switch in.Op {
 			case OpConstInt:
 				b0Consts[in.ID] = in.ImmI
-			case OpGetVar, OpAndI, OpAddIImm, OpAddI, OpSubI, OpCmpI:
+			case OpGetVar, OpAndI, OpModI, OpAddIImm, OpAddI, OpSubI, OpCmpI:
 			default:
 				return zero, false
 			}
 		}
 		cmp := b0Defs[b0.Term.CondVal]
-		mask, shift, normTarget, okC := parseCond(b0Defs, b0Consts, cmp, invertCond)
+		mask, shift, mod, normTarget, okC := parseCond(b0Defs, b0Consts, cmp, invertCond)
 		if !okC {
 			return zero, false
 		}
@@ -2467,7 +2504,7 @@ func MatchPredPeriodicAdd(reg *LoopRegion) (PredPeriodicAdd, bool) {
 				}
 				return PredPeriodicAdd{
 					AccVar: accVar, IsFloat: true, InvVal: other,
-					Mask: mask, Shift: shift, Target: normTarget,
+					Mask: mask, Shift: shift, Mod: mod, Target: normTarget,
 				}, true
 			}
 			if slotLoad != nil && other == slotLoad.ID {
@@ -2477,7 +2514,7 @@ func MatchPredPeriodicAdd(reg *LoopRegion) (PredPeriodicAdd, bool) {
 				}
 				return PredPeriodicAdd{
 					AccVar: accVar, IsFloat: true,
-					Mask: mask, Shift: shift, Target: normTarget,
+					Mask: mask, Shift: shift, Mod: mod, Target: normTarget,
 					IsSlot: true, TblVal: gs.Args[0], ShapeRef: gs.AuxU32, SlotIdx: slotLoad.AuxIdx,
 				}, true
 			}
@@ -2523,7 +2560,7 @@ func MatchPredPeriodicAdd(reg *LoopRegion) (PredPeriodicAdd, bool) {
 		}
 		return PredPeriodicAdd{
 			AccVar: accVar, IsFloat: false, InvVal: invVal, InvConst: invConst, InvImm: invImm,
-			Mask: mask, Shift: shift, Target: normTarget,
+			Mask: mask, Shift: shift, Mod: mod, Target: normTarget,
 		}, true
 	}
 
@@ -2544,7 +2581,7 @@ func MatchPredPeriodicAdd(reg *LoopRegion) (PredPeriodicAdd, bool) {
 		switch in.Op {
 		case OpConstInt:
 			constInt[in.ID] = in.ImmI
-		case OpGetVar, OpAndI, OpAddIImm, OpAddI, OpSubI, OpAddF, OpCmpI, OpSelectI, OpSelectF:
+		case OpGetVar, OpAndI, OpModI, OpAddIImm, OpAddI, OpSubI, OpAddF, OpCmpI, OpSelectI, OpSelectF:
 		case OpSetVar:
 			if int(in.AuxIdx) != accVar || setInst != nil {
 				return zero, false
@@ -2647,86 +2684,12 @@ func MatchPredPeriodicAdd(reg *LoopRegion) (PredPeriodicAdd, bool) {
 		}
 	}
 
-	// Parse condition: OpCmpI(andVal, cConst, CmpEQ) or CmpNE when mask == 1.
+	// Parse condition via shared parseCond (supports OpAndI bitmask and OpModI arbitrary mod).
 	cmp := defs[sel.Args[0]]
-	if cmp == nil || cmp.Op != OpCmpI || cmp.NumArgs != 2 {
+	mask, shift, mod, normTarget, okC := parseCond(defs, constInt, cmp, swapped)
+	if !okC {
 		return zero, false
 	}
-	cond := cmp.AuxCond
-	if swapped {
-		cond = cond.Invert()
-	}
-	if cond != CmpEQ && cond != CmpNE {
-		return zero, false
-	}
-	var andInst *Inst
-	var target int64
-	var okT bool
-	if c, ok := getConstInt(cmp.Args[1]); ok {
-		andInst = defs[cmp.Args[0]]
-		target, okT = c, true
-	} else if c, ok := getConstInt(cmp.Args[0]); ok {
-		andInst = defs[cmp.Args[1]]
-		target, okT = c, true
-	}
-	if !okT || andInst == nil || andInst.Op != OpAndI || andInst.NumArgs != 2 {
-		return zero, false
-	}
-	var idxExpr ValID = NoVal
-	var mask int64
-	var okM bool
-	if c, ok := getConstInt(andInst.Args[1]); ok {
-		idxExpr = andInst.Args[0]
-		mask, okM = c, true
-	} else if c, ok := getConstInt(andInst.Args[0]); ok {
-		idxExpr = andInst.Args[1]
-		mask, okM = c, true
-	}
-	if !okM || mask < 1 || mask >= (1<<20) || (mask&(mask+1)) != 0 {
-		return zero, false
-	}
-	if target < 0 || target > mask {
-		return zero, false
-	}
-	if cond == CmpNE {
-		if mask != 1 {
-			return zero, false
-		}
-		target = 1 - target
-	}
-	var idxOff int64
-	if isGetVar(idxExpr, idxVar) {
-		idxOff = 0
-	} else if d := defs[idxExpr]; d != nil && d.Op == OpAddIImm && isGetVar(d.Args[0], idxVar) {
-		idxOff = d.ImmI
-	} else if d != nil && d.Op == OpAddI {
-		if isGetVar(d.Args[0], idxVar) {
-			if c, ok := getConstInt(d.Args[1]); ok {
-				idxOff = c
-			} else {
-				return zero, false
-			}
-		} else if isGetVar(d.Args[1], idxVar) {
-			if c, ok := getConstInt(d.Args[0]); ok {
-				idxOff = c
-			} else {
-				return zero, false
-			}
-		} else {
-			return zero, false
-		}
-	} else if d != nil && d.Op == OpSubI && isGetVar(d.Args[0], idxVar) {
-		if c, ok := getConstInt(d.Args[1]); ok {
-			idxOff = -c
-		} else {
-			return zero, false
-		}
-	} else {
-		return zero, false
-	}
-	// Normalize ((idx + off) & mask) == target  <=>  (idx & mask) == ((target - off) & mask).
-	normTarget := (target - idxOff) & mask
-	shift := uint8(bits.TrailingZeros64(uint64(mask + 1)))
 
 	// Verify no dead/side-effecting instructions slipped in; every live op is part of this pattern.
 	for i := range blk.Insts {
@@ -2746,21 +2709,25 @@ func MatchPredPeriodicAdd(reg *LoopRegion) (PredPeriodicAdd, bool) {
 		InvImm:   invImm,
 		Mask:     mask,
 		Shift:    shift,
+		Mod:      mod,
 		Target:   normTarget,
 	}, true
 }
 
 // TableSwapAddF describes a single-block step-±1 counted LoopForInt performing
-// `s = s + a.x; a, b = b, a` over two TTable LoopVars and a TFloat accumulator.
+// `s = s + t_0.x; t_0,...,t_{K-1} = t_1,...,t_{K-1},t_0` over K in [2, 4] TTable LoopVars
+// and a TFloat accumulator.
 type TableSwapAddF struct {
 	AccVar   int
 	TblVarA  int
 	TblVarB  int
+	TblVars  [4]int
+	NumTbls  int
 	ShapeRef uint32
 	SlotIdx  int32
 }
 
-// MatchTableSwapAddF matches single-block 2-periodic TTable swap reductions.
+// MatchTableSwapAddF matches single-block K-periodic (2 <= K <= 4) TTable cyclic rotation reductions.
 func MatchTableSwapAddF(reg *LoopRegion) (TableSwapAddF, bool) {
 	var zero TableSwapAddF
 	if reg == nil || reg.Kind != LoopForInt || reg.Vec != nil || reg.HasInnerFor || reg.HasInnerWhile {
@@ -2769,30 +2736,37 @@ func MatchTableSwapAddF(reg *LoopRegion) (TableSwapAddF, bool) {
 	if len(reg.Blocks) != 1 || reg.Blocks[0].Term.Kind != TermBackedge {
 		return zero, false
 	}
-	if !reg.HasConstStep || (reg.ConstStep != 1 && reg.ConstStep != -1) || len(reg.Vars) != 4 {
+	if !reg.HasConstStep || (reg.ConstStep != 1 && reg.ConstStep != -1) {
+		return zero, false
+	}
+	k := len(reg.Vars) - 2
+	if k < 2 || k > 4 {
 		return zero, false
 	}
 	idxVar, accVar := -1, -1
-	var tblVars [2]int
+	var tblVars [4]int
+	var isTblVar = make(map[int]bool, k)
 	nTbl := 0
 	for i, lv := range reg.Vars {
 		if lv.IsForIdx {
 			idxVar = i
 		} else if lv.Type == TFloat && lv.Written && !lv.ZeroInit && !lv.Synthetic && accVar < 0 {
 			accVar = i
-		} else if lv.Type == TTable && lv.Written && !lv.Synthetic && nTbl < 2 {
+		} else if lv.Type == TTable && lv.Written && !lv.Synthetic && nTbl < k {
 			tblVars[nTbl] = i
+			isTblVar[i] = true
 			nTbl++
 		} else {
 			return zero, false
 		}
 	}
-	if idxVar < 0 || accVar < 0 || nTbl != 2 {
+	if idxVar < 0 || accVar < 0 || nTbl != k {
 		return zero, false
 	}
 	blk := reg.Blocks[0]
 	defs := make(map[ValID]*Inst, len(blk.Insts))
-	var setAcc, setT0, setT1, ldInst *Inst
+	var setAcc, ldInst *Inst
+	setTbl := make(map[int]*Inst, k)
 	for i := range blk.Insts {
 		in := &blk.Insts[i]
 		if in.Dead {
@@ -2808,56 +2782,57 @@ func MatchTableSwapAddF(reg *LoopRegion) (TableSwapAddF, bool) {
 			ldInst = in
 		case OpSetVar:
 			v := int(in.AuxIdx)
-			switch v {
-			case accVar:
+			if v == accVar {
 				if setAcc != nil {
 					return zero, false
 				}
 				setAcc = in
-			case tblVars[0]:
-				if setT0 != nil {
+			} else if isTblVar[v] {
+				if setTbl[v] != nil {
 					return zero, false
 				}
-				setT0 = in
-			case tblVars[1]:
-				if setT1 != nil {
-					return zero, false
-				}
-				setT1 = in
-			default:
+				setTbl[v] = in
+			} else {
 				return zero, false
 			}
 		default:
 			return zero, false
 		}
 	}
-	if setAcc == nil || setT0 == nil || setT1 == nil || ldInst == nil {
+	if setAcc == nil || len(setTbl) != k || ldInst == nil {
 		return zero, false
 	}
-	// Verify exact 2-cycle swap: setT0 reads tblVars[1], setT1 reads tblVars[0].
-	g0 := defs[setT0.Args[0]]
-	g1 := defs[setT1.Args[0]]
-	if g0 == nil || g0.Op != OpGetVar || int(g0.AuxIdx) != tblVars[1] {
-		return zero, false
+	// Map each table var dst <- src (from OpGetVar).
+	nextSrc := make(map[int]int, k)
+	for _, tv := range tblVars[:k] {
+		g := defs[setTbl[tv].Args[0]]
+		if g == nil || g.Op != OpGetVar || !isTblVar[int(g.AuxIdx)] {
+			return zero, false
+		}
+		nextSrc[tv] = int(g.AuxIdx)
 	}
-	if g1 == nil || g1.Op != OpGetVar || int(g1.AuxIdx) != tblVars[0] {
-		return zero, false
-	}
-	// Verify ldInst loads from tblVars[0] or tblVars[1] via OpGuardShape.
+	// Verify ldInst loads from one of the table vars via OpGuardShape.
 	gs := defs[ldInst.Args[0]]
 	if gs == nil || gs.Op != OpGuardShape {
 		return zero, false
 	}
 	gt := defs[gs.Args[0]]
-	if gt == nil || gt.Op != OpGetVar {
+	if gt == nil || gt.Op != OpGetVar || !isTblVar[int(gt.AuxIdx)] {
 		return zero, false
 	}
-	var tblA, tblB int
-	if int(gt.AuxIdx) == tblVars[0] {
-		tblA, tblB = tblVars[0], tblVars[1]
-	} else if int(gt.AuxIdx) == tblVars[1] {
-		tblA, tblB = tblVars[1], tblVars[0]
-	} else {
+	// Trace the single K-cycle starting at the loaded table var: t_0 -> t_1 -> ... -> t_{K-1} -> t_0.
+	var cycle [4]int
+	seen := make(map[int]bool, k)
+	cur := int(gt.AuxIdx)
+	for step := 0; step < k; step++ {
+		if seen[cur] {
+			return zero, false
+		}
+		seen[cur] = true
+		cycle[step] = cur
+		cur = nextSrc[cur]
+	}
+	if cur != cycle[0] || len(seen) != k {
 		return zero, false
 	}
 	// Verify acc' = acc + ld.
@@ -2874,8 +2849,10 @@ func MatchTableSwapAddF(reg *LoopRegion) (TableSwapAddF, bool) {
 	}
 	return TableSwapAddF{
 		AccVar:   accVar,
-		TblVarA:  tblA,
-		TblVarB:  tblB,
+		TblVarA:  cycle[0],
+		TblVarB:  cycle[1],
+		TblVars:  cycle,
+		NumTbls:  k,
 		ShapeRef: gs.AuxU32,
 		SlotIdx:  ldInst.AuxIdx,
 	}, true

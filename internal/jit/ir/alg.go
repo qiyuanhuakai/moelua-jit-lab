@@ -210,10 +210,11 @@ type AlgPlan struct {
 	R4Slot   SlotAddFInv
 
 	// Predicated periodic reduction (R1 int or R4 float):
-	// if (idx & PredMask) == PredTarget then acc += inv (period = 1 << PredShift).
+	// if (idx & PredMask) == PredTarget (PredMod == 0) or (idx % PredMod) == PredTarget.
 	PredPeriodic bool
 	PredShift    uint8
 	PredMask     int64
+	PredMod      int64
 	PredTarget   int64
 	PredInvConst bool
 	PredInvImm   int64
@@ -223,9 +224,12 @@ type AlgPlan struct {
 	PredShape    uint32
 	PredSlotIdx  int32
 
-	// 2-periodic TTable swap reduction (R4SwapAddF): s = s + a.x; a, b = b, a.
+	// K-periodic TTable cyclic rotation reduction (R4SwapAddF, 2 <= SwapK <= 4):
+	// s = s + t_0.x; t_0,...,t_{K-1} = t_1,...,t_{K-1},t_0.
 	SwapTblA  int
 	SwapTblB  int
+	SwapTbls  [4]int
+	SwapK     int
 	SwapShape uint32
 	SwapSlot  int32
 
@@ -786,7 +790,7 @@ func AnalyzeAlgPlan(reg *LoopRegion, flags AlgFlags, sink *AlgReport) {
 					Kind: AlgR4ExactFloatRed, R4Kind: AlgR4PredAddFInv,
 					IdxVar: idxVar, R4AccVar: pp.AccVar, R4InvVal: pp.InvVal,
 					HasConstStep: reg.HasConstStep, ConstStep: reg.ConstStep,
-					PredPeriodic: true, PredShift: pp.Shift, PredMask: pp.Mask, PredTarget: pp.Target,
+					PredPeriodic: true, PredShift: pp.Shift, PredMask: pp.Mask, PredMod: pp.Mod, PredTarget: pp.Target,
 					PredIsSlot: pp.IsSlot, PredTblVal: pp.TblVal, PredShape: pp.ShapeRef, PredSlotIdx: pp.SlotIdx,
 					MinSteps: 4, Trace: flags&AlgTrace != 0, Summary: summary,
 				}
@@ -815,7 +819,7 @@ func AnalyzeAlgPlan(reg *LoopRegion, flags AlgFlags, sink *AlgReport) {
 				reg.Alg = &AlgPlan{
 					Kind: AlgR1IntArithRed, IdxVar: idxVar, StateVar: pp.AccVar,
 					HasConstStep: reg.HasConstStep, ConstStep: reg.ConstStep,
-					PredPeriodic: true, PredShift: pp.Shift, PredMask: pp.Mask, PredTarget: pp.Target,
+					PredPeriodic: true, PredShift: pp.Shift, PredMask: pp.Mask, PredMod: pp.Mod, PredTarget: pp.Target,
 					PredInvConst: pp.InvConst, PredInvImm: pp.InvImm, PredInvVal: pp.InvVal,
 					MinSteps: 2, Trace: flags&AlgTrace != 0, Summary: summary,
 				}
@@ -935,6 +939,7 @@ func AnalyzeAlgPlan(reg *LoopRegion, flags AlgFlags, sink *AlgReport) {
 				PredPeriodic: true,
 				PredShift:    pp.Shift,
 				PredMask:     pp.Mask,
+				PredMod:      pp.Mod,
 				PredTarget:   pp.Target,
 				PredInvConst: pp.InvConst,
 				PredInvImm:   pp.InvImm,
@@ -1815,7 +1820,10 @@ func tryAnalyzeR4(reg *LoopRegion, flags AlgFlags, sink *AlgReport, t0 time.Time
 			Summary:      summary,
 		}
 	} else if pp, ok := MatchPredPeriodicAdd(reg); ok && pp.IsFloat {
-		summary = fmt.Sprintf("R4(PredAddFInv): if (idx&%d)==%d then v%d += v%d", pp.Mask, pp.Target, pp.AccVar, pp.InvVal)
+		summary = fmt.Sprintf("R4(PredAddFInv): if (idx%%%d)==%d then v%d += v%d", pp.Mod, pp.Target, pp.AccVar, pp.InvVal)
+		if pp.Mod == 0 {
+			summary = fmt.Sprintf("R4(PredAddFInv): if (idx&%d)==%d then v%d += v%d", pp.Mask, pp.Target, pp.AccVar, pp.InvVal)
+		}
 		plan = &AlgPlan{
 			Kind:         AlgR4ExactFloatRed,
 			R4Kind:       AlgR4PredAddFInv,
@@ -1824,6 +1832,7 @@ func tryAnalyzeR4(reg *LoopRegion, flags AlgFlags, sink *AlgReport, t0 time.Time
 			PredPeriodic: true,
 			PredShift:    pp.Shift,
 			PredMask:     pp.Mask,
+			PredMod:      pp.Mod,
 			PredTarget:   pp.Target,
 			HasConstStep: reg.HasConstStep,
 			ConstStep:    reg.ConstStep,
@@ -1832,18 +1841,20 @@ func tryAnalyzeR4(reg *LoopRegion, flags AlgFlags, sink *AlgReport, t0 time.Time
 			Summary:      summary,
 		}
 	} else if sw, ok := MatchTableSwapAddF(reg); ok {
-		summary = fmt.Sprintf("R4(SwapAddF): v%d += v%d.slot[%d]; swap(v%d,v%d)", sw.AccVar, sw.TblVarA, sw.SlotIdx, sw.TblVarA, sw.TblVarB)
+		summary = fmt.Sprintf("R4(SwapAddF): v%d += v%d.slot[%d]; rot%d", sw.AccVar, sw.TblVarA, sw.SlotIdx, sw.NumTbls)
 		plan = &AlgPlan{
 			Kind:         AlgR4ExactFloatRed,
 			R4Kind:       AlgR4SwapAddF,
 			R4AccVar:     sw.AccVar,
 			SwapTblA:     sw.TblVarA,
 			SwapTblB:     sw.TblVarB,
+			SwapTbls:     sw.TblVars,
+			SwapK:        sw.NumTbls,
 			SwapShape:    sw.ShapeRef,
 			SwapSlot:     sw.SlotIdx,
 			HasConstStep: reg.HasConstStep,
 			ConstStep:    reg.ConstStep,
-			MinSteps:     2,
+			MinSteps:     int64(sw.NumTbls),
 			Trace:        flags&AlgTrace != 0,
 			Summary:      summary,
 		}
