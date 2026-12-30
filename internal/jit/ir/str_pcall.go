@@ -10,6 +10,18 @@ import "github.com/yuchanns/moelua/bytecode"
 //	    acc = acc + byte(str, ((i + off) % M) + 1)   -- or & (M-1)
 //	end
 //
+// Because every byte lies in [0, 255], every partial sum of nFull full periods
+// is exact in IEEE-754 float64 whenever |acc| + nFull*periodSum <= 2^53 (and
+// exact modulo 2^64 for TInt accumulators).
+type PeriodicStrBytePlan struct {
+	StrVal   ValID // preheader OpUnboxStr (TStr)
+	IdxVar   int   // LoopForInt index LoopVar
+	AccVar   int   // TFloat or TInt accumulator LoopVar
+	IsFloat  bool
+	Period   int64 // 1 <= Period <= 256
+	OffDelta int64 // signed delta added to idx before % / & (e.g. -1 for (i-1)%M+1)
+}
+
 // extractPeriodicStrIdx recognizes `((src + off) % M) + 1` or `((src + off) & (M-1)) + 1`
 // where 1 <= M <= 256 and src is an OpGetVar of a loop index (or an expression built from it).
 func extractPeriodicStrIdx(idxID ValID, defs map[ValID]*Inst, consts map[ValID]int64) (srcVar int, period, offDelta int64, isMask, ok bool) {
@@ -169,6 +181,125 @@ func runStrByteBCE(reg *LoopRegion) {
 			}
 			in.BCE = true
 		}
+	}
+}
+
+// detectPeriodicStrByte matches a single-block step-1 LoopForInt accumulating
+// periodic unsigned bytes from a preheader-guarded non-external string.
+func detectPeriodicStrByte(reg *LoopRegion) {
+	if reg == nil || reg.Kind != LoopForInt || len(reg.Blocks) != 1 || reg.Alg != nil {
+		return
+	}
+	if reg.HasInnerFor || reg.HasInnerWhile {
+		return
+	}
+	if len(reg.Vars) != 2 {
+		return
+	}
+	idxVar, accVar := -1, -1
+	for i, lv := range reg.Vars {
+		if lv.IsForIdx {
+			idxVar = i
+		} else {
+			accVar = i
+		}
+	}
+	if idxVar < 0 || accVar < 0 {
+		return
+	}
+	accType := reg.Vars[accVar].Type
+	if accType != TFloat && accType != TInt {
+		return
+	}
+
+	preStr := make(map[ValID]bool, 4)
+	strLen := make(map[ValID]int64, 4)
+	consts := make(map[ValID]int64, 16)
+	defs := make(map[ValID]*Inst, 32)
+	for i := range reg.Preheader {
+		in := &reg.Preheader[i]
+		if in.Dead {
+			continue
+		}
+		defs[in.ID] = in
+		switch in.Op {
+		case OpUnboxStr:
+			preStr[in.ID] = true
+		case OpGuardStrLen:
+			if in.ImmI > strLen[in.Args[0]] {
+				strLen[in.Args[0]] = in.ImmI
+			}
+		case OpConstInt:
+			consts[in.ID] = in.ImmI
+		}
+	}
+
+	blk := reg.Blocks[0]
+	var loadByte *Inst
+	var setAcc *Inst
+	for i := range blk.Insts {
+		in := &blk.Insts[i]
+		if in.Dead {
+			continue
+		}
+		defs[in.ID] = in
+		switch in.Op {
+		case OpConstInt, OpGetVar, OpAddIImm, OpAddI, OpSubI, OpAndI, OpModI, OpIntToFloat, OpAddF:
+		case OpLoadStrByte:
+			if loadByte != nil || !in.BCE || !preStr[in.Args[0]] {
+				return
+			}
+			loadByte = in
+		case OpSetVar:
+			if setAcc != nil || int(in.AuxIdx) != accVar {
+				return
+			}
+			setAcc = in
+		default:
+			return
+		}
+	}
+	if loadByte == nil || setAcc == nil {
+		return
+	}
+	srcVar, period, offDelta, isMask, ok := extractPeriodicStrIdx(loadByte.Args[1], defs, consts)
+	if !ok || !isMask || srcVar != idxVar || period < 1 || period > 256 || strLen[loadByte.Args[0]] < period {
+		return
+	}
+	// Verify acc' = acc + byte (or acc + float(byte)), commutative.
+	addInst := defs[setAcc.Args[0]]
+	if addInst == nil || addInst.Dead {
+		return
+	}
+	matchByteVal := func(id ValID) bool {
+		if accType == TInt {
+			return id == loadByte.ID
+		}
+		conv := defs[id]
+		return conv != nil && !conv.Dead && conv.Op == OpIntToFloat && conv.Args[0] == loadByte.ID
+	}
+	matchAccVal := func(id ValID) bool {
+		g := defs[id]
+		return g != nil && !g.Dead && g.Op == OpGetVar && int(g.AuxIdx) == accVar
+	}
+	if accType == TFloat && addInst.Op != OpAddF {
+		return
+	}
+	if accType == TInt && addInst.Op != OpAddI {
+		return
+	}
+	if !((matchAccVal(addInst.Args[0]) && matchByteVal(addInst.Args[1])) ||
+		(matchAccVal(addInst.Args[1]) && matchByteVal(addInst.Args[0]))) {
+		return
+	}
+
+	reg.PeriodicStrByte = &PeriodicStrBytePlan{
+		StrVal:   loadByte.Args[0],
+		IdxVar:   idxVar,
+		AccVar:   accVar,
+		IsFloat:  accType == TFloat,
+		Period:   period,
+		OffDelta: offDelta,
 	}
 }
 

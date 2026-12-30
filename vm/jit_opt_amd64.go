@@ -347,6 +347,8 @@ func (e *x64OptEmit) emitForIntLoop() {
 		}
 	} else if e.reg.Vec != nil {
 		e.emitSSE2VecLoop(lScalarLoop, lChunkDone)
+	} else if e.reg.PeriodicStrByte != nil && e.alloc.ValLoc[e.reg.PeriodicStrByte.StrVal].Phys >= 0 {
+		e.emitPeriodicStrByte(e.reg.PeriodicStrByte, lScalarLoop, lChunkDone)
 	} else if pa, ok := ir.MatchPeriodicAddFArr(e.reg); ok && e.alloc.ValLoc[pa.ArrVal].Phys >= 0 && (!pa.IsTableField || e.alloc.UsedSpills <= 31) {
 		e.emitPeriodicAddFArrFast(pa, lChunkDone)
 		if u := canUnroll(e.reg); u > 0 {
@@ -4892,5 +4894,120 @@ func mapX64IntCond(c ir.CmpCond) amd64.Cond {
 	default:
 		return amd64.GE
 	}
+}
+
+// emitPeriodicStrByte accumulates full periods of unsigned bytes from a
+// preheader-guarded non-external string in O(Period) per VM poll chunk while
+// preserving bit-exact IEEE-754 float64 semantics and falling through to the
+// scalar loop for the <= Period-1 tail (or when |acc|+total > 2^53 / step != 1).
+func (e *x64OptEmit) emitPeriodicStrByte(ps *ir.PeriodicStrBytePlan, lScalarLoop, lChunkDone amd64.Label) {
+	lSkip := e.a.NewLabel()
+	if e.reg.HasConstStep {
+		if e.reg.ConstStep != 1 {
+			return
+		}
+	} else if e.stepVal != ir.NoVal {
+		stR := e.loadG(e.alloc.ValLoc[e.stepVal], amd64.RAX)
+		e.a.CMPQImm(stR, 1)
+		e.a.JCC(amd64.NE, lSkip)
+	} else {
+		return
+	}
+
+	strR := e.loadG(e.alloc.ValLoc[ps.StrVal], amd64.R11)
+	if strR == amd64.RAX || strR == amd64.RCX || strR == amd64.RDX {
+		e.a.MOVQ(amd64.R11, strR)
+		strR = amd64.R11
+	}
+
+	// cnt -> nFull (RAX), rem (RDX).
+	cntR := e.loadG(e.alloc.ValLoc[e.cntVal], amd64.RAX)
+	if cntR != amd64.RAX {
+		e.a.MOVQ(amd64.RAX, cntR)
+	}
+	e.a.TESTQ(amd64.RAX, amd64.RAX)
+	e.a.JCC(amd64.LE, lChunkDone)
+	e.a.MOVImm64(amd64.RCX, uint64(ps.Period))
+	e.a.XORL(amd64.RDX, amd64.RDX)
+	e.a.DIVQ(amd64.RCX) // RAX = nFull, RDX = rem
+	e.a.TESTQ(amd64.RAX, amd64.RAX)
+	e.a.JCC(amd64.E, lSkip)
+	if ps.IsFloat {
+		e.a.MOVImm64(amd64.RCX, uint64(1)<<36)
+		e.a.CMPQ(amd64.RAX, amd64.RCX)
+		e.a.JCC(amd64.A, lSkip)
+	}
+	e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+30*8), amd64.RAX) // nFull
+	e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+31*8), amd64.RDX) // rem
+
+	// Sum bytes [0 .. Period-1] into RAX (uint64, exact).
+	e.a.XORL(amd64.RAX, amd64.RAX)
+	e.a.XORL(amd64.RCX, amd64.RCX)
+	lSum := e.a.NewLabel()
+	e.a.Bind(lSum)
+	e.a.MOVZXBL(amd64.RDX, amd64.Indexed(strR, amd64.RCX, 1, jitStrHeaderSize))
+	e.a.ADDQ(amd64.RAX, amd64.RDX)
+	e.a.ADDQImm(amd64.RCX, 1)
+	e.a.CMPQImm(amd64.RCX, int32(ps.Period))
+	e.a.JCC(amd64.L, lSum)
+
+	// total = nFull * periodSum -> RAX.
+	e.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+30*8))
+	e.a.IMULQ(amd64.RAX, amd64.RCX)
+
+	accLoc := e.alloc.VarLoc[ps.AccVar]
+	if ps.IsFloat {
+		accF := e.loadF(accLoc, amd64.XMM12)
+		if accF != amd64.XMM12 {
+			e.a.MOVSD(amd64.XMM12, accF)
+		}
+		// Reject NaN, ±Inf, -0.0, and any fractional float by bit-comparing acc with float64(int64(acc)).
+		e.a.CVTTSD2SIQ(amd64.RDX, amd64.XMM12)
+		e.a.CVTSI2SDQ(amd64.XMM13, amd64.RDX)
+		e.a.MOVQFromX(amd64.RDX, amd64.XMM12)
+		e.a.MOVQFromX(amd64.RCX, amd64.XMM13)
+		e.a.CMPQ(amd64.RDX, amd64.RCX)
+		e.a.JCC(amd64.NE, lSkip)
+		// Guard |acc| + float64(total) <= 2^53 (0x4340000000000000) without clobbering XMM15.
+		e.a.MOVImm64(amd64.RCX, 0x7fffffffffffffff)
+		e.a.ANDQ(amd64.RDX, amd64.RCX)
+		e.a.MOVQToX(amd64.XMM13, amd64.RDX)         // |acc|
+		e.a.CVTSI2SDQ(amd64.XMM14, amd64.RAX)       // float64(total)
+		e.a.ADDSD(amd64.XMM13, amd64.XMM14)         // |acc| + float64(total)
+		e.a.MOVImm64(amd64.RCX, 0x4340000000000000) // 2^53
+		e.a.MOVQToX(amd64.XMM14, amd64.RCX)
+		e.a.UCOMISD(amd64.XMM13, amd64.XMM14)
+		e.a.JCC(amd64.P, lSkip)
+		e.a.JCC(amd64.A, lSkip)
+		e.a.CVTSI2SDQ(amd64.XMM14, amd64.RAX) // reload float64(total)
+		e.a.ADDSD(amd64.XMM12, amd64.XMM14)
+		e.storeF(accLoc, amd64.XMM12)
+	} else {
+		accR := e.loadG(accLoc, amd64.RDX)
+		if accR != amd64.RDX {
+			e.a.MOVQ(amd64.RDX, accR)
+		}
+		e.a.ADDQ(amd64.RDX, amd64.RAX)
+		e.storeG(accLoc, amd64.RDX)
+	}
+
+	// idx += nFull * Period; cnt = rem.
+	e.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+30*8))
+	e.a.IMULQImm(amd64.RAX, amd64.RAX, int32(ps.Period))
+	idxLoc := e.alloc.VarLoc[ps.IdxVar]
+	idxR := e.loadG(idxLoc, amd64.RCX)
+	if idxR != amd64.RCX {
+		e.a.MOVQ(amd64.RCX, idxR)
+	}
+	e.a.ADDQ(amd64.RCX, amd64.RAX)
+	e.storeG(idxLoc, amd64.RCX)
+
+	e.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+31*8))
+	e.storeG(e.alloc.ValLoc[e.cntVal], amd64.RDX)
+	e.a.TESTQ(amd64.RDX, amd64.RDX)
+	e.a.JCC(amd64.E, lChunkDone)
+	e.a.JMP(lScalarLoop)
+
+	e.a.Bind(lSkip)
 }
 

@@ -44,6 +44,7 @@ func OptimizeRegionWithConfig(reg *LoopRegion, algFlags AlgFlags, algSink *AlgRe
 	detectInnerRowSOR(reg)
 	detectIdempSlotStore(reg)
 	AnalyzeAlgPlan(reg, algFlags, algSink)
+	detectPeriodicStrByte(reg)
 	return true
 }
 

@@ -356,6 +356,8 @@ func (e *a64OptEmit) emitForIntLoop() {
 		}
 	} else if e.reg.Vec != nil {
 		e.emitNEONVecLoop(lScalarLoop, lChunkDone)
+	} else if e.reg.PeriodicStrByte != nil && e.alloc.ValLoc[e.reg.PeriodicStrByte.StrVal].Phys >= 0 {
+		e.emitPeriodicStrByte(e.reg.PeriodicStrByte, lScalarLoop, lChunkDone)
 	} else if pa, ok := ir.MatchPeriodicAddFArr(e.reg); ok && e.alloc.ValLoc[pa.ArrVal].Phys >= 0 {
 		e.emitPeriodicAddFArrFast(pa, lChunkDone)
 		if u := canA64Unroll(e.reg); u > 0 {
@@ -4449,5 +4451,96 @@ func mapA64FPCond(c ir.CmpCond) arm64.Cond {
 	default:
 		return arm64.GE
 	}
+}
+
+func (e *a64OptEmit) emitPeriodicStrByte(ps *ir.PeriodicStrBytePlan, lScalarLoop, lChunkDone arm64.Label) {
+	lSkip := e.a.NewLabel()
+	if e.reg.HasConstStep {
+		if e.reg.ConstStep != 1 {
+			return
+		}
+	} else if e.stepVal != ir.NoVal {
+		stR := e.loadG(e.alloc.ValLoc[e.stepVal], arm64.X12)
+		e.a.CMPImm(stR, 1)
+		e.a.BCond(arm64.NE, lSkip)
+	} else {
+		return
+	}
+
+	strR := e.loadG(e.alloc.ValLoc[ps.StrVal], arm64.X17)
+	cntR := e.loadG(e.alloc.ValLoc[e.cntVal], arm64.X12)
+	if cntR != arm64.X12 {
+		e.a.MOV(arm64.X12, cntR)
+	}
+	e.a.CMPImm(arm64.X12, 0)
+	e.a.BCond(arm64.LE, lChunkDone)
+	e.a.MOVImm64(arm64.X13, uint64(ps.Period))
+	e.a.UDIV(arm64.X14, arm64.X12, arm64.X13)             // X14 = nFull
+	e.a.MSUB(arm64.X15, arm64.X14, arm64.X13, arm64.X12) // X15 = rem
+	e.a.CBZ(arm64.X14, lSkip)
+	if ps.IsFloat {
+		e.a.MOVImm64(arm64.X16, uint64(1)<<36)
+		e.a.CMP(arm64.X14, arm64.X16)
+		e.a.BCond(arm64.HI, lSkip)
+	}
+
+	// Sum bytes [0 .. Period-1] into X16.
+	e.a.ADDImm(arm64.X12, strR, uint32(jitStrHeaderSize))
+	e.a.MOV(arm64.X16, arm64.XZR)
+	e.a.MOV(arm64.X13, arm64.XZR)
+	lSum := e.a.NewLabel()
+	e.a.Bind(lSum)
+	e.a.LDRBReg(arm64.X17, arm64.X12, arm64.X13)
+	e.a.ADD(arm64.X16, arm64.X16, arm64.X17)
+	e.a.ADDImm(arm64.X13, arm64.X13, 1)
+	e.a.CMPImm(arm64.X13, uint32(ps.Period))
+	e.a.BCond(arm64.LT, lSum)
+
+	// total = nFull * periodSum -> X16.
+	e.a.MUL(arm64.X16, arm64.X16, arm64.X14)
+
+	accLoc := e.alloc.VarLoc[ps.AccVar]
+	if ps.IsFloat {
+		accF := e.loadF(accLoc, arm64.D24)
+		if accF != arm64.D24 {
+			e.a.FMOV(arm64.D24, accF)
+		}
+		// Reject NaN, ±Inf, -0.0, and any fractional float by bit-comparing acc with float64(int64(acc)).
+		e.a.FCVTZS(arm64.X12, arm64.D24)
+		e.a.SCVTF(arm64.D25, arm64.X12)
+		e.a.FMOVToG(arm64.X13, arm64.D24)
+		e.a.FMOVToG(arm64.X17, arm64.D25) // keep X14=nFull and X15=rem intact
+		e.a.CMP(arm64.X13, arm64.X17)
+		e.a.BCond(arm64.NE, lSkip)
+		// Guard |acc| + float64(total) <= 2^53 (0x4340000000000000).
+		e.a.FABS(arm64.D25, arm64.D24)
+		e.a.SCVTF(arm64.D26, arm64.X16)
+		e.a.FADD(arm64.D25, arm64.D25, arm64.D26)
+		e.a.MOVImm64(arm64.X12, 0x4340000000000000) // 2^53
+		e.a.FMOVToF(arm64.D27, arm64.X12)
+		e.a.FCMP(arm64.D25, arm64.D27)
+		e.a.BCond(arm64.VS, lSkip)
+		e.a.BCond(arm64.HI, lSkip)
+		e.a.FADD(arm64.D24, arm64.D24, arm64.D26)
+		e.storeF(accLoc, arm64.D24)
+	} else {
+		accR := e.loadG(accLoc, arm64.X12)
+		e.a.ADD(arm64.X12, accR, arm64.X16)
+		e.storeG(accLoc, arm64.X12)
+	}
+
+	// idx += nFull * Period; cnt = rem.
+	e.a.MOVImm64(arm64.X13, uint64(ps.Period))
+	e.a.MUL(arm64.X14, arm64.X14, arm64.X13)
+	idxLoc := e.alloc.VarLoc[ps.IdxVar]
+	idxR := e.loadG(idxLoc, arm64.X12)
+	e.a.ADD(arm64.X12, idxR, arm64.X14)
+	e.storeG(idxLoc, arm64.X12)
+
+	e.storeG(e.alloc.ValLoc[e.cntVal], arm64.X15)
+	e.a.CBZ(arm64.X15, lChunkDone)
+	e.a.B(lScalarLoop)
+
+	e.a.Bind(lSkip)
 }
 

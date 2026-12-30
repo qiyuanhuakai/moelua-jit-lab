@@ -486,6 +486,7 @@ type LoopRegion struct {
 	InnerGatherDot       *InnerGatherDotPlan
 	InnerRowSOR          *InnerRowSORPlan
 	IdempStore           *IdempSlotStorePlan
+	PeriodicStrByte      *PeriodicStrBytePlan
 	Kind                 LoopKind
 	EntryPC              int
 	BodyPC               int
