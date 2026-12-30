@@ -1763,6 +1763,39 @@ func (s *State) Call1(fn Value, args ...Value) (Value, error) {
 	return s.vm.Call1(fn, args...)
 }
 
+// Call0 invokes fn() discarding all results with zero heap allocation on hot Lua paths.
+func (s *State) Call0(fn Value) error {
+	if !s.ready() {
+		return ErrStateClosed
+	}
+	return s.vm.Call0(fn)
+}
+
+// Call1Int invokes fn(arg) and returns its integer result with zero heap allocation on hot Lua paths.
+func (s *State) Call1Int(fn Value, arg int64) (int64, error) {
+	if !s.ready() {
+		return 0, ErrStateClosed
+	}
+	return s.vm.Call1Int(fn, arg)
+}
+
+// Call1Float invokes fn(arg) and returns its float64 result with zero heap allocation on hot Lua paths.
+func (s *State) Call1Float(fn Value, arg float64) (float64, error) {
+	if !s.ready() {
+		return 0, ErrStateClosed
+	}
+	return s.vm.Call1Float(fn, arg)
+}
+
+// CallInto invokes fn(args...) writing returned values into dst[:0] with zero heap
+// allocation whenever cap(dst) fits the result count.
+func (s *State) CallInto(dst []Value, fn Value, args ...Value) ([]Value, error) {
+	if !s.ready() {
+		return nil, ErrStateClosed
+	}
+	return s.vm.CallInto(dst, fn, args...)
+}
+
 // CallProtected invokes fn(args...) in protected mode with optional Lua function message
 // handler msgh (pass Nil() for no handler), analogous to PUC-Rio lua_pcall(L, nargs, LUA_MULTRET, ef).
 // Caught Lua errors are returned as *LuaError carrying the Lua Value and ErrorKind.

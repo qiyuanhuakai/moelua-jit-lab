@@ -3671,6 +3671,161 @@ func (s *State) Call1(fn Value, args ...Value) (Value, error) {
 	return s.call1OnThreadMode(s.cur(), fn, args, true)
 }
 
+// Call0 invokes fn() discarding all results with zero heap allocation on hot Lua/FastFn paths.
+func (s *State) Call0(fn Value) error {
+	_, err := s.call1OnThreadMode(s.cur(), fn, nil, true)
+	return err
+}
+
+// Call1Int invokes fn(arg) and returns its integer result with zero heap allocation on hot Lua paths.
+func (s *State) Call1Int(fn Value, arg int64) (int64, error) {
+	var buf [1]Value
+	buf[0] = IntValue(arg)
+	v, err := s.call1OnThreadMode(s.cur(), fn, buf[:], true)
+	if err != nil {
+		return 0, err
+	}
+	if v.IsInt() {
+		return v.Int(), nil
+	}
+	return 0, fmt.Errorf("expected integer return value (got %s)", v.TypeName())
+}
+
+// Call1Float invokes fn(arg) and returns its float64 result (converting integer returns)
+// with zero heap allocation on hot Lua paths.
+func (s *State) Call1Float(fn Value, arg float64) (float64, error) {
+	var buf [1]Value
+	buf[0] = FloatValue(arg)
+	v, err := s.call1OnThreadMode(s.cur(), fn, buf[:], true)
+	if err != nil {
+		return 0, err
+	}
+	if f, ok := v.ToFloat(); ok {
+		return f, nil
+	}
+	return 0, fmt.Errorf("expected number return value (got %s)", v.TypeName())
+}
+
+// CallInto invokes fn(args...) writing returned values into dst[:0] with zero heap
+// allocation whenever cap(dst) fits the result count.
+func (s *State) CallInto(dst []Value, fn Value, args ...Value) ([]Value, error) {
+	th := s.cur()
+	if fn.IsClosure() && !s.closeSelfPending && s.intrFlag == nil &&
+		s.nCcalls < maxCCalls-1 && th.hookMask == 0 && !th.inHook && !th.suppressHook {
+		cl := s.asClosure(fn)
+		bp := s.boundProtoOf(cl)
+		if !bp.isVararg {
+			entryDepth := th.nframe
+			frames := th.framesSlice(s.arena)
+			funcIdx := th.top
+			if entryDepth > 0 {
+				funcIdx = s.luaFrameTopIn(th, frames)
+			}
+			argBase := funcIdx + 1
+			maxStack := int(bp.maxStack)
+			need := argBase + len(args) + maxStack
+			if need <= maxStackSlots && need+stackSlack <= th.stackLen && entryDepth < th.framesCap {
+				savedNCcalls := s.nCcalls
+				savedErrFunc := th.errFuncSlot
+				if savedErrFunc != 0 {
+					th.errFuncSlot = 0
+				}
+				s.nCcalls++
+				th.nny++
+
+				stack := th.stackSlice(s.arena)
+				stack[funcIdx] = fn
+				if len(args) > 0 {
+					copy(stack[argBase:argBase+len(args)], args)
+				}
+				nparams := int(bp.numParams)
+				if len(args) < nparams {
+					fillNil(stack[argBase+len(args) : argBase+nparams])
+				}
+				if maxStack > nparams {
+					fillNil(stack[argBase+nparams : argBase+maxStack])
+				}
+				frameEnd := argBase + maxStack
+				th.top = frameEnd
+				th.noteStack(max(frameEnd, argBase+len(args)))
+
+				nf := &frames[entryDepth]
+				if nf.dirty {
+					*nf = callFrame{}
+				}
+				nf.clRef = cl.self
+				nf.base = argBase
+				nf.funcIdx = funcIdx
+				nf.pc = 0
+				nf.nresults = -1
+				nf.oldPC = -1
+				th.nframe = entryDepth + 1
+				th.noteFrame(entryDepth + 1)
+				if entryDepth == 0 && s.gcCheckArmed {
+					s.gcCheckArmed = false
+				}
+
+				err := s.runFast(th, entryDepth)
+				if s.collector == nil {
+					s.nCcalls = savedNCcalls
+					if savedNCcalls == 0 {
+						s.closeSelfPending = false
+					}
+					return nil, ErrStateClosed
+				}
+				if uerr := th.takeUncaughtErr(s); uerr != nil {
+					err = uerr
+				}
+				if err == nil && s.closeSelfPending {
+					err = errCoroCloseSelf
+				}
+
+				var out []Value
+				var retErr error
+				if err != nil {
+					retErr = s.finishCallError(th, funcIdx, entryDepth, savedNCcalls, err, true)
+				} else {
+					nres := max(0, th.top-funcIdx)
+					if nres == 0 {
+						out = dst[:0]
+					} else {
+						if cap(dst) >= nres {
+							out = dst[:nres]
+						} else {
+							out = make([]Value, nres)
+						}
+						copy(out, th.stackSlice(s.arena)[funcIdx:funcIdx+nres])
+					}
+					th.clearCallTop(s, funcIdx, entryDepth)
+				}
+
+				th.nny--
+				s.nCcalls = savedNCcalls
+				if savedErrFunc != 0 {
+					th.errFuncSlot = savedErrFunc
+				}
+				if savedNCcalls == 0 {
+					s.closeSelfPending = false
+				}
+				return out, retErr
+			}
+		}
+	}
+	res, err := s.callOnThreadMode(th, fn, args, true)
+	if err != nil {
+		return nil, err
+	}
+	if len(res) == 0 {
+		return dst[:0], nil
+	}
+	if cap(dst) >= len(res) {
+		out := dst[:len(res)]
+		copy(out, res)
+		return out, nil
+	}
+	return res, nil
+}
+
 // CallProtected invokes fn(args...) in protected mode with optional Lua function message
 // handler msgh (pass NilValue for no handler), analogous to PUC-Rio lua_pcall(L, nargs, LUA_MULTRET, ef).
 func (s *State) CallProtected(fn Value, msgh Value, args ...Value) ([]Value, error) {
