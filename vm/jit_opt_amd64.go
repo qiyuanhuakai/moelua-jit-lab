@@ -5139,10 +5139,39 @@ func (e *x64OptEmit) emitInnerGatherDot(gd *ir.InnerGatherDotPlan, lDone amd64.L
 	lRestoreExit := e.a.NewLabel()
 	lDotDeopt := e.a.NewLabel()
 
-	// 2x unrolled gather-dot loop preserving exact left-to-right IEEE-754 addition order.
+	// 4x unrolled gather-dot loop (reusing k0/k1) preserving exact left-to-right IEEE-754 order.
+	lLoop4 := e.a.NewLabel()
+	e.a.CMPQImm(amd64.RDX, 4)
+	e.a.JCC(amd64.B, lLoop2)
+	e.a.Bind(lLoop4)
+	for _, baseDisp := range [2]int32{0, 16} {
+		e.a.MOVQLoad(k0, amd64.BaseDisp(amd64.RAX, baseDisp))
+		e.a.MOVQLoad(k1, amd64.BaseDisp(amd64.RAX, baseDisp+8))
+		e.a.SUBQImm(k0, 1)
+		e.a.SUBQImm(k1, 1)
+		e.a.CMPQ(k0, vxLenReg)
+		e.a.JCC(amd64.AE, lDotDeopt)
+		e.a.CMPQ(k1, vxLenReg)
+		e.a.JCC(amd64.AE, lDotDeopt)
+		e.a.MOVSDLoad(amd64.XMM12, amd64.Indexed(vxReg, k0, 8, 0))
+		e.a.MOVSDLoad(amd64.XMM14, amd64.BaseDisp(amd64.RCX, baseDisp))
+		e.a.MULSD(amd64.XMM12, amd64.XMM14)
+		e.a.MOVSDLoad(amd64.XMM13, amd64.Indexed(vxReg, k1, 8, 0))
+		e.a.MOVSDLoad(amd64.XMM14, amd64.BaseDisp(amd64.RCX, baseDisp+8))
+		e.a.MULSD(amd64.XMM13, amd64.XMM14)
+		e.a.ADDSD(sumF, amd64.XMM12)
+		e.a.ADDSD(sumF, amd64.XMM13)
+	}
+	e.a.ADDQImm(amd64.RAX, 32)
+	e.a.ADDQImm(amd64.RCX, 32)
+	e.a.SUBQImm(amd64.RDX, 4)
+	e.a.CMPQImm(amd64.RDX, 4)
+	e.a.JCC(amd64.AE, lLoop4)
+
+	// 2x tail preserving exact left-to-right IEEE-754 addition order.
+	e.a.Bind(lLoop2)
 	e.a.CMPQImm(amd64.RDX, 2)
 	e.a.JCC(amd64.B, lTail)
-	e.a.Bind(lLoop2)
 	e.a.MOVQLoad(k0, amd64.BaseDisp(amd64.RAX, 0))
 	e.a.MOVQLoad(k1, amd64.BaseDisp(amd64.RAX, 8))
 	e.a.SUBQImm(k0, 1)
@@ -5162,8 +5191,6 @@ func (e *x64OptEmit) emitInnerGatherDot(gd *ir.InnerGatherDotPlan, lDone amd64.L
 	e.a.ADDQImm(amd64.RAX, 16)
 	e.a.ADDQImm(amd64.RCX, 16)
 	e.a.SUBQImm(amd64.RDX, 2)
-	e.a.CMPQImm(amd64.RDX, 2)
-	e.a.JCC(amd64.AE, lLoop2)
 
 	e.a.Bind(lTail)
 	e.a.TESTQ(amd64.RDX, amd64.RDX)
@@ -5193,17 +5220,31 @@ func (e *x64OptEmit) emitInnerGatherDot(gd *ir.InnerGatherDotPlan, lDone amd64.L
 }
 
 func (e *x64OptEmit) emitInnerRowSOR(sr *ir.InnerRowSORPlan, lDone amd64.Label) {
-	// Save RSI/RDI/R8/R9 in optSpill[28..31] and XMM0..XMM3 in optSpill[24..27].
-	saveGPR := [4]amd64.Reg{amd64.RSI, amd64.RDI, amd64.R8, amd64.R9}
-	for i, r := range saveGPR {
-		e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+int32((28+i)*8)), r)
+	// Save only the GPRs/XMMs we actually clobber: RSI/RDI (for vnPtr + setup offset) and XMM2/XMM3
+	// (ping-pong vPrev/vCur alongside XMM12/XMM13, with XMM14 scratch). Save XMM0/XMM1 only if om4/om1
+	// cannot stay resident in XMM4..XMM11.
+	om4Loc := e.alloc.ValLoc[sr.Om4Val]
+	om1Loc := e.alloc.ValLoc[sr.Om1Val]
+	saveOm0 := om4Loc.Phys < 0 || om4Loc.Phys < 4
+	saveOm1 := om1Loc.Phys < 0 || om1Loc.Phys < 4
+
+	var savedGPR [2]amd64.Reg
+	nSavedGPR := 2
+	savedGPR[0] = amd64.RSI
+	savedGPR[1] = amd64.RDI
+	for i := range nSavedGPR {
+		e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+int32((28+i)*8)), savedGPR[i])
 	}
-	saveXMM := [4]amd64.XReg{amd64.XMM0, amd64.XMM1, amd64.XMM2, amd64.XMM3}
-	for i, x := range saveXMM {
-		e.a.MOVSDStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+int32((24+i)*8)), x)
+	e.a.MOVSDStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+26*8), amd64.XMM2)
+	e.a.MOVSDStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+27*8), amd64.XMM3)
+	if saveOm0 {
+		e.a.MOVSDStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+24*8), amd64.XMM0)
+	}
+	if saveOm1 {
+		e.a.MOVSDStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+25*8), amd64.XMM1)
 	}
 	loadSavedG := func(loc ir.RegLoc, dst amd64.Reg) amd64.Reg {
-		if loc.Phys >= 0 && loc.Phys < 4 {
+		if loc.Phys >= 0 && loc.Phys < 2 {
 			e.a.MOVQLoad(dst, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+int32((28+int(loc.Phys))*8)))
 			return dst
 		}
@@ -5217,44 +5258,54 @@ func (e *x64OptEmit) emitInnerRowSOR(sr *ir.InnerRowSORPlan, lDone amd64.Label) 
 		return e.loadF(loc, dst)
 	}
 
-	// Load om4 -> XMM0, om1 -> XMM1 first.
-	om4F := loadSavedF(e.alloc.ValLoc[sr.Om4Val], amd64.XMM0)
-	if om4F != amd64.XMM0 {
-		e.a.MOVSD(amd64.XMM0, om4F)
+	var om4F, om1F amd64.XReg
+	if saveOm0 {
+		om4F = amd64.XMM0
+		src := loadSavedF(om4Loc, amd64.XMM0)
+		if src != amd64.XMM0 {
+			e.a.MOVSD(amd64.XMM0, src)
+		}
+	} else {
+		om4F = x64OptFPs[om4Loc.Phys]
 	}
-	om1F := loadSavedF(e.alloc.ValLoc[sr.Om1Val], amd64.XMM1)
-	if om1F != amd64.XMM1 {
-		e.a.MOVSD(amd64.XMM1, om1F)
+	if saveOm1 {
+		om1F = amd64.XMM1
+		src := loadSavedF(om1Loc, amd64.XMM1)
+		if src != amd64.XMM1 {
+			e.a.MOVSD(amd64.XMM1, src)
+		}
+	} else {
+		om1F = x64OptFPs[om1Loc.Phys]
 	}
 
 	// RAX = vPtr (&v[lo]), RCX = vpPtr (&vp[lo]), RSI = vnPtr (&vn[lo]), RDX = count.
-	loR := loadSavedG(e.alloc.VarLoc[sr.IdxVar], amd64.R8)
-	e.a.LEAQ(amd64.R8, amd64.BaseDisp(loR, -1))
-	e.a.SHLQImm(amd64.R8, 3) // R8 = (lo - 1) * 8
+	loR := loadSavedG(e.alloc.VarLoc[sr.IdxVar], amd64.RDI)
+	e.a.LEAQ(amd64.RDI, amd64.BaseDisp(loR, -1))
+	e.a.SHLQImm(amd64.RDI, 3) // RDI = (lo - 1) * 8
 
 	vB := loadSavedG(e.alloc.VarLoc[sr.VArrVar], amd64.RAX)
 	if vB != amd64.RAX {
 		e.a.MOVQ(amd64.RAX, vB)
 	}
-	e.a.ADDQ(amd64.RAX, amd64.R8)
+	e.a.ADDQ(amd64.RAX, amd64.RDI)
 
 	vpB := loadSavedG(e.alloc.VarLoc[sr.VpArrVar], amd64.RCX)
 	if vpB != amd64.RCX {
 		e.a.MOVQ(amd64.RCX, vpB)
 	}
-	e.a.ADDQ(amd64.RCX, amd64.R8)
+	e.a.ADDQ(amd64.RCX, amd64.RDI)
 
 	vnB := loadSavedG(e.alloc.VarLoc[sr.VnArrVar], amd64.RSI)
 	if vnB != amd64.RSI {
 		e.a.MOVQ(amd64.RSI, vnB)
 	}
-	e.a.ADDQ(amd64.RSI, amd64.R8)
+	e.a.ADDQ(amd64.RSI, amd64.RDI)
 
 	hiR := loadSavedG(e.alloc.VarLoc[sr.HiVar], amd64.RDX)
 	if hiR != amd64.RDX {
 		e.a.MOVQ(amd64.RDX, hiR)
 	}
-	loR2 := loadSavedG(e.alloc.VarLoc[sr.IdxVar], amd64.R9)
+	loR2 := loadSavedG(e.alloc.VarLoc[sr.IdxVar], amd64.RDI)
 	e.a.SUBQ(amd64.RDX, loR2)
 	e.a.ADDQImm(amd64.RDX, 1) // count >= 1
 
@@ -5262,21 +5313,20 @@ func (e *x64OptEmit) emitInnerRowSOR(sr *ir.InnerRowSORPlan, lDone amd64.Label) 
 	e.a.MOVSDLoad(amd64.XMM2, amd64.BaseDisp(amd64.RAX, -8))
 	e.a.MOVSDLoad(amd64.XMM3, amd64.BaseDisp(amd64.RAX, 0))
 
-	emitStep := func(disp int32) {
-		// Exact non-FMA IEEE-754 order: om4 * ((vp[x] + vn[x]) + (vPrev + vNext)) + om1 * vCur
-		e.a.MOVSDLoad(amd64.XMM12, amd64.BaseDisp(amd64.RCX, disp))
-		e.a.MOVSDLoad(amd64.XMM13, amd64.BaseDisp(amd64.RSI, disp))
-		e.a.ADDSD(amd64.XMM12, amd64.XMM13) // vp[x] + vn[x]
-		e.a.MOVSDLoad(amd64.XMM13, amd64.BaseDisp(amd64.RAX, disp+8)) // vNext = v[x+1]
-		e.a.MOVSD(amd64.XMM14, amd64.XMM2)
-		e.a.ADDSD(amd64.XMM14, amd64.XMM13) // vPrev + vNext
-		e.a.ADDSD(amd64.XMM12, amd64.XMM14) // (vp+vn) + (vPrev+vNext)
-		e.a.MULSD(amd64.XMM12, amd64.XMM0)  // om4 * ...
-		e.a.MULSD(amd64.XMM3, amd64.XMM1)   // om1 * vCur
-		e.a.ADDSD(amd64.XMM12, amd64.XMM3)  // vNew
-		e.a.MOVSDStore(amd64.BaseDisp(amd64.RAX, disp), amd64.XMM12)
-		e.a.MOVSD(amd64.XMM2, amd64.XMM12) // vPrev = vNew
-		e.a.MOVSD(amd64.XMM3, amd64.XMM13) // vCur = vNext
+	// Exact non-FMA IEEE-754 order: om4 * ((vp[x] + vn[x]) + (vPrev + vNext)) + om1 * vCur.
+	// Ping-pong (XMM2,XMM3) <-> (XMM12,XMM13) so even step pairs avoid vPrev/vCur wrap copies.
+	emitStepPP := func(disp int32, vPrev, vCur, vNew, vNext amd64.XReg) {
+		e.a.MOVSDLoad(vNew, amd64.BaseDisp(amd64.RCX, disp))
+		e.a.MOVSDLoad(amd64.XMM14, amd64.BaseDisp(amd64.RSI, disp))
+		e.a.ADDSD(vNew, amd64.XMM14) // vp[x] + vn[x]
+		e.a.MOVSDLoad(vNext, amd64.BaseDisp(amd64.RAX, disp+8))
+		e.a.MOVSD(amd64.XMM14, vPrev)
+		e.a.ADDSD(amd64.XMM14, vNext) // vPrev + vNext
+		e.a.ADDSD(vNew, amd64.XMM14)  // (vp+vn) + (vPrev+vNext)
+		e.a.MULSD(vNew, om4F)         // om4 * ...
+		e.a.MULSD(vCur, om1F)         // om1 * vCur
+		e.a.ADDSD(vNew, vCur)         // vNew
+		e.a.MOVSDStore(amd64.BaseDisp(amd64.RAX, disp), vNew)
 	}
 
 	lLoop4 := e.a.NewLabel()
@@ -5287,10 +5337,10 @@ func (e *x64OptEmit) emitInnerRowSOR(sr *ir.InnerRowSORPlan, lDone amd64.Label) 
 	e.a.CMPQImm(amd64.RDX, 4)
 	e.a.JCC(amd64.B, lTail2)
 	e.a.Bind(lLoop4)
-	emitStep(0)
-	emitStep(8)
-	emitStep(16)
-	emitStep(24)
+	emitStepPP(0, amd64.XMM2, amd64.XMM3, amd64.XMM12, amd64.XMM13)
+	emitStepPP(8, amd64.XMM12, amd64.XMM13, amd64.XMM2, amd64.XMM3)
+	emitStepPP(16, amd64.XMM2, amd64.XMM3, amd64.XMM12, amd64.XMM13)
+	emitStepPP(24, amd64.XMM12, amd64.XMM13, amd64.XMM2, amd64.XMM3)
 	e.a.ADDQImm(amd64.RAX, 32)
 	e.a.ADDQImm(amd64.RCX, 32)
 	e.a.ADDQImm(amd64.RSI, 32)
@@ -5301,8 +5351,8 @@ func (e *x64OptEmit) emitInnerRowSOR(sr *ir.InnerRowSORPlan, lDone amd64.Label) 
 	e.a.Bind(lTail2)
 	e.a.CMPQImm(amd64.RDX, 2)
 	e.a.JCC(amd64.B, lTail1)
-	emitStep(0)
-	emitStep(8)
+	emitStepPP(0, amd64.XMM2, amd64.XMM3, amd64.XMM12, amd64.XMM13)
+	emitStepPP(8, amd64.XMM12, amd64.XMM13, amd64.XMM2, amd64.XMM3)
 	e.a.ADDQImm(amd64.RAX, 16)
 	e.a.ADDQImm(amd64.RCX, 16)
 	e.a.ADDQImm(amd64.RSI, 16)
@@ -5311,14 +5361,19 @@ func (e *x64OptEmit) emitInnerRowSOR(sr *ir.InnerRowSORPlan, lDone amd64.Label) 
 	e.a.Bind(lTail1)
 	e.a.TESTQ(amd64.RDX, amd64.RDX)
 	e.a.JCC(amd64.E, lExit)
-	emitStep(0)
+	emitStepPP(0, amd64.XMM2, amd64.XMM3, amd64.XMM12, amd64.XMM13)
 
 	e.a.Bind(lExit)
-	for i, x := range saveXMM {
-		e.a.MOVSDLoad(x, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+int32((24+i)*8)))
+	if saveOm1 {
+		e.a.MOVSDLoad(amd64.XMM1, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+25*8))
 	}
-	for i, r := range saveGPR {
-		e.a.MOVQLoad(r, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+int32((28+i)*8)))
+	if saveOm0 {
+		e.a.MOVSDLoad(amd64.XMM0, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+24*8))
+	}
+	e.a.MOVSDLoad(amd64.XMM3, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+27*8))
+	e.a.MOVSDLoad(amd64.XMM2, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+26*8))
+	for i := range nSavedGPR {
+		e.a.MOVQLoad(savedGPR[i], amd64.BaseDisp(x64Ctx, jitCtxOptSpill+int32((28+i)*8)))
 	}
 	e.a.JMP(lDone)
 }
