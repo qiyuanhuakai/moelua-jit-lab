@@ -149,3 +149,50 @@ return s + getx(o)
 		t.Fatalf("expected non-nil metatable icOwnSlot to survive GC sweep")
 	}
 }
+
+func TestGrowArrInlineGCAndParity(t *testing.T) {
+	script := `
+local out = {}
+for _, mode in ipairs({"incremental", "generational"}) do
+    collectgarbage(mode)
+    local ints, flts, bools, gens = {}, {}, {}, {}
+    local holder = {}
+    for k = 1, 20 do
+        local ti, tf, tb, tg = {}, {}, {}, {}
+        for i = 1, 200 do
+            ti[i] = i * 3 + k
+            tf[i] = i * 0.5 + k
+            tb[i] = (i + k) % 2 == 0
+            tg[i] = { v = i * 10 + k }
+        end
+        ints[k], flts[k], bools[k], gens[k] = ti, tf, tb, tg
+        if k == 10 then
+            collectgarbage("collect")
+        end
+    end
+    -- Also grow a black arrGeneric table containing young GC objects.
+    local black = { { v = 1 } }
+    for i = 2, 4 do black[i] = { v = i } end
+    collectgarbage("collect")
+    collectgarbage("collect")
+    for i = 5, 130 do
+        black[i] = { v = i * 7 }
+        if i % 16 == 0 then collectgarbage("step", 100) end
+    end
+    collectgarbage("collect")
+    local si, sf, sb, sg, sblk = 0, 0.0, 0, 0, 0
+    for k = 1, 20 do
+        for i = 1, 200 do
+            si = si + ints[k][i]
+            sf = sf + flts[k][i]
+            if bools[k][i] then sb = sb + 1 end
+            sg = sg + gens[k][i].v
+        end
+    end
+    for i = 1, 130 do sblk = sblk + black[i].v end
+    out[#out + 1] = string.format("%s:%d:%.1f:%d:%d:%d", mode, si, sf, sb, sg, sblk)
+end
+return table.concat(out, "\n")
+`
+	runLuaComparePUC6(t, script)
+}

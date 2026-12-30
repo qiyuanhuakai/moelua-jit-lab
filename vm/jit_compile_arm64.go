@@ -1943,7 +1943,8 @@ func (c *a64Baseline) emitTblSetOOBHelper() {
 	c.a.Bind(lCheckEmpty)
 	c.a.LDRB(arm64.X5, tblReg, jitTblFlags)
 	c.branchBitSet(arm64.X5, jitTblFlagHashBit, lHashSetInt)
-	c.a.CBNZ(arm64.X4, lCold)
+	lGrowArr := c.a.NewLabel()
+	c.a.CBNZ(arm64.X4, lGrowArr)
 	c.a.LDRW(arm64.X5, tblReg, jitTblMetaRef)
 	c.a.CBNZ(arm64.X5, lCold)
 	c.a.LDRB(arm64.X5, tblReg, jitTblArrKind)
@@ -2343,6 +2344,205 @@ func (c *a64Baseline) emitTblSetOOBHelper() {
 	c.a.LDR(arm64.X3, a64Ctx, jitCtxOptSpill+56)
 	c.a.LDR(arm64.X4, a64Ctx, jitCtxOptSpill+64)
 	c.a.B(lHSInsBarOK)
+
+	// lGrowArr: inline exact-append 2x slab growth for arrInt/arrFloat/arrBool/arrGeneric
+	// when oldBytes in {16,32,64,128,256,512,1024} (newBytes <= 2048).
+	// Entry: X0=valBits, X1=valTag, X2=*Table, X3=idx (==arrLen==arrCap>0).
+	c.a.Bind(lGrowArr)
+	c.a.LDRW(arm64.X5, tblReg, jitTblMetaRef)
+	c.a.CBNZ(arm64.X5, lCold)
+	c.a.LDRB(arm64.X6, tblReg, jitTblArrKind)
+	lGAFloat := c.a.NewLabel()
+	lGABool := c.a.NewLabel()
+	lGAGen := c.a.NewLabel()
+	lGATypeOK := c.a.NewLabel()
+	c.a.CMPImm(arm64.X6, uint32(arrInt))
+	c.a.BCond(arm64.NE, lGAFloat)
+	c.a.CBNZ(valTag, lCold)
+	c.a.LSLImm(arm64.X12, idxReg, 3)
+	c.a.B(lGATypeOK)
+	c.a.Bind(lGAFloat)
+	c.a.CMPImm(arm64.X6, uint32(arrFloat))
+	c.a.BCond(arm64.NE, lGABool)
+	c.a.CMPImm(valTag, uint32(tagFloat))
+	c.a.BCond(arm64.NE, lCold)
+	c.a.LSLImm(arm64.X12, idxReg, 3)
+	c.a.B(lGATypeOK)
+	c.a.Bind(lGABool)
+	c.a.CMPImm(arm64.X6, uint32(arrBool))
+	c.a.BCond(arm64.NE, lGAGen)
+	c.a.SUBImm(arm64.X7, valTag, uint32(tagFalse))
+	c.a.CMPImm(arm64.X7, 1)
+	c.a.BCond(arm64.HI, lCold)
+	c.a.MOV(arm64.X12, idxReg)
+	c.a.B(lGATypeOK)
+	c.a.Bind(lGAGen)
+	c.a.CMPImm(arm64.X6, uint32(arrGeneric))
+	c.a.BCond(arm64.NE, lCold)
+	c.a.CMPImm(valTag, uint32(tagNil))
+	c.a.BCond(arm64.EQ, lCold)
+	c.a.LSLImm(arm64.X12, idxReg, 4)
+
+	c.a.Bind(lGATypeOK)
+	// X12 = oldBytes; check oldRef non-null and small.
+	c.a.LDRW(arm64.X13, tblReg, jitTblArrRef)
+	c.a.CBZ(arm64.X13, lCold)
+	c.a.TBNZ(arm64.X13, jitArenaLargeBit, lCold)
+	c.a.LDR(arm64.X5, a64Ctx, jitCtxArenaPtr)
+	c.a.CBZ(arm64.X5, lCold)
+
+	c.a.STR(valBits, a64Ctx, jitCtxOptSpill+0)
+	c.a.STR(valTag, a64Ctx, jitCtxOptSpill+8)
+	c.a.STR(tblReg, a64Ctx, jitCtxOptSpill+16)
+	c.a.STR(idxReg, a64Ctx, jitCtxOptSpill+24)
+	c.a.STR(arm64.X13, a64Ctx, jitCtxOptSpill+32) // oldRef
+	c.a.STR(arm64.X12, a64Ctx, jitCtxOptSpill+40) // oldBytes
+	c.a.STR(arm64.X6, a64Ctx, jitCtxOptSpill+56)  // arrKind
+
+	// Compute oldMeta in X10; verify inAvail != 0 && liveCount > 1.
+	c.a.LSRImm(arm64.X14, arm64.X13, uint8(jitArenaWordBits))
+	c.a.MOVZ(arm64.X8, uint16(arena.JITPageMetaSize), 0)
+	c.a.LDR(arm64.X10, a64Ctx, jitCtxPageMeta)
+	c.a.MUL(arm64.X9, arm64.X14, arm64.X8)
+	c.a.ADD(arm64.X10, arm64.X10, arm64.X9)
+	c.a.LDRB(arm64.X9, arm64.X10, arena.JITOffMetaInAvail)
+	c.a.CBZ(arm64.X9, lCold)
+	c.a.LDRH(arm64.X9, arm64.X10, arena.JITOffMetaLiveCount)
+	c.a.CMPImm(arm64.X9, 1)
+	c.a.BCond(arm64.LS, lCold)
+
+	// Check GC debt budget for newBytes = oldBytes * 2 before allocating.
+	c.a.LDR(arm64.X3, a64Ctx, jitCtxCollectorPtr)
+	c.a.LDR(arm64.X8, arm64.X3, arena.JITOffCollectorDebtThresh)
+	c.a.SUB(arm64.X8, arm64.X8, arm64.X12)
+	c.a.SUB(arm64.X8, arm64.X8, arm64.X12)
+	c.a.LDR(arm64.X9, arm64.X3, arena.JITOffCollectorDebt)
+	c.a.CMP(arm64.X8, arm64.X9)
+	c.a.BCond(arm64.LE, lCold)
+
+	c.a.MOV(arm64.X2, arm64.X5) // X2 = arenaPtr, X3 = collectorPtr
+	c.a.LDRB(arm64.X15, arm64.X10, arena.JITOffMetaClass)
+	lGAAfterAlloc := c.a.NewLabel()
+	growSizes := []int{16, 32, 64, 128, 256, 512, 1024}
+	for _, sz := range growSizes {
+		oldCls, oldNeed, _, oldWordsInv := arena.ClassInfo(sz)
+		newCls, newNeed, newWords, newWordsInv := arena.ClassInfo(sz * 2)
+		if oldNeed != sz || newNeed != sz*2 {
+			continue
+		}
+		lNextSz := c.a.NewLabel()
+		c.a.CMPImm(arm64.X12, uint32(sz))
+		c.a.BCond(arm64.NE, lNextSz)
+		c.a.CMPImm(arm64.X15, uint32(oldCls))
+		c.a.BCond(arm64.NE, lCold)
+		c.a.MOVImm32(arm64.X9, oldWordsInv)
+		c.a.STR(arm64.X9, a64Ctx, jitCtxOptSpill+48)
+		c.emitRawAllocInline(lCold, newCls, newNeed, newWords, newWordsInv) // X0=newRef, X7=newPtr
+		c.a.B(lGAAfterAlloc)
+		c.a.Bind(lNextSz)
+	}
+	c.a.B(lCold)
+
+	c.a.Bind(lGAAfterAlloc)
+	c.a.STR(arm64.X0, a64Ctx, jitCtxOptSpill+64) // newRef
+	c.a.STR(arm64.X7, a64Ctx, jitCtxOptSpill+72) // newPtr
+
+	// Copy oldBytes (multiple of 8) from oldPtr to newPtr.
+	c.a.LDR(arm64.X13, a64Ctx, jitCtxOptSpill+32) // oldRef
+	c.emitResolveSmall(arm64.X13, arm64.X2, arm64.X4)
+	c.a.LDR(arm64.X12, a64Ctx, jitCtxOptSpill+40) // oldBytes
+	c.a.LSRImm(arm64.X5, arm64.X12, 3)
+	c.a.MOV(arm64.X6, arm64.X2) // src cursor
+	c.a.MOV(arm64.X8, arm64.X7) // dst cursor
+	lGACopy := c.a.NewLabel()
+	c.a.Bind(lGACopy)
+	c.a.LDR(arm64.X9, arm64.X6, 0)
+	c.a.STR(arm64.X9, arm64.X8, 0)
+	c.a.ADDImm(arm64.X6, arm64.X6, 8)
+	c.a.ADDImm(arm64.X8, arm64.X8, 8)
+	c.a.SUBSImm(arm64.X5, arm64.X5, 1)
+	c.a.BCond(arm64.NE, lGACopy)
+
+	// Free oldRef back into oldMeta.freeHead (guaranteed inAvail!=0 && liveCount>1).
+	c.a.LSRImm(arm64.X14, arm64.X13, uint8(jitArenaWordBits))
+	c.a.MOVZ(arm64.X8, uint16(arena.JITPageMetaSize), 0)
+	c.a.LDR(arm64.X10, a64Ctx, jitCtxPageMeta)
+	c.a.MUL(arm64.X9, arm64.X14, arm64.X8)
+	c.a.ADD(arm64.X10, arm64.X10, arm64.X9)
+	c.a.ANDImm(arm64.X8, arm64.X13, uint64(jitArenaWordMask))
+	c.a.LDR(arm64.X9, a64Ctx, jitCtxOptSpill+48) // oldWordsInv
+	c.a.MUL(arm64.X9, arm64.X8, arm64.X9)
+	c.a.LSRImm(arm64.X9, arm64.X9, 32)
+	c.a.LSRImm(arm64.X11, arm64.X9, 6)
+	c.a.ANDImm(arm64.X9, arm64.X9, 63)
+	c.a.MOVZ(arm64.X14, 1, 0)
+	c.a.LSL(arm64.X14, arm64.X14, arm64.X9)
+	c.a.LDR(arm64.X8, arm64.X10, arena.JITOffMetaLiveBitsData)
+	c.a.LDRReg(arm64.X9, arm64.X8, arm64.X11, true)
+	c.a.BIC(arm64.X9, arm64.X9, arm64.X14)
+	c.a.STRReg(arm64.X9, arm64.X8, arm64.X11, true)
+	c.a.LDRH(arm64.X9, arm64.X10, arena.JITOffMetaLiveCount)
+	c.a.SUBImm(arm64.X9, arm64.X9, 1)
+	c.a.STRH(arm64.X9, arm64.X10, arena.JITOffMetaLiveCount)
+	c.a.LDRW(arm64.X9, arm64.X10, arena.JITOffMetaFreeHead)
+	c.a.STRW(arm64.X9, arm64.X2, 0)
+	c.a.STRW(arm64.X13, arm64.X10, arena.JITOffMetaFreeHead)
+
+	// Update Arena, Ledger, Collector accounting for freed oldBytes.
+	c.a.LDR(arm64.X5, a64Ctx, jitCtxArenaPtr)
+	c.a.LDR(arm64.X9, arm64.X5, arena.JITOffArenaAllocBytes)
+	c.a.SUB(arm64.X9, arm64.X9, arm64.X12)
+	c.a.STR(arm64.X9, arm64.X5, arena.JITOffArenaAllocBytes)
+	c.a.LDR(arm64.X9, arm64.X5, arena.JITOffArenaLiveObjects)
+	c.a.SUBImm(arm64.X9, arm64.X9, 1)
+	c.a.STR(arm64.X9, arm64.X5, arena.JITOffArenaLiveObjects)
+	c.a.LDR(arm64.X5, a64Ctx, jitCtxLedgerPtr)
+	c.a.LDR(arm64.X9, arm64.X5, arena.JITOffLedgerLive)
+	c.a.SUBS(arm64.X9, arm64.X9, arm64.X12)
+	c.a.CSEL(arm64.X9, arm64.X9, arm64.XZR, arm64.HS)
+	c.a.STR(arm64.X9, arm64.X5, arena.JITOffLedgerLive)
+	c.a.LDR(arm64.X5, a64Ctx, jitCtxCollectorPtr)
+	c.a.LDR(arm64.X9, arm64.X5, arena.JITOffCollectorDebt)
+	c.a.SUB(arm64.X9, arm64.X9, arm64.X12)
+	c.a.STR(arm64.X9, arm64.X5, arena.JITOffCollectorDebt)
+
+	// Write new element at idx, update Table header, and run BarrierBack if needed.
+	c.a.LDR(arm64.X2, a64Ctx, jitCtxOptSpill+16) // tblPtr
+	c.a.LDR(arm64.X3, a64Ctx, jitCtxOptSpill+24) // idx
+	c.a.LDR(arm64.X0, a64Ctx, jitCtxOptSpill+0)  // valBits
+	c.a.LDR(arm64.X1, a64Ctx, jitCtxOptSpill+8)  // valTag
+	c.a.LDR(arm64.X7, a64Ctx, jitCtxOptSpill+72) // newPtr
+	c.a.LDR(arm64.X6, a64Ctx, jitCtxOptSpill+56) // arrKind
+	c.a.LDR(arm64.X8, a64Ctx, jitCtxOptSpill+64) // newRef
+	c.a.STRW(arm64.X8, arm64.X2, jitTblArrRef)
+	c.a.ADDWImm(arm64.X9, arm64.X3, 1)
+	c.a.STRW(arm64.X9, arm64.X2, jitTblArrLen)
+	c.a.LSLImm(arm64.X9, arm64.X3, 1)
+	c.a.STRW(arm64.X9, arm64.X2, jitTblArrCap)
+	lGAStBool := c.a.NewLabel()
+	lGAStGen := c.a.NewLabel()
+	c.a.CMPImm(arm64.X6, uint32(arrBool))
+	c.a.BCond(arm64.EQ, lGAStBool)
+	c.a.CMPImm(arm64.X6, uint32(arrGeneric))
+	c.a.BCond(arm64.EQ, lGAStGen)
+	c.a.STRReg(arm64.X0, arm64.X7, arm64.X3, true)
+	c.a.B(lRetDone)
+	c.a.Bind(lGAStBool)
+	c.a.SUBImm(arm64.X1, arm64.X1, uint32(tagFalse))
+	c.a.STRBReg(arm64.X1, arm64.X7, arm64.X3)
+	c.a.B(lRetDone)
+	c.a.Bind(lGAStGen)
+	c.a.ADDShift(arm64.X7, arm64.X7, arm64.X3, arm64.ShiftLSL, 4)
+	c.a.STP(arm64.X0, arm64.X1, arm64.X7, 0)
+	c.a.SUBImm(arm64.X9, arm64.X1, uint32(tagFirstGC))
+	c.a.CMPImm(arm64.X9, uint32(tagLastGC-tagFirstGC))
+	c.a.BCond(arm64.HI, lRetDone)
+	c.a.LDRB(arm64.X9, arm64.X2, jitTblMark)
+	c.a.TBZ(arm64.X9, jitMarkBlackBit, lRetDone)
+	c.a.MOVImm32(arm64.X3, jitDictOpBarrierBack)
+	c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperGetFieldDict)
+	c.a.BLR(arm64.X16)
+	c.a.B(lRetDone)
 }
 
 func (c *a64Baseline) emitSetI(ipc int, w bytecode.Instruction) {

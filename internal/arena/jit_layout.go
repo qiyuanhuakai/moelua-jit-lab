@@ -17,6 +17,8 @@ const (
 	JITOffMetaBumpOff        = int32(unsafe.Offsetof(pageMeta{}.bumpOff))
 	JITOffMetaCapWords       = int32(unsafe.Offsetof(pageMeta{}.capWords))
 	JITOffMetaLiveCount      = int32(unsafe.Offsetof(pageMeta{}.liveCount))
+	JITOffMetaClass          = int32(unsafe.Offsetof(pageMeta{}.class))
+	JITOffMetaInAvail        = int32(unsafe.Offsetof(pageMeta{}.inAvail))
 
 	JITOffCollectorCurrentWhite = int32(unsafe.Offsetof(Collector{}.currentWhite))
 	JITOffCollectorAllGC        = int32(unsafe.Offsetof(Collector{}.allgc))

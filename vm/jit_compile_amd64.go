@@ -1990,8 +1990,9 @@ func (c *x64Baseline) emitTblSetOOBHelper() {
 	c.a.MOVZXBL(amd64.R8, amd64.BaseDisp(tblReg, jitTblFlags))
 	c.a.TESTQImm(amd64.R8, 1<<jitTblFlagHashBit)
 	c.a.JCC(amd64.NE, lHashSetInt)
+	lGrowArr := c.a.NewLabel()
 	c.a.TESTL(amd64.RCX, amd64.RCX)
-	c.a.JCC(amd64.NE, lCold)
+	c.a.JCC(amd64.NE, lGrowArr)
 	c.a.CMPLMemImm(amd64.BaseDisp(tblReg, jitTblMetaRef), 0)
 	c.a.JCC(amd64.NE, lCold)
 	c.a.CMPBMemImm(amd64.BaseDisp(tblReg, jitTblArrKind), uint8(arrEmpty))
@@ -2432,6 +2433,222 @@ func (c *x64Baseline) emitTblSetOOBHelper() {
 	c.a.MOVQLoad(amd64.R9, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+64))
 	c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+8))
 	c.a.JMP(lHSInsBarOK)
+
+	// lGrowArr: inline exact-append 2x slab growth for arrInt/arrFloat/arrBool/arrGeneric
+	// when oldBytes in {16,32,64,128,256,512,1024} (newBytes <= 2048).
+	// Entry: RAX=valBits, RDX=valTag, RSI=*Table, RDI=idx (==arrLen==arrCap>0).
+	c.a.Bind(lGrowArr)
+	c.a.CMPLMemImm(amd64.BaseDisp(tblReg, jitTblMetaRef), 0)
+	c.a.JCC(amd64.NE, lCold)
+	c.a.MOVZXBL(amd64.R9, amd64.BaseDisp(tblReg, jitTblArrKind))
+	lGAFloat := c.a.NewLabel()
+	lGABool := c.a.NewLabel()
+	lGAGen := c.a.NewLabel()
+	lGATypeOK := c.a.NewLabel()
+	c.a.CMPLImm(amd64.R9, int32(arrInt))
+	c.a.JCC(amd64.NE, lGAFloat)
+	c.a.TESTQ(valTag, valTag)
+	c.a.JCC(amd64.NE, lCold)
+	c.a.MOVQ(amd64.R11, idxReg)
+	c.a.SHLQImm(amd64.R11, 3)
+	c.a.JMP(lGATypeOK)
+	c.a.Bind(lGAFloat)
+	c.a.CMPLImm(amd64.R9, int32(arrFloat))
+	c.a.JCC(amd64.NE, lGABool)
+	c.a.CMPQImm(valTag, int32(tagFloat))
+	c.a.JCC(amd64.NE, lCold)
+	c.a.MOVQ(amd64.R11, idxReg)
+	c.a.SHLQImm(amd64.R11, 3)
+	c.a.JMP(lGATypeOK)
+	c.a.Bind(lGABool)
+	c.a.CMPLImm(amd64.R9, int32(arrBool))
+	c.a.JCC(amd64.NE, lGAGen)
+	c.a.LEAQ(amd64.R10, amd64.BaseDisp(valTag, -int32(tagFalse)))
+	c.a.CMPQImm(amd64.R10, 1)
+	c.a.JCC(amd64.A, lCold)
+	c.a.MOVQ(amd64.R11, idxReg)
+	c.a.JMP(lGATypeOK)
+	c.a.Bind(lGAGen)
+	c.a.CMPLImm(amd64.R9, int32(arrGeneric))
+	c.a.JCC(amd64.NE, lCold)
+	c.a.CMPQImm(valTag, int32(tagNil))
+	c.a.JCC(amd64.E, lCold)
+	c.a.MOVQ(amd64.R11, idxReg)
+	c.a.SHLQImm(amd64.R11, 4)
+
+	c.a.Bind(lGATypeOK)
+	// R11 = oldBytes; check oldRef non-null and small.
+	c.a.MOVLLoad(amd64.R8, amd64.BaseDisp(tblReg, jitTblArrRef))
+	c.a.TESTL(amd64.R8, amd64.R8)
+	c.a.JCC(amd64.E, lCold)
+	c.a.TESTQImm(amd64.R8, -1<<31)
+	c.a.JCC(amd64.NE, lCold)
+	c.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxArenaPtr))
+	c.a.TESTQ(amd64.RCX, amd64.RCX)
+	c.a.JCC(amd64.E, lCold)
+
+	// Persist inputs across alloc/free.
+	c.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+0), valBits)
+	c.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+8), valTag)
+	c.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+16), tblReg)
+	c.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+24), idxReg)
+	c.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+32), amd64.R8)  // oldRef
+	c.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+40), amd64.R11) // oldBytes
+	c.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+56), amd64.R9)  // arrKind
+
+	// Compute oldMeta pointer in R10 and verify inAvail != 0 && liveCount > 1.
+	c.a.MOVL(amd64.RCX, amd64.R8)
+	c.a.SHRLImm(amd64.RCX, jitArenaWordBits)
+	c.a.IMULQImm(amd64.R10, amd64.RCX, arena.JITPageMetaSize)
+	c.a.ADDQMem(amd64.R10, amd64.BaseDisp(x64Ctx, jitCtxPageMeta))
+	c.a.CMPBMemImm(amd64.BaseDisp(amd64.R10, arena.JITOffMetaInAvail), 0)
+	c.a.JCC(amd64.E, lCold)
+	c.a.MOVZXWL(amd64.RCX, amd64.BaseDisp(amd64.R10, arena.JITOffMetaLiveCount))
+	c.a.CMPLImm(amd64.RCX, 1)
+	c.a.JCC(amd64.BE, lCold)
+
+	// Check GC debt budget for newBytes = oldBytes * 2 before allocating.
+	c.a.MOVQLoad(amd64.R8, amd64.BaseDisp(x64Ctx, jitCtxCollectorPtr))
+	c.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(amd64.R8, arena.JITOffCollectorDebtThresh))
+	c.a.SUBQ(amd64.RCX, amd64.R11)
+	c.a.SUBQ(amd64.RCX, amd64.R11)
+	c.a.CMPQMem(amd64.RCX, amd64.BaseDisp(amd64.R8, arena.JITOffCollectorDebt))
+	c.a.JCC(amd64.LE, lCold)
+
+	c.a.MOVQLoad(amd64.RSI, amd64.BaseDisp(x64Ctx, jitCtxArenaPtr)) // RSI = arenaPtr, R8 = collectorPtr
+	c.a.MOVZXBL(amd64.RDX, amd64.BaseDisp(amd64.R10, arena.JITOffMetaClass))
+	lGAAfterAlloc := c.a.NewLabel()
+	growSizes := []int{16, 32, 64, 128, 256, 512, 1024}
+	for _, sz := range growSizes {
+		oldCls, oldNeed, _, oldWordsInv := arena.ClassInfo(sz)
+		newCls, newNeed, newWords, newWordsInv := arena.ClassInfo(sz * 2)
+		if oldNeed != sz || newNeed != sz*2 {
+			continue
+		}
+		lNextSz := c.a.NewLabel()
+		c.a.CMPLImm(amd64.R11, int32(sz))
+		c.a.JCC(amd64.NE, lNextSz)
+		c.a.CMPLImm(amd64.RDX, int32(oldCls))
+		c.a.JCC(amd64.NE, lCold)
+		c.a.MOVImm32(amd64.RCX, oldWordsInv)
+		c.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+48), amd64.RCX)
+		c.emitRawAllocInline(lCold, newCls, newNeed, newWords, newWordsInv) // RAX=newRef, R10=newPtr
+		c.a.JMP(lGAAfterAlloc)
+		c.a.Bind(lNextSz)
+	}
+	c.a.JMP(lCold)
+
+	c.a.Bind(lGAAfterAlloc)
+	c.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+64), amd64.RAX) // newRef
+	c.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+72), amd64.R10) // newPtr
+
+	// Copy oldBytes (always >= 16 and multiple of 8) from oldPtr to newPtr.
+	c.a.MOVQLoad(amd64.R8, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+32)) // oldRef
+	c.emitResolveSmall(amd64.R8, amd64.RSI, amd64.RCX)                  // RSI = oldPtr
+	c.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+40))  // oldBytes
+	c.a.MOVQ(amd64.RDX, amd64.RCX)
+	c.a.SHRQImm(amd64.RDX, 3)
+	c.a.MOVQ(amd64.RDI, amd64.R10) // RDI = dst cursor
+	c.a.MOVQ(amd64.R9, amd64.RSI)  // R9 = src cursor
+	lGACopy := c.a.NewLabel()
+	c.a.Bind(lGACopy)
+	c.a.MOVQLoad(amd64.R11, amd64.BaseDisp(amd64.R9, 0))
+	c.a.MOVQStore(amd64.BaseDisp(amd64.RDI, 0), amd64.R11)
+	c.a.ADDQImm(amd64.R9, 8)
+	c.a.ADDQImm(amd64.RDI, 8)
+	c.a.SUBQImm(amd64.RDX, 1)
+	c.a.JCC(amd64.NE, lGACopy)
+
+	// Free oldRef back into oldMeta.freeHead (guaranteed inAvail!=0 && liveCount>1).
+	c.a.MOVL(amd64.RAX, amd64.R8)
+	c.a.SHRLImm(amd64.RAX, jitArenaWordBits)
+	c.a.IMULQImm(amd64.RDI, amd64.RAX, arena.JITPageMetaSize)
+	c.a.ADDQMem(amd64.RDI, amd64.BaseDisp(x64Ctx, jitCtxPageMeta))
+	c.a.MOVL(amd64.RDX, amd64.R8)
+	c.a.ANDLImm(amd64.RDX, jitArenaWordMask)
+	c.a.MOVQLoad(amd64.R11, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+48)) // oldWordsInv
+	c.a.IMULQ(amd64.RDX, amd64.R11)
+	c.a.SHRQImm(amd64.RDX, 32)
+	c.a.MOVQ(amd64.R9, amd64.RDX)
+	c.a.SHRQImm(amd64.R9, 6)
+	c.a.ANDLImm(amd64.RDX, 63)
+	c.a.MOVQ(amd64.RCX, amd64.RDX)
+	c.a.MOVImm32(amd64.R11, 1)
+	c.a.SHLQCL(amd64.R11)
+	c.a.NOTQ(amd64.R11)
+	c.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(amd64.RDI, arena.JITOffMetaLiveBitsData))
+	c.a.MOVQLoad(amd64.RDX, amd64.Indexed(amd64.RAX, amd64.R9, 8, 0))
+	c.a.ANDQ(amd64.RDX, amd64.R11)
+	c.a.MOVQStore(amd64.Indexed(amd64.RAX, amd64.R9, 8, 0), amd64.RDX)
+	c.a.MOVZXWL(amd64.RAX, amd64.BaseDisp(amd64.RDI, arena.JITOffMetaLiveCount))
+	c.a.SUBLImm(amd64.RAX, 1)
+	c.a.MOVWStore(amd64.BaseDisp(amd64.RDI, arena.JITOffMetaLiveCount), amd64.RAX)
+	c.a.MOVLLoad(amd64.RAX, amd64.BaseDisp(amd64.RDI, arena.JITOffMetaFreeHead))
+	c.a.MOVLStore(amd64.BaseDisp(amd64.RSI, 0), amd64.RAX)
+	c.a.MOVLStore(amd64.BaseDisp(amd64.RDI, arena.JITOffMetaFreeHead), amd64.R8)
+
+	// Update Arena, Ledger, Collector accounting for freed oldBytes.
+	c.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+40)) // oldBytes
+	c.a.MOVQLoad(amd64.RDI, amd64.BaseDisp(x64Ctx, jitCtxArenaPtr))
+	c.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(amd64.RDI, arena.JITOffArenaAllocBytes))
+	c.a.SUBQ(amd64.RAX, amd64.RCX)
+	c.a.MOVQStore(amd64.BaseDisp(amd64.RDI, arena.JITOffArenaAllocBytes), amd64.RAX)
+	c.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(amd64.RDI, arena.JITOffArenaLiveObjects))
+	c.a.SUBQImm(amd64.RAX, 1)
+	c.a.MOVQStore(amd64.BaseDisp(amd64.RDI, arena.JITOffArenaLiveObjects), amd64.RAX)
+	c.a.MOVQLoad(amd64.RDI, amd64.BaseDisp(x64Ctx, jitCtxLedgerPtr))
+	c.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(amd64.RDI, arena.JITOffLedgerLive))
+	c.a.SUBQ(amd64.RAX, amd64.RCX)
+	lGALiveOK := c.a.NewLabel()
+	c.a.JCC(amd64.AE, lGALiveOK)
+	c.a.XORL(amd64.RAX, amd64.RAX)
+	c.a.Bind(lGALiveOK)
+	c.a.MOVQStore(amd64.BaseDisp(amd64.RDI, arena.JITOffLedgerLive), amd64.RAX)
+	c.a.MOVQLoad(amd64.RDI, amd64.BaseDisp(x64Ctx, jitCtxCollectorPtr))
+	c.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(amd64.RDI, arena.JITOffCollectorDebt))
+	c.a.SUBQ(amd64.RAX, amd64.RCX)
+	c.a.MOVQStore(amd64.BaseDisp(amd64.RDI, arena.JITOffCollectorDebt), amd64.RAX)
+
+	// Write new element at idx, update Table header, and run BarrierBack if needed.
+	c.a.MOVQLoad(amd64.RSI, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+16)) // tblPtr
+	c.a.MOVQLoad(amd64.RDI, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+24)) // idx
+	c.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+0))  // valBits
+	c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+8))  // valTag
+	c.a.MOVQLoad(amd64.R10, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+72)) // newPtr
+	c.a.MOVQLoad(amd64.R9, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+56))  // arrKind
+	c.a.MOVQLoad(amd64.R8, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+64))  // newRef
+	c.a.MOVLStore(amd64.BaseDisp(amd64.RSI, jitTblArrRef), amd64.R8)
+	c.a.LEAQ(amd64.RCX, amd64.BaseDisp(amd64.RDI, 1))
+	c.a.MOVLStore(amd64.BaseDisp(amd64.RSI, jitTblArrLen), amd64.RCX)
+	c.a.LEAQ(amd64.RCX, amd64.Indexed(amd64.RDI, amd64.RDI, 1, 0)) // newCap = idx * 2
+	c.a.MOVLStore(amd64.BaseDisp(amd64.RSI, jitTblArrCap), amd64.RCX)
+	lGAStBool := c.a.NewLabel()
+	lGAStGen := c.a.NewLabel()
+	c.a.CMPLImm(amd64.R9, int32(arrBool))
+	c.a.JCC(amd64.E, lGAStBool)
+	c.a.CMPLImm(amd64.R9, int32(arrGeneric))
+	c.a.JCC(amd64.E, lGAStGen)
+	c.a.MOVQStore(amd64.Indexed(amd64.R10, amd64.RDI, 8, 0), amd64.RAX)
+	c.a.JMP(lRetDone)
+	c.a.Bind(lGAStBool)
+	c.a.SUBQImm(amd64.RDX, int32(tagFalse))
+	c.a.MOVBStore(amd64.Indexed(amd64.R10, amd64.RDI, 1, 0), amd64.RDX)
+	c.a.JMP(lRetDone)
+	c.a.Bind(lGAStGen)
+	c.a.SHLQImm(amd64.RDI, 4)
+	c.a.ADDQ(amd64.R10, amd64.RDI)
+	c.a.MOVQStore(amd64.BaseDisp(amd64.R10, 0), amd64.RAX)
+	c.a.MOVQStore(amd64.BaseDisp(amd64.R10, 8), amd64.RDX)
+	c.a.LEAQ(amd64.RCX, amd64.BaseDisp(amd64.RDX, -int32(tagFirstGC)))
+	c.a.CMPQImm(amd64.RCX, int32(tagLastGC-tagFirstGC))
+	c.a.JCC(amd64.A, lRetDone)
+	c.a.MOVZXBL(amd64.RCX, amd64.BaseDisp(amd64.RSI, jitTblMark))
+	c.a.TESTQImm(amd64.RCX, 1<<jitMarkBlackBit)
+	c.a.JCC(amd64.E, lRetDone)
+	c.a.MOVImm32(amd64.RDI, jitDictOpBarrierBack)
+	c.a.MOVQLoad(amd64.R11, amd64.BaseDisp(x64Ctx, jitCtxHelperGetFieldDict))
+	c.a.CALLReg(amd64.R11)
+	c.a.JMP(lRetDone)
 }
 
 func (c *x64Baseline) emitSetI(ipc int, w bytecode.Instruction) {
