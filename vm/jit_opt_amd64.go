@@ -1582,7 +1582,33 @@ func (e *x64OptEmit) emitSSE2VecLoop(lScalar, lChunkDone amd64.Label) {
 
 	lVecLoop := e.a.NewLabel()
 	e.a.Bind(lVecLoop)
-	for _, vi := range plan.Body {
+	for bi := 0; bi < len(plan.Body); bi++ {
+		vi := plan.Body[bi]
+		// Fuse VMulI64 immediately followed by VI64ToF64 into direct GPR multiply -> CVTSI2SDQ,
+		// eliminating the memory spill and XMM<->GPR round-trip (100% exact 64-bit wraparound).
+		if vi.Op == ir.VMulI64 && bi+1 < len(plan.Body) && plan.Body[bi+1].Op == ir.VI64ToF64 &&
+			plan.Body[bi+1].Src1 == vi.Dst && (plan.Body[bi+1].Dst == vi.Dst || x64VecRegDeadAfter(plan.Body[bi+2:], vi.Dst)) {
+			s1, s2, d2 := vreg(vi.Src1), vreg(vi.Src2), vreg(plan.Body[bi+1].Dst)
+			// Compute lane 1 FIRST into XMM14 so d2 may alias s1 or s2 safely.
+			e.a.MOVDQA(amd64.XMM14, s1)
+			e.a.PUNPCKHQDQ(amd64.XMM14, amd64.XMM14)
+			e.a.MOVQFromX(amd64.RAX, amd64.XMM14)
+			e.a.MOVDQA(amd64.XMM14, s2)
+			e.a.PUNPCKHQDQ(amd64.XMM14, amd64.XMM14)
+			e.a.MOVQFromX(amd64.RDX, amd64.XMM14)
+			e.a.IMULQ(amd64.RAX, amd64.RDX)
+			e.a.XORPD(amd64.XMM14, amd64.XMM14)
+			e.a.CVTSI2SDQ(amd64.XMM14, amd64.RAX)
+			// Compute lane 0 into d2, then pack [lane0, lane1].
+			e.a.MOVQFromX(amd64.RAX, s1)
+			e.a.MOVQFromX(amd64.RDX, s2)
+			e.a.IMULQ(amd64.RAX, amd64.RDX)
+			e.a.XORPD(d2, d2)
+			e.a.CVTSI2SDQ(d2, amd64.RAX)
+			e.a.UNPCKLPD(d2, amd64.XMM14)
+			bi++
+			continue
+		}
 		switch vi.Op {
 		case ir.VLoadF64:
 			e.a.MOVUPDLoad(vreg(vi.Dst), amd64.BaseDisp(ptrRegs[vi.Src1], 0))
@@ -3214,6 +3240,33 @@ func (e *x64OptEmit) emitPureAddFInvFast(accVar int, invVal ir.ValID, trace bool
 	if trace {
 		e.emitAlgBumpStat(7)
 	}
+}
+
+func x64VecRegDeadAfter(rest []ir.VecInst, vr int) bool {
+	for _, vi := range rest {
+		switch vi.Op {
+		case ir.VLoadF64, ir.VLoadI64:
+			if vi.Dst == vr {
+				return true
+			}
+		case ir.VStoreF64, ir.VStoreI64:
+			if vi.Src2 == vr {
+				return false
+			}
+		case ir.VAccumF64, ir.VAccumI64:
+			if vi.Src1 == vr {
+				return false
+			}
+		default:
+			if vi.Src1 == vr || vi.Src2 == vr {
+				return false
+			}
+			if vi.Dst == vr {
+				return true
+			}
+		}
+	}
+	return true
 }
 
 func canUnrollVec2x(plan *ir.VecPlan) bool {

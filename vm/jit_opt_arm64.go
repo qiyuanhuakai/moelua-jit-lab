@@ -1525,7 +1525,27 @@ func (e *a64OptEmit) emitNEONVecLoop(lScalar, lChunkDone arm64.Label) {
 	// Tight 2-wide NEON loop!
 	lVecLoop := e.a.NewLabel()
 	e.a.Bind(lVecLoop)
-	for _, vi := range plan.Body {
+	for bi := 0; bi < len(plan.Body); bi++ {
+		vi := plan.Body[bi]
+		// Fuse VMulI64 immediately followed by VI64ToF64 into scalar MUL -> SCVTF (exact 64-bit wraparound).
+		if vi.Op == ir.VMulI64 && bi+1 < len(plan.Body) && plan.Body[bi+1].Op == ir.VI64ToF64 &&
+			plan.Body[bi+1].Src1 == vi.Dst && (plan.Body[bi+1].Dst == vi.Dst || a64VecRegDeadAfter(plan.Body[bi+2:], vi.Dst)) {
+			s1, s2, d2 := vreg(vi.Src1), vreg(vi.Src2), vreg(plan.Body[bi+1].Dst)
+			// Lane 1 first into D31 so d2 may alias s1 or s2 safely.
+			e.a.UMOVD1(arm64.X14, s1)
+			e.a.UMOVD1(arm64.X15, s2)
+			e.a.MUL(arm64.X14, arm64.X14, arm64.X15)
+			e.a.SCVTF(arm64.D31, arm64.X14)
+			// Lane 0 into d2, then insert lane 1.
+			e.a.FMOVToG(arm64.X14, s1)
+			e.a.FMOVToG(arm64.X15, s2)
+			e.a.MUL(arm64.X14, arm64.X14, arm64.X15)
+			e.a.SCVTF(d2, arm64.X14)
+			e.a.FMOVToG(arm64.X14, arm64.D31)
+			e.a.INSD1(d2, arm64.X14)
+			bi++
+			continue
+		}
 		switch vi.Op {
 		case ir.VLoadF64, ir.VLoadI64:
 			e.a.LDRQ(vreg(vi.Dst), ptrRegs[vi.Src1], 0)
@@ -2996,6 +3016,33 @@ func (e *a64OptEmit) emitPureAddFInvFast(accVar int, invVal ir.ValID, trace bool
 	if trace {
 		e.emitAlgBumpStat(7)
 	}
+}
+
+func a64VecRegDeadAfter(rest []ir.VecInst, vr int) bool {
+	for _, vi := range rest {
+		switch vi.Op {
+		case ir.VLoadF64, ir.VLoadI64:
+			if vi.Dst == vr {
+				return true
+			}
+		case ir.VStoreF64, ir.VStoreI64:
+			if vi.Src2 == vr {
+				return false
+			}
+		case ir.VAccumF64, ir.VAccumI64:
+			if vi.Src1 == vr {
+				return false
+			}
+		default:
+			if vi.Src1 == vr || vi.Src2 == vr {
+				return false
+			}
+			if vi.Dst == vr {
+				return true
+			}
+		}
+	}
+	return true
 }
 
 func canUnrollVec2xA64(plan *ir.VecPlan) bool {
