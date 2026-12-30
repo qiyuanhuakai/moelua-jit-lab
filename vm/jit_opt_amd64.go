@@ -4503,94 +4503,95 @@ func (e *x64OptEmit) emitInnerRowVec(rv *ir.InnerRowVecPlan, lDone amd64.Label) 
 }
 
 func (e *x64OptEmit) emitInnerGatherDot(gd *ir.InnerGatherDotPlan, lDone amd64.Label) {
-	// Save RSI, RDI, R8, R9 into optSpill[28..31] so we can hold vxBase, vxLen, k0, k1
-	// in registers across the entire inner gather-dot loop with zero spills.
-	saveRegs := [4]amd64.Reg{amd64.RSI, amd64.RDI, amd64.R8, amd64.R9}
-	for i, r := range saveRegs {
-		e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+int32((28+i)*8)), r)
-	}
-	loadSavedG := func(loc ir.RegLoc, dst amd64.Reg) amd64.Reg {
-		if loc.Phys >= 0 && loc.Phys < 4 {
-			e.a.MOVQLoad(dst, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+int32((28+int(loc.Phys))*8)))
-			return dst
-		}
-		return e.loadG(loc, dst)
-	}
-	// RAX = colPtr, RCX = valPtr, RDX = count, RSI = vxBase, RDI = vxLen.
-	loR := loadSavedG(e.alloc.VarLoc[gd.IdxVar], amd64.R8)
-	if loR != amd64.R8 {
-		e.a.MOVQ(amd64.R8, loR)
-	}
-	hiR := loadSavedG(e.alloc.VarLoc[gd.HiVar], amd64.RDX)
+	// Compute RAX = colPtr, RCX = valPtr, RDX = count while all allocated regs are live
+	// (no optSpill save/reload needed for lo, hi, colB, valB).
+	loLoc := e.alloc.VarLoc[gd.IdxVar]
+	hiLoc := e.alloc.VarLoc[gd.HiVar]
+	colLoc := e.alloc.ValLoc[gd.ColArrVal]
+	valLoc := e.alloc.ValLoc[gd.ValArrVal]
+	vxLoc := e.alloc.ValLoc[gd.VxArrVal]
+	vxLenLoc := e.alloc.LenLoc[gd.VxArrVal]
+
+	loR := e.loadG(loLoc, amd64.RAX)
+	hiR := e.loadG(hiLoc, amd64.RDX)
 	if hiR != amd64.RDX {
 		e.a.MOVQ(amd64.RDX, hiR)
 	}
-	e.a.SUBQ(amd64.RDX, amd64.R8)
+	e.a.SUBQ(amd64.RDX, loR)
 	e.a.ADDQImm(amd64.RDX, 1) // RDX = count >= 1
-	e.a.LEAQ(amd64.R8, amd64.BaseDisp(amd64.R8, -1))
-	e.a.SHLQImm(amd64.R8, 3) // R8 = (lo - 1) * 8
-	valB := loadSavedG(e.alloc.ValLoc[gd.ValArrVal], amd64.RCX)
+
+	// RAX = (lo - 1) * 8; reload lo only if it was spilled into RAX.
+	if loLoc.Phys < 0 {
+		loR = e.loadG(loLoc, amd64.RAX)
+	} else if loR != amd64.RAX {
+		e.a.MOVQ(amd64.RAX, loR)
+	}
+	e.a.LEAQ(amd64.RAX, amd64.BaseDisp(amd64.RAX, -1))
+	e.a.SHLQImm(amd64.RAX, 3)
+
+	// RCX = valB + (lo - 1)*8; RAX = colB + (lo - 1)*8.
+	valB := e.loadG(valLoc, amd64.RCX)
 	if valB != amd64.RCX {
 		e.a.MOVQ(amd64.RCX, valB)
 	}
-	e.a.ADDQ(amd64.RCX, amd64.R8) // RCX = valPtr
-	colB := loadSavedG(e.alloc.ValLoc[gd.ColArrVal], amd64.RAX)
-	if colB != amd64.RAX {
-		e.a.MOVQ(amd64.RAX, colB)
-	}
-	e.a.ADDQ(amd64.RAX, amd64.R8) // RAX = colPtr
-	vxB := loadSavedG(e.alloc.ValLoc[gd.VxArrVal], amd64.RSI)
-	if vxB != amd64.RSI {
-		e.a.MOVQ(amd64.RSI, vxB)
-	}
-	vxL := loadSavedG(e.alloc.LenLoc[gd.VxArrVal], amd64.RDI)
-	if vxL != amd64.RDI {
-		e.a.MOVQ(amd64.RDI, vxL)
+	e.a.ADDQ(amd64.RCX, amd64.RAX)
+	if colLoc.Phys >= 0 {
+		e.a.ADDQ(amd64.RAX, x64OptGPRs[colLoc.Phys])
+	} else {
+		e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+31*8), amd64.RDX)
+		colB := e.loadG(colLoc, amd64.RDX)
+		e.a.ADDQ(amd64.RAX, colB)
+		e.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+31*8))
 	}
 
+	// Keep vxBase/vxLen in their allocated GPRs when resident; otherwise allocate from free x64OptGPRs.
+	var saved [3]amd64.Reg
+	nSaved := 0
+	used := [6]bool{}
+	var vxReg, vxLenReg amd64.Reg
+	pickFree := func() amd64.Reg {
+		for idx, r := range x64OptGPRs {
+			if !used[idx] {
+				used[idx] = true
+				saved[nSaved] = r
+				nSaved++
+				return r
+			}
+		}
+		panic("jit/amd64: emitInnerGatherDot out of GPRs")
+	}
+	if vxLoc.Phys >= 0 {
+		used[vxLoc.Phys] = true
+		vxReg = x64OptGPRs[vxLoc.Phys]
+	}
+	if vxLenLoc.Phys >= 0 {
+		used[vxLenLoc.Phys] = true
+		vxLenReg = x64OptGPRs[vxLenLoc.Phys]
+	}
+	if vxLoc.Phys < 0 {
+		vxReg = pickFree()
+		e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+int32((28+nSaved-1)*8)), vxReg)
+		e.a.MOVQLoad(vxReg, e.spillMem(vxLoc.Spill))
+	}
+	if vxLenLoc.Phys < 0 {
+		vxLenReg = pickFree()
+		e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+int32((28+nSaved-1)*8)), vxLenReg)
+		e.a.MOVQLoad(vxLenReg, e.spillMem(vxLenLoc.Spill))
+	}
+	k0 := pickFree()
+	e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+int32((28+nSaved-1)*8)), k0)
+
 	sumF := x64OptFPs[e.alloc.VarLoc[gd.SumVar].Phys]
-	lLoop4 := e.a.NewLabel()
-	lTail := e.a.NewLabel()
+	lLoop1 := e.a.NewLabel()
 	lRestoreExit := e.a.NewLabel()
 	lDotDeopt := e.a.NewLabel()
 
-	e.a.CMPQImm(amd64.RDX, 4)
-	e.a.JCC(amd64.B, lTail)
-	e.a.Bind(lLoop4)
-	for _, baseOff := range [2]int32{0, 16} {
-		e.a.MOVQLoad(amd64.R8, amd64.BaseDisp(amd64.RAX, baseOff))
-		e.a.MOVQLoad(amd64.R9, amd64.BaseDisp(amd64.RAX, baseOff+8))
-		e.a.SUBQImm(amd64.R8, 1)
-		e.a.SUBQImm(amd64.R9, 1)
-		e.a.CMPQ(amd64.R8, amd64.RDI)
-		e.a.JCC(amd64.AE, lDotDeopt)
-		e.a.CMPQ(amd64.R9, amd64.RDI)
-		e.a.JCC(amd64.AE, lDotDeopt)
-		e.a.MOVSDLoad(amd64.XMM12, amd64.Indexed(amd64.RSI, amd64.R8, 8, 0))
-		e.a.MOVSDLoad(amd64.XMM14, amd64.BaseDisp(amd64.RCX, baseOff))
-		e.a.MULSD(amd64.XMM12, amd64.XMM14)
-		e.a.MOVSDLoad(amd64.XMM13, amd64.Indexed(amd64.RSI, amd64.R9, 8, 0))
-		e.a.MOVSDLoad(amd64.XMM14, amd64.BaseDisp(amd64.RCX, baseOff+8))
-		e.a.MULSD(amd64.XMM13, amd64.XMM14)
-		e.a.ADDSD(sumF, amd64.XMM12)
-		e.a.ADDSD(sumF, amd64.XMM13)
-	}
-	e.a.ADDQImm(amd64.RAX, 32)
-	e.a.ADDQImm(amd64.RCX, 32)
-	e.a.SUBQImm(amd64.RDX, 4)
-	e.a.CMPQImm(amd64.RDX, 4)
-	e.a.JCC(amd64.AE, lLoop4)
-
-	e.a.Bind(lTail)
-	e.a.TESTQ(amd64.RDX, amd64.RDX)
-	e.a.JCC(amd64.E, lRestoreExit)
-	lTailLoop := e.a.NewLabel()
-	e.a.Bind(lTailLoop)
-	e.a.MOVQLoad(amd64.R8, amd64.BaseDisp(amd64.RAX, 0))
-	e.a.SUBQImm(amd64.R8, 1)
-	e.a.CMPQ(amd64.R8, amd64.RDI)
+	e.a.Bind(lLoop1)
+	e.a.MOVQLoad(k0, amd64.BaseDisp(amd64.RAX, 0))
+	e.a.SUBQImm(k0, 1)
+	e.a.CMPQ(k0, vxLenReg)
 	e.a.JCC(amd64.AE, lDotDeopt)
-	e.a.MOVSDLoad(amd64.XMM12, amd64.Indexed(amd64.RSI, amd64.R8, 8, 0))
+	e.a.MOVSDLoad(amd64.XMM12, amd64.Indexed(vxReg, k0, 8, 0))
 	e.a.MOVSDLoad(amd64.XMM14, amd64.BaseDisp(amd64.RCX, 0))
 	e.a.MULSD(amd64.XMM12, amd64.XMM14)
 	e.a.ADDSD(sumF, amd64.XMM12)
@@ -4598,18 +4599,18 @@ func (e *x64OptEmit) emitInnerGatherDot(gd *ir.InnerGatherDotPlan, lDone amd64.L
 	e.a.JCC(amd64.E, lRestoreExit)
 	e.a.ADDQImm(amd64.RAX, 8)
 	e.a.ADDQImm(amd64.RCX, 8)
-	e.a.JMP(lTailLoop)
+	e.a.JMP(lLoop1)
 
 	e.a.Bind(lRestoreExit)
-	for i, r := range saveRegs {
-		e.a.MOVQLoad(r, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+int32((28+i)*8)))
+	for i := 0; i < nSaved; i++ {
+		e.a.MOVQLoad(saved[i], amd64.BaseDisp(x64Ctx, jitCtxOptSpill+int32((28+i)*8)))
 	}
 	e.a.JMP(lDone)
 
 	e.c.deferred = append(e.c.deferred, func() {
 		e.a.Bind(lDotDeopt)
-		for i, r := range saveRegs {
-			e.a.MOVQLoad(r, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+int32((28+i)*8)))
+		for i := 0; i < nSaved; i++ {
+			e.a.MOVQLoad(saved[i], amd64.BaseDisp(x64Ctx, jitCtxOptSpill+int32((28+i)*8)))
 		}
 		e.a.JMP(e.deopt)
 	})
