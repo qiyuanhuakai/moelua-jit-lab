@@ -29,6 +29,10 @@ func OptimizeRegionWithConfig(reg *LoopRegion, algFlags AlgFlags, algSink *AlgRe
 	runDominatedStoreAndInnerWhileBCE(reg)
 	runLICM(reg)
 	runBCE(reg)
+	runSuperopt(reg)
+	if rs := runRelOpt(reg); rs.CmpsFolded > 0 || rs.BranchesEliminated > 0 {
+		runSuperopt(reg)
+	}
 	runDCE(reg)
 	if !verifyOrHoistDeoptSafety(reg) {
 		return false
