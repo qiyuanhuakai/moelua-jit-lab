@@ -2049,30 +2049,15 @@ func runLICM(reg *LoopRegion) {
 			}
 		}
 	}
-	for _, blk := range reg.Blocks {
-		if blk.ID != 0 {
-			continue
-		}
-		for i := range blk.Insts {
-			in := &blk.Insts[i]
-			if in.Dead {
+	for changed := true; changed; {
+		changed = false
+		for _, blk := range reg.Blocks {
+			if blk.ID != 0 {
 				continue
 			}
-			switch in.Op {
-			case OpSqrtF, OpIntToFloat:
-				if in.NumArgs == 1 && inPre[in.Args[0]] {
-					reg.Preheader = append(reg.Preheader, *in)
-					inPre[in.ID] = true
-					in.Dead = true
-				}
-			case OpConstInt, OpConstFloat, OpConstBool:
-				if hoistReadOnly {
-					reg.Preheader = append(reg.Preheader, *in)
-					inPre[in.ID] = true
-					in.Dead = true
-				}
-			case OpLoadArrTable, OpGuardShape, OpLoadSlotTable, OpLoadSlotFloat, OpLoadSlotInt, OpGuardValArr:
-				if !hoistReadOnly {
+			for i := range blk.Insts {
+				in := &blk.Insts[i]
+				if in.Dead {
 					continue
 				}
 				allPre := true
@@ -2082,15 +2067,42 @@ func runLICM(reg *LoopRegion) {
 						break
 					}
 				}
-				if allPre {
-					reg.Preheader = append(reg.Preheader, *in)
-					inPre[in.ID] = true
-					in.Dead = true
+				switch in.Op {
+				case OpSqrtF, OpIntToFloat,
+					OpAddF, OpSubF, OpMulF, OpDivF, OpNegF, OpAbsF,
+					OpAddI, OpSubI, OpMulI, OpNegI, OpBNotI,
+					OpAndI, OpOrI, OpXorI, OpShlI, OpShrI, OpSarI,
+					OpAddIImm, OpAbsI:
+					if allPre {
+						reg.Preheader = append(reg.Preheader, *in)
+						inPre[in.ID] = true
+						in.Dead = true
+						changed = true
+					}
+				case OpConstInt, OpConstFloat, OpConstBool:
+					if hoistReadOnly {
+						reg.Preheader = append(reg.Preheader, *in)
+						inPre[in.ID] = true
+						in.Dead = true
+						changed = true
+					}
+				case OpLoadArrTable, OpGuardShape, OpLoadSlotTable, OpLoadSlotFloat, OpLoadSlotInt, OpGuardValArr,
+					OpGuardSlotCalleePro, OpGuardSlotTag, OpGuardProtoEpoch, OpGuardICCalleeAbs:
+					if !hoistReadOnly {
+						continue
+					}
+					if allPre {
+						reg.Preheader = append(reg.Preheader, *in)
+						inPre[in.ID] = true
+						in.Dead = true
+						changed = true
+					}
 				}
 			}
 		}
 	}
 }
+
 
 func isCommutative(op Op) bool {
 	switch op {

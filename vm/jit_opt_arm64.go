@@ -363,6 +363,9 @@ func (e *a64OptEmit) emitForIntLoop() {
 		}
 	} else if isZeroBodyLoopA64(e.reg) {
 		e.emitZeroBodyLoop(lChunkDone)
+		if u := canA64Unroll(e.reg); u > 0 {
+			e.emitUnrollLoop(u, lScalarLoop, lChunkDone)
+		}
 	} else if shiftV, addV, ok := matchFibRecurrenceA64(e.reg); ok &&
 		e.alloc.VarLoc[shiftV].Phys >= 0 && e.alloc.VarLoc[addV].Phys >= 0 &&
 		e.alloc.VarLoc[shiftV] != e.alloc.VarLoc[addV] &&
@@ -688,6 +691,105 @@ func (e *a64OptEmit) emitPreheader(fail arm64.Label) {
 				r := e.loadG(e.alloc.ValLoc[in.Args[1]], arm64.X13)
 				e.emitLuaShift(in.Op == ir.OpShlI, l, r, loc)
 			}
+		case ir.OpBNotI:
+			if hasLoc {
+				l := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
+				d := e.dstG(loc, arm64.X14)
+				e.a.MVN(d, l)
+				e.storeG(loc, d)
+			}
+		case ir.OpSarI:
+			if hasLoc {
+				l := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
+				d := e.dstG(loc, arm64.X14)
+				e.a.ASRImm(d, l, uint8(in.ImmI))
+				e.storeG(loc, d)
+			}
+		case ir.OpAbsI:
+			if hasLoc {
+				l := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
+				d := e.dstG(loc, arm64.X14)
+				e.a.CMPImm(l, 0)
+				e.a.CNEG(d, l, arm64.LT)
+				e.storeG(loc, d)
+			}
+		case ir.OpAddF:
+			if hasLoc {
+				l := e.loadF(e.alloc.ValLoc[in.Args[0]], arm64.D24)
+				r := e.loadF(e.alloc.ValLoc[in.Args[1]], arm64.D25)
+				d := e.dstF(loc, arm64.D26)
+				e.a.FADD(d, l, r)
+				e.storeF(loc, d)
+			}
+		case ir.OpSubF:
+			if hasLoc {
+				l := e.loadF(e.alloc.ValLoc[in.Args[0]], arm64.D24)
+				r := e.loadF(e.alloc.ValLoc[in.Args[1]], arm64.D25)
+				d := e.dstF(loc, arm64.D26)
+				e.a.FSUB(d, l, r)
+				e.storeF(loc, d)
+			}
+		case ir.OpMulF:
+			if hasLoc {
+				l := e.loadF(e.alloc.ValLoc[in.Args[0]], arm64.D24)
+				r := e.loadF(e.alloc.ValLoc[in.Args[1]], arm64.D25)
+				d := e.dstF(loc, arm64.D26)
+				e.a.FMUL(d, l, r)
+				e.storeF(loc, d)
+			}
+		case ir.OpDivF:
+			if hasLoc {
+				l := e.loadF(e.alloc.ValLoc[in.Args[0]], arm64.D24)
+				r := e.loadF(e.alloc.ValLoc[in.Args[1]], arm64.D25)
+				d := e.dstF(loc, arm64.D26)
+				e.a.FDIV(d, l, r)
+				e.storeF(loc, d)
+			}
+		case ir.OpNegF:
+			if hasLoc {
+				l := e.loadF(e.alloc.ValLoc[in.Args[0]], arm64.D24)
+				d := e.dstF(loc, arm64.D26)
+				e.a.FNEG(d, l)
+				e.storeF(loc, d)
+			}
+		case ir.OpAbsF:
+			if hasLoc {
+				l := e.loadF(e.alloc.ValLoc[in.Args[0]], arm64.D24)
+				d := e.dstF(loc, arm64.D26)
+				e.a.FABS(d, l)
+				e.storeF(loc, d)
+			}
+		case ir.OpGuardSlotTag:
+			baseR := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
+			off := in.AuxIdx * 16
+			if off <= 504 {
+				e.a.LDP(arm64.X13, arm64.X14, baseR, off)
+			} else {
+				e.a.ADDImm(arm64.X15, baseR, uint32(off))
+				e.a.LDP(arm64.X13, arm64.X14, arm64.X15, 0)
+			}
+			if in.Type == ir.TFloat {
+				e.a.CMPImm(arm64.X14, uint32(tagFloat))
+				e.a.BCond(arm64.NE, fail)
+			} else {
+				e.a.CBNZ(arm64.X14, fail)
+			}
+		case ir.OpGuardSlotCalleePro:
+			baseR := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
+			off := in.AuxIdx * 16
+			if off <= 504 {
+				e.a.LDP(arm64.X13, arm64.X14, baseR, off)
+			} else {
+				e.a.ADDImm(arm64.X15, baseR, uint32(off))
+				e.a.LDP(arm64.X13, arm64.X14, arm64.X15, 0)
+			}
+			e.a.CMPImm(arm64.X14, uint32(tagClosure))
+			e.a.BCond(arm64.NE, fail)
+			e.c.emitResolveSmall(arm64.X13, arm64.X13, arm64.X14)
+			e.a.LDRW(arm64.X14, arm64.X13, jitClProtoIdx)
+			e.a.MOVImm32(arm64.X15, in.AuxU32)
+			e.a.CMP(arm64.X14, arm64.X15)
+			e.a.BCond(arm64.NE, fail)
 		case ir.OpUnboxInt:
 			e.c.loadReg(int(in.Slot), arm64.X12, arm64.X13)
 			e.a.CBNZ(arm64.X13, fail)

@@ -354,6 +354,9 @@ func (e *x64OptEmit) emitForIntLoop() {
 		}
 	} else if isZeroBodyLoop(e.reg) {
 		e.emitZeroBodyLoop(lChunkDone)
+		if u := canUnroll(e.reg); u > 0 {
+			e.emitUnrollLoop(u, lScalarLoop, lChunkDone)
+		}
 	} else if shiftV, addV, ok := matchFibRecurrence(e.reg); ok &&
 		e.alloc.VarLoc[shiftV].Phys >= 0 && e.alloc.VarLoc[addV].Phys >= 0 &&
 		e.alloc.VarLoc[shiftV] != e.alloc.VarLoc[addV] &&
@@ -688,6 +691,94 @@ func (e *x64OptEmit) emitPreheader(fail amd64.Label) {
 				r := e.loadG(e.alloc.ValLoc[in.Args[1]], amd64.RCX)
 				e.emitLuaShift(in.Op == ir.OpShlI, l, r, loc)
 			}
+		case ir.OpBNotI:
+			if hasLoc {
+				l := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
+				if l != amd64.RAX {
+					e.a.MOVQ(amd64.RAX, l)
+				}
+				e.a.NOTQ(amd64.RAX)
+				e.storeG(loc, amd64.RAX)
+			}
+		case ir.OpSarI:
+			if hasLoc {
+				l := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
+				if l != amd64.RAX {
+					e.a.MOVQ(amd64.RAX, l)
+				}
+				e.a.SARQImm(amd64.RAX, uint8(in.ImmI))
+				e.storeG(loc, amd64.RAX)
+			}
+		case ir.OpAbsI:
+			if hasLoc {
+				l := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
+				if l != amd64.RAX {
+					e.a.MOVQ(amd64.RAX, l)
+				}
+				e.a.MOVQ(amd64.RCX, amd64.RAX)
+				e.a.NEGQ(amd64.RCX)
+				e.a.TESTQ(amd64.RAX, amd64.RAX)
+				e.a.CMOVQ(amd64.L, amd64.RAX, amd64.RCX)
+				e.storeG(loc, amd64.RAX)
+			}
+		case ir.OpAddF:
+			if hasLoc {
+				e.emitFPBinOp(in, loc, e.a.ADDSD)
+			}
+		case ir.OpSubF:
+			if hasLoc {
+				e.emitFPBinOp(in, loc, e.a.SUBSD)
+			}
+		case ir.OpMulF:
+			if hasLoc {
+				e.emitFPBinOp(in, loc, e.a.MULSD)
+			}
+		case ir.OpDivF:
+			if hasLoc {
+				e.emitFPBinOp(in, loc, e.a.DIVSD)
+			}
+		case ir.OpNegF:
+			if hasLoc {
+				l := e.loadF(e.alloc.ValLoc[in.Args[0]], amd64.XMM12)
+				if l != amd64.XMM12 {
+					e.a.MOVSD(amd64.XMM12, l)
+				}
+				e.a.MOVImm64(amd64.RAX, 0x8000000000000000)
+				e.a.MOVQToX(amd64.XMM13, amd64.RAX)
+				e.a.XORPD(amd64.XMM12, amd64.XMM13)
+				e.storeF(loc, amd64.XMM12)
+			}
+		case ir.OpAbsF:
+			if hasLoc {
+				l := e.loadF(e.alloc.ValLoc[in.Args[0]], amd64.XMM12)
+				if l != amd64.XMM12 {
+					e.a.MOVSD(amd64.XMM12, l)
+				}
+				e.a.MOVImm64(amd64.RAX, 0x7FFFFFFFFFFFFFFF)
+				e.a.MOVQToX(amd64.XMM13, amd64.RAX)
+				e.a.ANDPD(amd64.XMM12, amd64.XMM13)
+				e.storeF(loc, amd64.XMM12)
+			}
+		case ir.OpGuardSlotTag:
+			baseR := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
+			off := in.AuxIdx * 16
+			wantTag := int32(tagInt)
+			if in.Type == ir.TFloat {
+				wantTag = int32(tagFloat)
+			}
+			e.a.CMPQMemImm(amd64.BaseDisp(baseR, off+jitValTag), wantTag)
+			e.a.JCC(amd64.NE, fail)
+		case ir.OpGuardSlotCalleePro:
+			baseR := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
+			off := in.AuxIdx * 16
+			e.a.CMPQMemImm(amd64.BaseDisp(baseR, off+jitValTag), int32(tagClosure))
+			e.a.JCC(amd64.NE, fail)
+			e.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(baseR, off+jitValBits))
+			e.c.emitResolveSmall(amd64.RAX, amd64.RAX, amd64.RDX)
+			e.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.RAX, jitClProtoIdx))
+			e.a.MOVImm64(amd64.RDX, uint64(in.AuxU32))
+			e.a.CMPQ(amd64.RCX, amd64.RDX)
+			e.a.JCC(amd64.NE, fail)
 		case ir.OpUnboxInt:
 			e.c.loadReg(int(in.Slot), amd64.RAX, amd64.RCX)
 			e.a.TESTQ(amd64.RCX, amd64.RCX)
