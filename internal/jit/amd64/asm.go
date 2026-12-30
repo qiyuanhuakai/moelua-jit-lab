@@ -8,6 +8,7 @@ package amd64
 import (
 	"encoding/binary"
 	"fmt"
+	"sync"
 )
 
 // Reg identifies a 64-bit x86-64 general-purpose register (RAX..R15).
@@ -109,17 +110,64 @@ func Indexed(base, index Reg, scale uint8, disp int32) Mem {
 type Label int
 
 type patch struct {
-	dispOff int   // byte offset of the rel32 field in code
-	nextPC  int   // byte offset immediately following the instruction
-	label   Label
+	dispOff uint32 // byte offset of the rel32 field in code
+	nextPC  uint32 // byte offset immediately following the instruction
+	label   int32
 }
 
 // Assembler encodes x86-64 instructions into a byte slice with two-pass rel32 label resolution.
 type Assembler struct {
 	code   []byte
-	labels []int // byte offset per label (-1 if unbound)
+	labels []int32 // byte offset per label (-1 if unbound)
 	patch  []patch
 	err    error
+}
+
+const (
+	maxPooledCodeBytes = 1 << 20 // 1 MiB
+	maxPooledLabels    = 1 << 16
+	maxPooledPatches   = 1 << 16
+)
+
+var assemblerPool = sync.Pool{
+	New: func() any {
+		return &Assembler{
+			code:   make([]byte, 0, 4096),
+			labels: make([]int32, 0, 128),
+			patch:  make([]patch, 0, 256),
+		}
+	},
+}
+
+// Acquire returns a reset Assembler from the pool with at least capBytes of
+// code buffer capacity. Call Release after Finish returns.
+func Acquire(capBytes int) *Assembler {
+	a := assemblerPool.Get().(*Assembler)
+	a.Reset()
+	if capBytes > 0 {
+		if cap(a.code) < capBytes {
+			a.code = make([]byte, 0, capBytes)
+		}
+		if wantLabels := capBytes / 32; wantLabels > cap(a.labels) {
+			a.labels = make([]int32, 0, wantLabels)
+		}
+		if wantPatch := capBytes / 16; wantPatch > cap(a.patch) {
+			a.patch = make([]patch, 0, wantPatch)
+		}
+	}
+	return a
+}
+
+// Release returns a to the pool unless its buffers exceed retention caps.
+func Release(a *Assembler) {
+	if a == nil {
+		return
+	}
+	if cap(a.code) > maxPooledCodeBytes || cap(a.labels) > maxPooledLabels || cap(a.patch) > maxPooledPatches {
+		return
+	}
+	a.Reset()
+	assemblerPool.Put(a)
 }
 
 // New creates an Assembler with an optional initial byte capacity.
@@ -175,7 +223,7 @@ func (a *Assembler) Bind(l Label) {
 		a.setErr(fmt.Errorf("amd64: label %d bound more than once", l))
 		return
 	}
-	a.labels[l] = len(a.code)
+	a.labels[l] = int32(len(a.code))
 }
 
 // Finish resolves all rel32 branch fixups and returns a copy of the encoded machine code.
@@ -757,23 +805,23 @@ func (a *Assembler) ROUNDSD(dst, src XReg, mode byte) {
 
 func (a *Assembler) JMP(l Label) {
 	a.emit1(0xE9)
-	off := len(a.code)
+	off := uint32(len(a.code))
 	a.emitU32(0)
-	a.patch = append(a.patch, patch{dispOff: off, nextPC: len(a.code), label: l})
+	a.patch = append(a.patch, patch{dispOff: off, nextPC: uint32(len(a.code)), label: int32(l)})
 }
 
 func (a *Assembler) JCC(cond Cond, l Label) {
 	a.emit2(0x0F, 0x80|byte(cond&0xF))
-	off := len(a.code)
+	off := uint32(len(a.code))
 	a.emitU32(0)
-	a.patch = append(a.patch, patch{dispOff: off, nextPC: len(a.code), label: l})
+	a.patch = append(a.patch, patch{dispOff: off, nextPC: uint32(len(a.code)), label: int32(l)})
 }
 
 func (a *Assembler) CALLRel(l Label) {
 	a.emit1(0xE8)
-	off := len(a.code)
+	off := uint32(len(a.code))
 	a.emitU32(0)
-	a.patch = append(a.patch, patch{dispOff: off, nextPC: len(a.code), label: l})
+	a.patch = append(a.patch, patch{dispOff: off, nextPC: uint32(len(a.code)), label: int32(l)})
 }
 
 func (a *Assembler) CALLReg(reg Reg) {

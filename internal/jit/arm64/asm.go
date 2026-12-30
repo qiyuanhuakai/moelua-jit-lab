@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math/bits"
+	"sync"
 )
 
 // Reg identifies a 64-bit ARM64 general-purpose register (X0..X30, plus XZR/SP = 31).
@@ -138,8 +139,8 @@ const (
 )
 
 type patch struct {
-	insnIdx int
-	label   Label
+	insnIdx int32
+	label   int32
 	kind    patchKind
 }
 
@@ -147,9 +148,56 @@ type patch struct {
 // PC-relative label resolution.
 type Assembler struct {
 	insns  []uint32
-	labels []int // instruction index per label (-1 if unbound)
+	labels []int32 // instruction index per label (-1 if unbound)
 	patch  []patch
 	err    error
+}
+
+const (
+	maxPooledInsns   = 1 << 18 // 1 MiB
+	maxPooledLabels  = 1 << 16
+	maxPooledPatches = 1 << 16
+)
+
+var assemblerPool = sync.Pool{
+	New: func() any {
+		return &Assembler{
+			insns:  make([]uint32, 0, 1024),
+			labels: make([]int32, 0, 128),
+			patch:  make([]patch, 0, 256),
+		}
+	},
+}
+
+// Acquire returns a reset Assembler from the pool with at least capInsns of
+// instruction buffer capacity. Call Release after Finish returns.
+func Acquire(capInsns int) *Assembler {
+	a := assemblerPool.Get().(*Assembler)
+	a.Reset()
+	if capInsns > 0 {
+		if cap(a.insns) < capInsns {
+			a.insns = make([]uint32, 0, capInsns)
+		}
+		if wantLabels := capInsns / 8; wantLabels > cap(a.labels) {
+			a.labels = make([]int32, 0, wantLabels)
+		}
+		if wantPatch := capInsns / 4; wantPatch > cap(a.patch) {
+			a.patch = make([]patch, 0, wantPatch)
+		}
+	}
+	return a
+}
+
+// Release returns a to the pool unless its buffers exceed retention caps.
+func Release(a *Assembler) {
+	if a == nil {
+		return
+	}
+	if cap(a.insns) > maxPooledInsns || cap(a.labels) > maxPooledLabels || cap(a.patch) > maxPooledPatches {
+		return
+	}
+	a.Reset()
+	assemblerPool.Put(a)
 }
 
 // New creates an Assembler with an optional initial instruction capacity.
@@ -206,7 +254,7 @@ func (a *Assembler) Bind(l Label) {
 		a.setErr(fmt.Errorf("arm64: label %d bound more than once", l))
 		return
 	}
-	a.labels[l] = len(a.insns)
+	a.labels[l] = int32(len(a.insns))
 }
 
 // Finish resolves all label fixups and returns the encoded little-endian machine code.
@@ -222,7 +270,7 @@ func (a *Assembler) Finish() ([]byte, error) {
 		if target < 0 {
 			return nil, fmt.Errorf("arm64: unbound label %d", p.label)
 		}
-		delta := target - p.insnIdx
+		delta := int(target - p.insnIdx)
 		switch p.kind {
 		case patchB26:
 			if delta < -(1<<25) || delta >= (1<<25) {
@@ -760,31 +808,31 @@ func (a *Assembler) FCVTZS(rd Reg, fn FReg) {
 // --- Branches & Control Flow ---
 
 func (a *Assembler) B(l Label) {
-	a.patch = append(a.patch, patch{insnIdx: len(a.insns), label: l, kind: patchB26})
+	a.patch = append(a.patch, patch{insnIdx: int32(len(a.insns)), label: int32(l), kind: patchB26})
 	a.emit(0x14000000)
 }
 func (a *Assembler) BL(l Label) {
-	a.patch = append(a.patch, patch{insnIdx: len(a.insns), label: l, kind: patchB26})
+	a.patch = append(a.patch, patch{insnIdx: int32(len(a.insns)), label: int32(l), kind: patchB26})
 	a.emit(0x94000000)
 }
 func (a *Assembler) BCond(cond Cond, l Label) {
-	a.patch = append(a.patch, patch{insnIdx: len(a.insns), label: l, kind: patchB19})
+	a.patch = append(a.patch, patch{insnIdx: int32(len(a.insns)), label: int32(l), kind: patchB19})
 	a.emit(0x54000000 | uint32(cond&0xF))
 }
 func (a *Assembler) CBZ(rn Reg, l Label) {
-	a.patch = append(a.patch, patch{insnIdx: len(a.insns), label: l, kind: patchB19})
+	a.patch = append(a.patch, patch{insnIdx: int32(len(a.insns)), label: int32(l), kind: patchB19})
 	a.emit(0xB4000000 | uint32(rn&31))
 }
 func (a *Assembler) CBNZ(rn Reg, l Label) {
-	a.patch = append(a.patch, patch{insnIdx: len(a.insns), label: l, kind: patchB19})
+	a.patch = append(a.patch, patch{insnIdx: int32(len(a.insns)), label: int32(l), kind: patchB19})
 	a.emit(0xB5000000 | uint32(rn&31))
 }
 func (a *Assembler) CBZW(rn Reg, l Label) {
-	a.patch = append(a.patch, patch{insnIdx: len(a.insns), label: l, kind: patchB19})
+	a.patch = append(a.patch, patch{insnIdx: int32(len(a.insns)), label: int32(l), kind: patchB19})
 	a.emit(0x34000000 | uint32(rn&31))
 }
 func (a *Assembler) CBNZW(rn Reg, l Label) {
-	a.patch = append(a.patch, patch{insnIdx: len(a.insns), label: l, kind: patchB19})
+	a.patch = append(a.patch, patch{insnIdx: int32(len(a.insns)), label: int32(l), kind: patchB19})
 	a.emit(0x35000000 | uint32(rn&31))
 }
 
@@ -793,7 +841,7 @@ func (a *Assembler) emitTestBitBranch(base uint32, rn Reg, bit uint8, l Label) {
 		a.setErr(fmt.Errorf("arm64: TBZ/TBNZ bit=%d out of range", bit))
 		return
 	}
-	a.patch = append(a.patch, patch{insnIdx: len(a.insns), label: l, kind: patchB14})
+	a.patch = append(a.patch, patch{insnIdx: int32(len(a.insns)), label: int32(l), kind: patchB14})
 	b5 := uint32(bit>>5) & 1
 	b40 := uint32(bit) & 0x1F
 	a.emit(base | b5<<31 | b40<<19 | uint32(rn&31))

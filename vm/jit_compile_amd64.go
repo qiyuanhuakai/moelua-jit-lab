@@ -190,8 +190,10 @@ func compileBaselineNativeWithBudget(bp *boundProto, fb *ir.Feedback, canPublish
 	if n == 0 {
 		return nil, fmt.Errorf("jit/amd64: empty proto")
 	}
+	a := amd64.Acquire(max(4096, n*256))
+	defer amd64.Release(a)
 	c := &x64Baseline{
-		a:           amd64.New(max(256, n*32)),
+		a:           a,
 		bp:          bp,
 		code:        code,
 		jumpTargets: buildJumpTargets(code),
