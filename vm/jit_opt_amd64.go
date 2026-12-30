@@ -2660,7 +2660,7 @@ func (e *x64OptEmit) emitPredHitCount(p *ir.AlgPlan) {
 func (e *x64OptEmit) emitPredAddFInvFast(p *ir.AlgPlan, lChunkDone amd64.Label) {
 	lFallback := e.a.NewLabel()
 	lExact := e.a.NewLabel()
-	lFinish := e.a.NewLabel()
+	lPredFinish := e.a.NewLabel()
 
 	remR := e.loadG(e.alloc.ValLoc[e.cntVal], amd64.RDX)
 	e.a.CMPQImm(remR, 4)
@@ -2671,7 +2671,7 @@ func (e *x64OptEmit) emitPredAddFInvFast(p *ir.AlgPlan, lChunkDone amd64.Label) 
 	// RAX = exact hit count k_true in [0, rem].
 	e.emitPredHitCount(p)
 	e.a.TESTQ(amd64.RAX, amd64.RAX)
-	e.a.JCC(amd64.E, lFinish)
+	e.a.JCC(amd64.E, lPredFinish)
 	e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptVecTmp), amd64.RAX)
 
 	var xF amd64.XReg
@@ -2735,7 +2735,7 @@ func (e *x64OptEmit) emitPredAddFInvFast(p *ir.AlgPlan, lChunkDone amd64.Label) 
 	e.a.ADDSD(sF, amd64.XMM14)
 	e.storeF(e.alloc.VarLoc[p.R4AccVar], sF)
 
-	e.a.Bind(lFinish)
+	e.a.Bind(lPredFinish)
 	remR = e.loadG(e.alloc.ValLoc[e.cntVal], amd64.RDX)
 	idxR := e.loadG(e.alloc.VarLoc[p.IdxVar], amd64.RAX)
 	if idxR == amd64.RAX {

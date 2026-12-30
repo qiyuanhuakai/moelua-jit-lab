@@ -2461,7 +2461,7 @@ func (e *a64OptEmit) emitPredHitCount(p *ir.AlgPlan) {
 func (e *a64OptEmit) emitPredAddFInvFast(p *ir.AlgPlan, lChunkDone arm64.Label) {
 	lFallback := e.a.NewLabel()
 	lExact := e.a.NewLabel()
-	lFinish := e.a.NewLabel()
+	lPredFinish := e.a.NewLabel()
 
 	remR := e.loadG(e.alloc.ValLoc[e.cntVal], arm64.X12)
 	e.a.CMPImm(remR, 4)
@@ -2472,7 +2472,7 @@ func (e *a64OptEmit) emitPredAddFInvFast(p *ir.AlgPlan, lChunkDone arm64.Label) 
 
 	// X12 = exact hit count k_true in [0, rem].
 	e.emitPredHitCount(p)
-	e.a.CBZ(arm64.X12, lFinish)
+	e.a.CBZ(arm64.X12, lPredFinish)
 
 	var xF arm64.FReg
 	if p.PredIsSlot {
@@ -2536,7 +2536,7 @@ func (e *a64OptEmit) emitPredAddFInvFast(p *ir.AlgPlan, lChunkDone arm64.Label) 
 	e.a.FADD(sF, sF, arm64.D30)
 	e.storeF(e.alloc.VarLoc[p.R4AccVar], sF)
 
-	e.a.Bind(lFinish)
+	e.a.Bind(lPredFinish)
 	remR = e.loadG(e.alloc.ValLoc[e.cntVal], arm64.X12)
 	idxR := e.loadG(e.alloc.VarLoc[p.IdxVar], arm64.X13)
 	if e.reg.ConstStep == 1 {
