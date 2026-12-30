@@ -1480,9 +1480,9 @@ const jitNativeHintThreshold = 64
 // tier2HasEffect reports whether compiling bp with feedback fb produces any Tier-2
 // optimization (optimized loop region, inlined baseline leaf self-call, assert fast path,
 // or hot runtime-resolved static-native call hint) and whether any SSA loop region was optimized.
-func tier2HasEffect(bp *boundProto, fb *ir.Feedback) (hasEffect, hasOptLoops bool) {
+func tier2HasEffect(bp *boundProto, fb *ir.Feedback, algFlags ir.AlgFlags) (hasEffect, hasOptLoops, hasR6 bool) {
 	if fb == nil || bp == nil || bp.proto == nil {
-		return false, false
+		return false, false, false
 	}
 	if (fb.ObservedNatives != 0 && bp.nativeCallHits >= jitNativeHintThreshold) || len(fb.AssertCalls) > 0 {
 		hasEffect = true
@@ -1496,12 +1496,21 @@ func tier2HasEffect(bp *boundProto, fb *ir.Feedback) (hasEffect, hasOptLoops boo
 		}
 	}
 	if hasEffect && len(fb.ArrKinds) == 0 && len(fb.UpvalArrs) == 0 {
-		return true, false
+		return true, false, false
 	}
 	numGPR, numFP := 6, 12
 	if runtime.GOARCH == "arm64" {
 		numGPR, numFP = 12, 16
 	}
-	hasOptLoops = len(ir.OptimizeProto(bp.proto, fb, numGPR, numFP, 32)) > 0
-	return hasEffect || hasOptLoops, hasOptLoops
+	regs := ir.OptimizeProto(bp.proto, fb, numGPR, numFP, 32)
+	hasOptLoops = len(regs) > 0
+	if algFlags&ir.AlgEnabled != 0 && algFlags&ir.AlgR6DeadStore != 0 && algFlags&ir.AlgDryRun == 0 {
+		for _, reg := range regs {
+			if ir.IsR6DeadStore(reg) {
+				hasR6 = true
+				break
+			}
+		}
+	}
+	return hasEffect || hasOptLoops, hasOptLoops, hasR6
 }

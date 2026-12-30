@@ -345,6 +345,11 @@ func (e *x64OptEmit) emitForIntLoop() {
 			} else if e.c.algSink != nil {
 				e.c.algSink.RecordEmit(ir.AlgR5DenseIntArrRed, 0, ir.AlgRejectRegPressure)
 			}
+		case ir.AlgR6PeriodicDeadStore:
+			e.emitAlgR6(e.reg.Alg, lScalarLoop)
+			if e.c.algSink != nil {
+				e.c.algSink.RecordEmit(ir.AlgR6PeriodicDeadStore, e.a.Len()-startLen, ir.AlgRejectNone)
+			}
 		}
 	} else if e.reg.Vec != nil {
 		e.emitSSE2VecLoop(lScalarLoop, lChunkDone)
@@ -4960,6 +4965,48 @@ func (e *x64OptEmit) emitAlgBumpStat(slot int32) {
 	e.a.ADDQImm(amd64.RCX, 1)
 	e.a.MOVQStore(amd64.BaseDisp(amd64.RAX, slot*8), amd64.RCX)
 	e.a.Bind(lSkip)
+}
+
+func (e *x64OptEmit) emitAlgR6(p *ir.AlgPlan, lScalarLoop amd64.Label) {
+	// Verify destination table is a plain dense array (no hash, no proto, no metatable)
+	// covering [R6Base, R6Base + R6Period - 1]. On any miss, fall straight through with 0 skips.
+	e.c.loadReg(int(p.R6ArrSlot), amd64.RAX, amd64.RDX)
+	e.a.CMPQImm(amd64.RDX, int32(tagTable))
+	e.a.JCC(amd64.NE, lScalarLoop)
+	e.c.emitResolveSmall(amd64.RAX, amd64.RAX, amd64.RDX)
+	e.a.MOVZXBL(amd64.RDX, amd64.BaseDisp(amd64.RAX, jitTblFlags))
+	e.a.TESTQImm(amd64.RDX, (1<<jitTblFlagHashBit)|(1<<jitTblFlagIsProtoBit))
+	e.a.JCC(amd64.NE, lScalarLoop)
+	e.a.CMPLMemImm(amd64.BaseDisp(amd64.RAX, jitTblMetaRef), 0)
+	e.a.JCC(amd64.NE, lScalarLoop)
+	e.a.MOVLLoad(amd64.RDX, amd64.BaseDisp(amd64.RAX, jitTblArrLen))
+	needLen := int32(p.R6Base + p.R6Period - 1)
+	e.a.CMPLImm(amd64.RDX, needLen)
+	e.a.JCC(amd64.B, lScalarLoop)
+
+	// If rem <= keep, run the full chunk. The physical ring still has P slots.
+	remR := e.loadG(e.alloc.ValLoc[e.cntVal], amd64.RAX)
+	e.a.MOVImm64(amd64.RDX, uint64(ir.R6TailLen(p.R6Period)))
+	e.a.CMPQ(remR, amd64.RDX)
+	e.a.JCC(amd64.BE, lScalarLoop)
+
+	// skip = rem - keep; rem = keep; idx += step * skip
+	e.a.MOVQ(amd64.RCX, remR)
+	e.a.SUBQ(amd64.RCX, amd64.RDX)
+	e.storeG(e.alloc.ValLoc[e.cntVal], amd64.RDX)
+	idxR := e.loadG(e.alloc.VarLoc[p.IdxVar], amd64.RAX)
+	if idxR != amd64.RAX {
+		e.a.MOVQ(amd64.RAX, idxR)
+	}
+	if p.ConstStep == 1 {
+		e.a.ADDQ(amd64.RAX, amd64.RCX)
+	} else {
+		e.a.SUBQ(amd64.RAX, amd64.RCX)
+	}
+	e.storeG(e.alloc.VarLoc[p.IdxVar], amd64.RAX)
+	if p.Trace {
+		e.emitAlgBumpStat(10)
+	}
 }
 
 func (e *x64OptEmit) emitAlgR1(p *ir.AlgPlan, lScalarLoop, lChunkDone amd64.Label) {

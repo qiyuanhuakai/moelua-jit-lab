@@ -217,7 +217,7 @@ type jitState struct {
 	algFlagsSet     bool                // true after env or SetJITAlgFlags initialized algFlags
 	algFlags        ir.AlgFlags         // SSA algorithmic optimizer master + per-rule flags
 	algReport       ir.AlgReport        // compile-time & merged runtime telemetry
-	algRuntime      [10]uint64          // [0..1]=R1, [2..3]=R2, [4..5]=R3, [6..7]=R4, [8..9]=R5
+	algRuntime      [12]uint64          // [0..1]=R1, [2..3]=R2, [4..5]=R3, [6..7]=R4, [8..9]=R5, [10..11]=R6
 	tier2DepCount   int                 // number of live Tier-2 jitFuncs with Shape/Callee GC dependencies
 	metaBytes       int64               // exact State-owned JIT metadata + exclusive Tier-2 code bytes
 	entries         []uintptr           // indexed by protoIdx: 0=cold, 1=skip, >=4096=pcEntries[0]
@@ -274,7 +274,7 @@ func (s *State) SetJITAlgFlags(flags ir.AlgFlags) {
 	j.algFlags = flags
 	j.algFlagsSet = true
 	j.algReport = ir.AlgReport{Flags: flags}
-	j.algRuntime = [10]uint64{}
+	j.algRuntime = [12]uint64{}
 	for i := range j.funcs {
 		if j.funcs[i] != nil {
 			j.invalidateProto(s, uint32(i))
@@ -308,6 +308,8 @@ func (s *State) JITAlgReport() ir.AlgReport {
 	rep.R4.Fallbacks += s.jit.algRuntime[7]
 	rep.R5.Executed += s.jit.algRuntime[8]
 	rep.R5.Fallbacks += s.jit.algRuntime[9]
+	rep.R6.Executed += s.jit.algRuntime[10]
+	rep.R6.Fallbacks += s.jit.algRuntime[11]
 	return rep
 }
 
