@@ -191,12 +191,25 @@ const (
 
 	// tableHash & hashNode layout
 	jitThashNodesRef = int32(unsafe.Offsetof(tableHash{}.nodesRef))
+	jitThashLastfree = int32(unsafe.Offsetof(tableHash{}.lastfree))
 	jitThashDictGen  = int32(unsafe.Offsetof(tableHash{}.dictGen))
 	jitThashLsize    = int32(unsafe.Offsetof(tableHash{}.lsize))
 	jitHNodeSize     = int32(unsafe.Sizeof(hashNode{}))
 	jitHNodeKey      = int32(unsafe.Offsetof(hashNode{}.key))
 	jitHNodeVal      = int32(unsafe.Offsetof(hashNode{}.val))
 	jitHNodeNext     = int32(unsafe.Offsetof(hashNode{}.next))
+
+	// Shape layout for polymorphic GETFIELD/SETFIELD chain walks
+	jitShapeKeyVal    = int32(unsafe.Offsetof(Shape{}.keyVal))
+	jitShapeParentRef = int32(unsafe.Offsetof(Shape{}.parentRef))
+	jitShapeIndexRef  = int32(unsafe.Offsetof(Shape{}.indexRef))
+	jitShapeSlot      = int32(unsafe.Offsetof(Shape{}.slot))
+	jitShapeLength    = int32(unsafe.Offsetof(Shape{}.length))
+
+	// Mode tags packed into helperGetFieldDict's RDI/X3 argument (constIdx < 65536).
+	jitDictOpSetFieldWalk = 1 << 16
+	jitDictOpGrowSlots2To4 = 1 << 17
+	jitDictOpGetTblHashInt = 1 << 18
 
 	// LuaString layout for dict/hash GETFIELD
 	jitStrHash            = int32(unsafe.Offsetof(LuaString{}.Hash))
@@ -320,6 +333,7 @@ const (
 	jitTblFlagHashBit          = tblFlagHasHashBit
 	jitTblFlagIndexProxyBit    = 4
 	jitTblFlagProxyPoisonedBit = 5
+	jitTMNewIndexBit           = uint8(TMNewIndex)
 	jitTMEqBit                 = uint8(TMEq)
 	jitFramePCall              = uint8(framePCall)
 	jitMaxCCalls               = maxCCalls
