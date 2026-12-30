@@ -325,6 +325,39 @@ return r1 .. "," .. r2 .. "," .. tostring(r1 == r2) .. "," .. tostring(ticks > 0
 	assertTableICParity(t, code)
 }
 
+func TestJITTableHashIntDictGenNoRegression(t *testing.T) {
+	code := `
+local function st(t, k, v) t[k] = v end
+local warm = { [10000] = 1, [10001] = 2 }
+for i = 1, 2000 do st(warm, 10001, i) end
+for _, name in ipairs({"a", "b", "c", "d", "e", "f", "g", "h", "x", "y", "z", "target"}) do
+  for p = 20000, 20040 do
+    local ev = {
+      [10000]=1, [10001]=2, [10002]=3, [10003]=4, [10004]=5,
+      [10005]=6, [10006]=7, [10007]=8, [10008]=9,
+      dummy=1,
+    }
+    ev[name] = 111
+    local g2 = load("return function() return " .. name .. " end", "g", "t", ev)()
+    for i = 1, 200 do local _ = g2() end
+    rawset(ev, "dummy", nil)
+    st(ev, 10000, nil)
+    st(ev, 10001, nil)
+    assert(g2() == 111)
+    assert(g2() == 111)
+    rawset(ev, name, nil)
+    st(ev, p, 777777)
+    local r = g2()
+    if r ~= nil then
+      return "STALE:" .. name .. ":" .. p .. ":" .. tostring(r)
+    end
+  end
+end
+return "ok"
+`
+	assertTableICParity(t, code)
+}
+
 func TestJITTableICStateSize(t *testing.T) {
 	if sz := unsafe.Sizeof(vm.State{}); sz > 880 {
 		t.Fatalf("sizeof(vm.State) = %d > 880", sz)
