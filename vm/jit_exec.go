@@ -91,7 +91,11 @@ func (s *State) maybeUpgradeTier2(cl *Closure, bp *boundProto, regs *[256]Value)
 		}
 		// Defer initial Tier-2 upgrade briefly when an OP_SELF IC inside a loop is still empty
 		// (e.g. poll fired during a setup loop before the method-call loop ran once).
-		if old.tier2Recompiles < 16 && bp.proto != nil {
+		// Do not block a loop-free proto that already hit jitNativeHintThreshold for a hot
+		// runtime-resolved static builtin (e.g. an untaken branch holding an empty OP_SELF IC).
+		hasHotLoopFreeNative := bp.proto != nil && !protoHasLoop(bp.proto) &&
+			bp.nativeCallHits >= jitNativeHintThreshold && bp.observedNatives != 0
+		if old.tier2Recompiles < 16 && bp.proto != nil && !hasHotLoopFreeNative {
 			for pc, slot := range bp.icSlots {
 				if slot >= 0 && int(slot) < len(bp.ic) && pc < len(bp.proto.Code) &&
 					bp.proto.Code[pc].Op() == bytecode.OP_SELF && bp.ic[slot].kind == icEmpty {
