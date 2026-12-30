@@ -2725,11 +2725,19 @@ func (c *x64Baseline) emitClosure(ipc int, w bytecode.Instruction) {
 		c.a.JMP(lWalk)
 
 		c.a.Bind(lCreate)
-		// Require th already linked into s.twups (th.twups != th.self).
+		// Inline th.linkTwups(s) if th is not yet linked into s.twups (th.twups == th.self).
+		lTwupsOK := c.a.NewLabel()
 		c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.RDI, jitThTwups))
 		c.a.MOVLLoad(amd64.R10, amd64.BaseDisp(x64Ctx, jitCtxThSelf))
 		c.a.CMPL(amd64.RCX, amd64.R10)
+		c.a.JCC(amd64.NE, lTwupsOK)
+		c.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxTwupsPtr))
+		c.a.TESTQ(amd64.RCX, amd64.RCX)
 		c.a.JCC(amd64.E, c.cold(ipc))
+		c.a.MOVLLoad(amd64.RAX, amd64.BaseDisp(amd64.RCX, 0))
+		c.a.MOVLStore(amd64.BaseDisp(amd64.RDI, jitThTwups), amd64.RAX)
+		c.a.MOVLStore(amd64.BaseDisp(amd64.RCX, 0), amd64.R10)
+		c.a.Bind(lTwupsOK)
 		c.a.MOVLStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+8*8), amd64.R9)
 		c.a.MOVLStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+9*8), amd64.RDX)
 		c.a.MOVLStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+10*8), amd64.R11)

@@ -90,6 +90,7 @@ type jitExecCtx struct {
 	byteStrsPtr uintptr    // &s.singleByteRefs[0] (0 disables inline JIT 1-byte string.sub)
 	stateNCCalls   uintptr // &s.nCcalls (for inline JIT pcall)
 	nextDictGenPtr uintptr // &s.nextDictGen (monotonic dictGen bump for lHashSetInt)
+	twupsPtr       uintptr // &s.twups (for inline JIT th.linkTwups in emitClosure)
 	algStatsPtr  uintptr   // &s.jit.algRuntime[0] when AlgTrace is enabled, else 0
 	arenaPtr     uintptr   // *arena.Arena (0 disables inline JIT NEWTABLE fast path)
 	collectorPtr uintptr   // *arena.Collector
@@ -155,6 +156,7 @@ const (
 	jitCtxByteStrsPtr = int32(unsafe.Offsetof(jitExecCtx{}.byteStrsPtr))
 	jitCtxStateNCCalls   = int32(unsafe.Offsetof(jitExecCtx{}.stateNCCalls))
 	jitCtxNextDictGenPtr = int32(unsafe.Offsetof(jitExecCtx{}.nextDictGenPtr))
+	jitCtxTwupsPtr       = int32(unsafe.Offsetof(jitExecCtx{}.twupsPtr))
 	jitCtxAlgStatsPtr  = int32(unsafe.Offsetof(jitExecCtx{}.algStatsPtr))
 	jitCtxAbsIdx      = int32(unsafe.Offsetof(jitExecCtx{}.absIdx))
 	jitCtxFloorIdx    = int32(unsafe.Offsetof(jitExecCtx{}.floorIdx))

@@ -333,6 +333,7 @@ func (s *State) runJIT(th *Thread, entryDepth int) error {
 	ctx.strSubIdx = s.natives.strSubIdx
 	ctx.stateNCCalls = uintptr(unsafe.Pointer(&s.nCcalls))
 	ctx.nextDictGenPtr = uintptr(unsafe.Pointer(&s.nextDictGen))
+	ctx.twupsPtr = uintptr(unsafe.Pointer(&s.twups))
 	if s.jit.effectiveAlgFlags()&ir.AlgTrace != 0 {
 		ctx.algStatsPtr = uintptr(unsafe.Pointer(&s.jit.algRuntime[0]))
 	}
@@ -995,6 +996,7 @@ func (s *State) callSortCompJIT(th *Thread, c *sortJITCache, fn, a, b Value) (bo
 		c.ctx.strSubIdx = s.natives.strSubIdx
 		c.ctx.stateNCCalls = uintptr(unsafe.Pointer(&s.nCcalls))
 		c.ctx.nextDictGenPtr = uintptr(unsafe.Pointer(&s.nextDictGen))
+		c.ctx.twupsPtr = uintptr(unsafe.Pointer(&s.twups))
 		c.ctx.consts = uintptr(unsafe.Pointer(unsafe.SliceData(bp.consts)))
 		c.ctx.ic = uintptr(unsafe.Pointer(unsafe.SliceData(bp.ic)))
 		c.ctx.curBP = uintptr(unsafe.Pointer(bp))
