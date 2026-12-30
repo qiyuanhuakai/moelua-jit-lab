@@ -2954,9 +2954,9 @@ func radixSortFloat64(fs []float64) {
 	radixSortFloat64Checked(fs)
 }
 
-// radixSortFloat64Checked fuses NaN detection with flip+histogram and fuses unflip into
-// the last non-skipped radix pass (eliminating 2 full sweeps). Returns false without
-// modifying fs if any NaN is encountered.
+// radixSortFloat64Checked fuses NaN detection (branchless flag, exact rollback on NaN)
+// with flip+histogram using hoisted histogram/offset pointers, and fuses unflip directly
+// into pass 5 when reading from tmp. Returns false without modifying fs if any NaN is found.
 func radixSortFloat64Checked(fs []float64) bool {
 	n := len(fs)
 	if n <= 1 {
@@ -2974,48 +2974,36 @@ func radixSortFloat64Checked(fs []float64) bool {
 		maxInfKey = uint64(0xfff0000000000000)
 		infSpan   = maxInfKey - minInfKey
 	)
-	for i := 0; i < n; i++ {
-		b := keys[i]
+	h0, h1, h2, h3, h4, h5 := &rb.hist[0], &rb.hist[1], &rb.hist[2], &rb.hist[3], &rb.hist[4], &rb.hist[5]
+	var bad uint64
+	for i, b := range keys {
 		k := b ^ (uint64(int64(b)>>63) | (1 << 63))
 		if k-minInfKey > infSpan {
-			for j := 0; j < i; j++ {
-				pj := keys[j]
-				keys[j] = pj ^ (((pj >> 63) - 1) | (1 << 63))
-			}
-			if cap(rb.tmp) <= 1<<20 {
-				radixFloatPool.Put(rb)
-			}
-			return false
+			bad = 1
 		}
 		keys[i] = k
-		rb.hist[0][k&0x7ff]++
-		rb.hist[1][(k>>11)&0x7ff]++
-		rb.hist[2][(k>>22)&0x7ff]++
-		rb.hist[3][(k>>33)&0x7ff]++
-		rb.hist[4][(k>>44)&0x3ff]++
-		rb.hist[5][k>>54]++
+		h0[k&0x7ff]++
+		h1[(k>>11)&0x7ff]++
+		h2[(k>>22)&0x7ff]++
+		h3[(k>>33)&0x7ff]++
+		h4[(k>>44)&0x3ff]++
+		h5[k>>54]++
 	}
-	shifts := [6]uint{0, 11, 22, 33, 44, 54}
-	masks := [6]uint64{0x7ff, 0x7ff, 0x7ff, 0x7ff, 0x3ff, 0x3ff}
-	sizes := [6]int{2048, 2048, 2048, 2048, 1024, 1024}
-	k0 := keys[0]
-	lastPass := -1
-	for pass := 0; pass < 6; pass++ {
-		if rb.hist[pass][(k0>>shifts[pass])&masks[pass]] != n {
-			lastPass = pass
-		}
-	}
-	if lastPass < 0 {
-		// All elements share the exact same key bit pattern; just unflip once.
+	if bad != 0 {
 		for i, k := range keys {
 			keys[i] = k ^ (((k >> 63) - 1) | (1 << 63))
 		}
 		if cap(rb.tmp) <= 1<<20 {
 			radixFloatPool.Put(rb)
 		}
-		return true
+		return false
 	}
+	shifts := [6]uint{0, 11, 22, 33, 44, 54}
+	masks := [6]uint64{0x7ff, 0x7ff, 0x7ff, 0x7ff, 0x3ff, 0x3ff}
+	sizes := [6]int{2048, 2048, 2048, 2048, 1024, 1024}
+	off := &rb.off
 	src, dst := keys, tmp
+	unflipped := false
 	for pass := 0; pass < 6; pass++ {
 		shift := shifts[pass]
 		mask := masks[pass]
@@ -3026,34 +3014,31 @@ func radixSortFloat64Checked(fs []float64) bool {
 		}
 		sum := 0
 		for b := 0; b < sz; b++ {
-			rb.off[b] = sum
+			off[b] = sum
 			sum += h[b]
 		}
-		if pass == lastPass {
-			// Fuse unflip directly into the final pass. Only write straight into keys
-			// when reading from tmp (never alias src and dst in the same loop).
-			if unsafe.SliceData(src) != unsafe.SliceData(keys) {
-				for _, k := range src {
-					bt := (k >> shift) & mask
-					keys[rb.off[bt]] = k ^ (((k >> 63) - 1) | (1 << 63))
-					rb.off[bt]++
-				}
-			} else {
-				for _, k := range src {
-					bt := (k >> shift) & mask
-					dst[rb.off[bt]] = k ^ (((k >> 63) - 1) | (1 << 63))
-					rb.off[bt]++
-				}
-				copy(keys, dst)
+		if pass == 5 && unsafe.SliceData(src) != unsafe.SliceData(keys) {
+			for _, k := range src {
+				bt := k >> 54
+				idx := off[bt]
+				off[bt] = idx + 1
+				keys[idx] = k ^ (((k >> 63) - 1) | (1 << 63))
 			}
+			unflipped = true
 			break
 		}
 		for _, k := range src {
 			bt := (k >> shift) & mask
-			dst[rb.off[bt]] = k
-			rb.off[bt]++
+			idx := off[bt]
+			off[bt] = idx + 1
+			dst[idx] = k
 		}
 		src, dst = dst, src
+	}
+	if !unflipped {
+		for i, k := range src {
+			keys[i] = k ^ (((k >> 63) - 1) | (1 << 63))
+		}
 	}
 	if cap(rb.tmp) <= 1<<20 {
 		radixFloatPool.Put(rb)
