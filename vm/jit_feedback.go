@@ -800,7 +800,7 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 			if fb.InlineCalls == nil {
 				fb.InlineCalls = make(map[int]*ir.InlineTarget, 4)
 			}
-			fb.InlineCalls[pc] = &ir.InlineTarget{
+			it := &ir.InlineTarget{
 				ProtoIdx:   ccl.protoIdx,
 				Proto:      cbp.proto,
 				NumParams:  int(cbp.numParams),
@@ -808,6 +808,11 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 				LocalSlot:  cur,
 				UpvalKinds: uvKinds,
 			}
+			if foundUV && uvIdx >= 0 {
+				it.FromUpval = true
+				it.UpvalIdx = uint8(uvIdx)
+			}
+			fb.InlineCalls[pc] = it
 		}
 	}
 

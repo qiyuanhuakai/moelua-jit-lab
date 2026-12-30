@@ -558,3 +558,65 @@ local r2 = run(pcall, function(x) return "noterr:" .. tostring(x) end, 100)
 local r3 = run(function(fn, x) return false, "custom:" .. tostring(x) end, error, 100)
 return r1 .. "|" .. r2 .. "|" .. r3`, false)
 }
+
+func TestJITLeafCallGeneralized(t *testing.T) {
+	assertStrPCallAllModesParity(t, "empty_local_and_upval_c1", `
+local function empty() end
+local function run(fn, n)
+  for _ = 1, n do fn() end
+  for _ = 1, n do empty() end
+  return n
+end
+return run(empty, 20000) .. ":" .. run(function() end, 5000)`, false)
+
+	assertStrPCallAllModesParity(t, "pure_leaf_0_to_3_args_c1_c2_extra", `
+local function f0() return 11 end
+local function f1(a) return a + 2 end
+local function f2(a, b) return a * 3 + b end
+local function f3(a, b, c) return a + b - c end
+local function run(n)
+  local s = 0
+  for i = 1, n do
+    f0()
+    f1(i)
+    f2(i, 5)
+    f3(i, 7, 3)
+    s = s + f0() + f1(i, "extra") + f2(i, i % 5, "extra") + f3(i, i % 7, i % 3)
+  end
+  return s
+end
+return run(10000)`, false)
+
+	assertStrPCallAllModesParity(t, "upval_callee_and_discarded_error_deopt", `
+local function f(x) return x + 1 end
+local function run(n, badAt)
+  local s, errs = 0, 0
+  for i = 1, n do
+    local ok = pcall(function()
+      local arg = (i == badAt) and "bad" or i
+      f(arg)
+    end)
+    if ok then s = s + 1 else errs = errs + 1 end
+  end
+  return s .. ":" .. errs
+end
+local r1 = run(2000, 1500)
+local saved = f
+f = function(x) return x * 10 end
+local r2 = saved(3)
+return r1 .. ":" .. r2`, false)
+
+	assertStrPCallAllModesParity(t, "upval_leaf_hot_loop_replaced", `
+local f = function(a, b) return a + b * 2 end
+local function run(n)
+  local s = 0
+  for i = 1, n do
+    s = s + f(i, i % 4)
+  end
+  return s
+end
+local r1 = run(10000)
+f = function(a, b) return a - b end
+local r2 = run(500)
+return r1 .. ":" .. r2`, false)
+}

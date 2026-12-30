@@ -1227,11 +1227,15 @@ func (b *loopBuilder) isSupportedCall(pc int, a uint8, bArg int) bool {
 					ic, ok := b.fb.IntrinsicCalls[pc]
 					return ok && ic.Kind == IntrinsicPCall && (!ic.FromLocal || !b.written[uint8(ic.SrcIdx)])
 				}
-				if canInlineEmptyLeafProto(tgt.Proto) {
-					if tgt.FromLocal && b.written[tgt.LocalSlot] {
+				if canInlineEmptyLeafProto(tgt.Proto) || canInlineLeafProtoTarget(tgt) {
+					if tgt.FromLocal {
+						if b.written[tgt.LocalSlot] {
+							return false
+						}
+					} else if !tgt.FromUpval {
 						return false
 					}
-					return bArg-1 >= tgt.NumParams
+					return bArg-1 >= tgt.NumParams && (bArg-1 == tgt.NumParams || bArg-1 <= 3)
 				}
 			}
 		}
@@ -1259,7 +1263,10 @@ func (b *loopBuilder) isSupportedCall(pc int, a uint8, bArg int) bool {
 				return ok && ic.Kind == IntrinsicPCall && (!ic.FromLocal || !b.written[uint8(ic.SrcIdx)])
 			}
 			if canInlineLeafProtoTarget(tgt) {
-				return bArg-1 == tgt.NumParams
+				if tgt.FromLocal && b.written[tgt.LocalSlot] {
+					return false
+				}
+				return bArg-1 == tgt.NumParams || (tgt.NumParams <= 3 && bArg-1 >= tgt.NumParams && bArg-1 <= 3)
 			}
 		}
 		if ic, ok := b.fb.IntrinsicCalls[pc]; ok && ic.Kind != IntrinsicNone {
@@ -3600,25 +3607,60 @@ func (b *loopBuilder) lowerCall(blk *Block, a uint8, bArg, pc int) bool {
 			return false
 		}
 		tgt, ok := b.fb.InlineCalls[pc]
-		if !ok || tgt == nil || !canInlineEmptyLeafProto(tgt.Proto) {
+		if !ok || tgt == nil || (!canInlineEmptyLeafProto(tgt.Proto) && !canInlineLeafProtoTarget(tgt)) {
 			return false
 		}
+		var calleeV ValID = NoVal
 		if tgt.FromLocal {
 			if b.written[tgt.LocalSlot] {
 				return false
 			}
-			b.emitPreRaw(Inst{
-				Op:       OpGuardCalleePro,
-				Type:     TInt,
-				Slot:     tgt.LocalSlot,
-				UpvalIdx: -1,
-				AuxU32:   tgt.ProtoIdx,
-				DeoptPC:  pc,
-			})
-		} else if v, ok := b.curSlot[a]; !ok || b.instOp(v) != OpGuardCalleePro {
+			ck := calleeKey{fromLocal: true, idx: int(tgt.LocalSlot), protoIdx: tgt.ProtoIdx}
+			if cv, exists := b.calleeVal[ck]; exists {
+				calleeV = cv
+			} else {
+				calleeV = b.emitPreRaw(Inst{
+					Op:       OpGuardCalleePro,
+					Type:     TInt,
+					Slot:     tgt.LocalSlot,
+					UpvalIdx: -1,
+					AuxU32:   tgt.ProtoIdx,
+					DeoptPC:  pc,
+				})
+				b.calleeVal[ck] = calleeV
+			}
+		} else if tgt.FromUpval {
+			ck := calleeKey{fromLocal: false, idx: int(tgt.UpvalIdx), protoIdx: tgt.ProtoIdx}
+			if cv, exists := b.calleeVal[ck]; exists {
+				calleeV = cv
+			} else {
+				calleeV = b.emitPreRaw(Inst{
+					Op:       OpGuardCalleePro,
+					Type:     TInt,
+					UpvalIdx: int16(tgt.UpvalIdx),
+					AuxU32:   tgt.ProtoIdx,
+					DeoptPC:  pc,
+				})
+				b.calleeVal[ck] = calleeV
+			}
+		} else if v, ok := b.curSlot[a]; ok && b.instOp(v) == OpGuardCalleePro {
+			calleeV = v
+		} else {
 			return false
 		}
-		return true
+		if canInlineEmptyLeafProto(tgt.Proto) {
+			return true
+		}
+		args := make([]ValID, tgt.NumParams)
+		for i := 0; i < tgt.NumParams; i++ {
+			av, ok := b.readSlot(blk, a+1+uint8(i), TUnknown, pc)
+			if !ok {
+				return false
+			}
+			args[i] = av
+		}
+		_, ok = b.inlineLeafProtoTarget(blk, tgt, calleeV, args, pc)
+		return ok
 	}
 	// Case 0: Monomorphic OP_SELF method call inline (e.g. `o:get()` or `ball:bounce()`).
 	if sc, ok := b.curSelf[a]; ok && sc != nil {
@@ -3659,6 +3701,20 @@ func (b *loopBuilder) lowerCall(blk *Block, a uint8, bArg, pc int) bool {
 						Type:     TInt,
 						Slot:     tgt.LocalSlot,
 						UpvalIdx: -1,
+						AuxU32:   tgt.ProtoIdx,
+						DeoptPC:  pc,
+					})
+					b.calleeVal[ck] = calleeV
+				}
+			} else if tgt.FromUpval {
+				ck := calleeKey{fromLocal: false, idx: int(tgt.UpvalIdx), protoIdx: tgt.ProtoIdx}
+				if cv, exists := b.calleeVal[ck]; exists {
+					calleeV = cv
+				} else {
+					calleeV = b.emitPreRaw(Inst{
+						Op:       OpGuardCalleePro,
+						Type:     TInt,
+						UpvalIdx: int16(tgt.UpvalIdx),
 						AuxU32:   tgt.ProtoIdx,
 						DeoptPC:  pc,
 					})
