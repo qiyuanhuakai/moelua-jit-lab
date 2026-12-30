@@ -16,13 +16,14 @@ const (
 	AlgR3LinRec2                       // R3: 2-state affine linear recurrence via binary exponentiation O(log(k+1))/chunk
 	AlgR4FloatExact                    // R4: exact IEEE-754 dyadic/integer float reductions (#58/#60)
 	AlgR5ArrRed                        // R5: read-only dense integer array repeated reduction O(nm) -> O(n) per chunk
+	AlgR6DeadStore                     // R6: periodic dead-overwrite ring-store prefix skip (exact last P iterations)
 	AlgDryRun                          // Analyze & record telemetry only; do not attach AlgPlan or emit fast path
 	AlgTrace                           // Emit runtime execution/fallback counter updates (diagnostic mode)
 
-	AlgDefault = AlgEnabled | AlgR1ArithRed | AlgR2Affine | AlgR3LinRec2 | AlgR4FloatExact | AlgR5ArrRed
+	AlgDefault = AlgEnabled | AlgR1ArithRed | AlgR2Affine | AlgR3LinRec2 | AlgR4FloatExact | AlgR5ArrRed | AlgR6DeadStore
 )
 
-// ParseAlgFlags parses MOELUA_JIT_ALG ("", "all", "default", "off", "0", "dry", "r1", "r2", "r3", "r4", "floatred", "r5", "arrred",
+// ParseAlgFlags parses MOELUA_JIT_ALG ("", "all", "default", "off", "0", "dry", "r1", "r2", "r3", "r4", "floatred", "r5", "arrred", "r6", "deadstore",
 // or comma-separated combinations like "r1,dry") plus optional diagnostic trace mode.
 func ParseAlgFlags(spec string, diag bool) AlgFlags {
 	s := strings.TrimSpace(strings.ToLower(spec))
@@ -49,13 +50,15 @@ func ParseAlgFlags(spec string, diag bool) AlgFlags {
 				f |= AlgEnabled | AlgR4FloatExact
 			case "r5", "arrred":
 				f |= AlgEnabled | AlgR5ArrRed
+			case "r6", "deadstore":
+				f |= AlgEnabled | AlgR6DeadStore
 			case "dry", "dryrun":
 				f |= AlgDryRun
 			case "trace", "diag":
 				f |= AlgTrace
 			}
 		}
-		if f&AlgDryRun != 0 && f&(AlgR1ArithRed|AlgR2Affine|AlgR3LinRec2|AlgR4FloatExact|AlgR5ArrRed) == 0 {
+		if f&AlgDryRun != 0 && f&(AlgR1ArithRed|AlgR2Affine|AlgR3LinRec2|AlgR4FloatExact|AlgR5ArrRed|AlgR6DeadStore) == 0 {
 			f |= AlgDefault
 		}
 	}
@@ -75,6 +78,7 @@ const (
 	AlgR3LinRec2Recur
 	AlgR4ExactFloatRed
 	AlgR5DenseIntArrRed
+	AlgR6PeriodicDeadStore
 )
 
 func (k AlgKind) String() string {
@@ -89,6 +93,8 @@ func (k AlgKind) String() string {
 		return "R4"
 	case AlgR5DenseIntArrRed:
 		return "R5"
+	case AlgR6PeriodicDeadStore:
+		return "R6"
 	default:
 		return "none"
 	}
@@ -241,6 +247,11 @@ type AlgPlan struct {
 	R5ScaleImm   int64
 	R5ScaleVal   ValID
 
+	// R6: periodic dead-overwrite ring-store prefix skip (exact last R6Period iterations).
+	R6ArrSlot uint8
+	R6Period  int64
+	R6Base    int64
+
 	MinSteps int64
 	Trace    bool
 	Summary  string
@@ -306,6 +317,7 @@ type AlgReport struct {
 	R3        AlgRuleStats
 	R4        AlgRuleStats
 	R5        AlgRuleStats
+	R6        AlgRuleStats
 	Decisions []AlgDecision
 }
 
@@ -327,12 +339,15 @@ func (r *AlgReport) RecordDecision(d AlgDecision) {
 			r.R4.addReject(d.Reason)
 		case AlgR5DenseIntArrRed:
 			r.R5.addReject(d.Reason)
+		case AlgR6PeriodicDeadStore:
+			r.R6.addReject(d.Reason)
 		default:
 			r.R1.addReject(d.Reason)
 			r.R2.addReject(d.Reason)
 			r.R3.addReject(d.Reason)
 			r.R4.addReject(d.Reason)
 			r.R5.addReject(d.Reason)
+			r.R6.addReject(d.Reason)
 		}
 	}
 }
@@ -354,6 +369,8 @@ func (r *AlgReport) RecordEmit(kind AlgKind, codeBytes int, rej AlgRejectReason)
 		st = &r.R4
 	case AlgR5DenseIntArrRed:
 		st = &r.R5
+	case AlgR6PeriodicDeadStore:
+		st = &r.R6
 	default:
 		return
 	}
@@ -750,7 +767,7 @@ func AnalyzeAlgPlan(reg *LoopRegion, flags AlgFlags, sink *AlgReport) {
 	if reg == nil {
 		return
 	}
-	if flags&AlgEnabled == 0 || flags&(AlgR1ArithRed|AlgR2Affine|AlgR3LinRec2|AlgR4FloatExact|AlgR5ArrRed) == 0 {
+	if flags&AlgEnabled == 0 || flags&(AlgR1ArithRed|AlgR2Affine|AlgR3LinRec2|AlgR4FloatExact|AlgR5ArrRed|AlgR6DeadStore) == 0 {
 		if sink != nil {
 			sink.RecordDecision(AlgDecision{EntryPC: reg.EntryPC, Reason: AlgRejectDisabled})
 		}
@@ -885,6 +902,9 @@ func AnalyzeAlgPlan(reg *LoopRegion, flags AlgFlags, sink *AlgReport) {
 			if sink != nil {
 				sink.RecordDecision(*dec)
 			}
+			return
+		}
+		if tryAnalyzeR6DeadStore(reg, flags, sink, t0) {
 			return
 		}
 		if flags&AlgR1ArithRed != 0 {

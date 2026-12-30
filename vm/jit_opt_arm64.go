@@ -354,6 +354,11 @@ func (e *a64OptEmit) emitForIntLoop() {
 			if e.c.algSink != nil {
 				e.c.algSink.RecordEmit(ir.AlgR5DenseIntArrRed, e.a.Len()-startLen, ir.AlgRejectNone)
 			}
+		case ir.AlgR6PeriodicDeadStore:
+			e.emitAlgR6(e.reg.Alg, lScalarLoop)
+			if e.c.algSink != nil {
+				e.c.algSink.RecordEmit(ir.AlgR6PeriodicDeadStore, e.a.Len()-startLen, ir.AlgRejectNone)
+			}
 		}
 	} else if e.reg.Vec != nil {
 		e.emitNEONVecLoop(lScalarLoop, lChunkDone)
@@ -4582,6 +4587,44 @@ func (e *a64OptEmit) emitAlgBumpStat(slot uint32) {
 	e.a.ADDImm(arm64.X13, arm64.X13, 1)
 	e.a.STR(arm64.X13, arm64.X12, int32(slot*8))
 	e.a.Bind(lSkip)
+}
+
+func (e *a64OptEmit) emitAlgR6(p *ir.AlgPlan, lScalarLoop arm64.Label) {
+	// Verify destination table is a plain dense array (no hash, no proto, no metatable)
+	// covering [R6Base, R6Base + R6Period - 1]. On any miss, fall straight through with 0 skips.
+	e.c.loadReg(int(p.R6ArrSlot), arm64.X12, arm64.X13)
+	e.a.CMPImm(arm64.X13, uint32(tagTable))
+	e.a.BCond(arm64.NE, lScalarLoop)
+	e.c.emitResolveSmall(arm64.X12, arm64.X12, arm64.X13)
+	e.a.LDRB(arm64.X13, arm64.X12, jitTblFlags)
+	e.a.TBNZ(arm64.X13, jitTblFlagHashBit, lScalarLoop)
+	e.a.TBNZ(arm64.X13, jitTblFlagIsProtoBit, lScalarLoop)
+	e.a.LDRW(arm64.X13, arm64.X12, jitTblMetaRef)
+	e.a.CBNZ(arm64.X13, lScalarLoop)
+	e.a.LDRW(arm64.X13, arm64.X12, jitTblArrLen)
+	e.a.MOVImm32(arm64.X14, uint32(p.R6Base+p.R6Period-1))
+	e.a.CMP(arm64.X13, arm64.X14)
+	e.a.BCond(arm64.LO, lScalarLoop)
+
+	// If rem <= P, run the scalar loop normally with zero skips.
+	remR := e.loadG(e.alloc.ValLoc[e.cntVal], arm64.X12)
+	e.a.MOVImm64(arm64.X13, uint64(p.R6Period))
+	e.a.CMP(remR, arm64.X13)
+	e.a.BCond(arm64.LS, lScalarLoop)
+
+	// skip = rem - P; rem = P; idx += step * skip
+	e.a.SUB(arm64.X14, remR, arm64.X13)
+	e.storeG(e.alloc.ValLoc[e.cntVal], arm64.X13)
+	idxR := e.loadG(e.alloc.VarLoc[p.IdxVar], arm64.X12)
+	if p.ConstStep == 1 {
+		e.a.ADD(arm64.X12, idxR, arm64.X14)
+	} else {
+		e.a.SUB(arm64.X12, idxR, arm64.X14)
+	}
+	e.storeG(e.alloc.VarLoc[p.IdxVar], arm64.X12)
+	if p.Trace {
+		e.emitAlgBumpStat(10)
+	}
 }
 
 func (e *a64OptEmit) emitAlgR1(p *ir.AlgPlan, lScalarLoop, lChunkDone arm64.Label) {

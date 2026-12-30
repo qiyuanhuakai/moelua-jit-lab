@@ -124,7 +124,7 @@ func (s *State) maybeUpgradeTier2(cl *Closure, bp *boundProto, regs *[256]Value)
 		}
 	}
 	fb := collectJITFeedback(s, cl, bp, regs, !j.disableSIMD)
-	hasEffect, hasOptLoops := tier2HasEffect(bp, fb)
+	hasEffect, hasOptLoops, hasR6 := tier2HasEffect(bp, fb, j.effectiveAlgFlags())
 	if !hasEffect {
 		if isRecompile {
 			old.tier2Recompiles = 2
@@ -138,7 +138,9 @@ func (s *State) maybeUpgradeTier2(cl *Closure, bp *boundProto, regs *[256]Value)
 	// Defer initial Tier-2 finalization while another non-allocating loop in this proto still
 	// has an unwarmed GETFIELD/SETFIELD/SELF IC, so an early-optimizable loop does not lock
 	// subsequent loops out of Tier-2 shape feedback (bounded by tier2Recompiles < 16).
-	if !isRecompile && hasUnwarmedEligibleLoopIC(bp) && old.tier2Recompiles < 16 {
+	// Bypass deferral only for proven R6 periodic dead-store loops (which otherwise burn
+	// entire polls allocating dead records before a small trailing summary loop warms its IC).
+	if !isRecompile && !hasR6 && hasUnwarmedEligibleLoopIC(bp) && old.tier2Recompiles < 16 {
 		old.tier2Recompiles++
 		return old
 	}
