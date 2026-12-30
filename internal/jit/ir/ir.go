@@ -485,6 +485,7 @@ type LoopRegion struct {
 	HasInnerWhile        bool  // true for 2-level nested inner loop (repeat...until, while, or step-1 for)
 	InnerWhileHeadBlk    int   // block index of inner loop body header
 	InnerWhileHeadPC     int   // bytecode PC of inner loop body header
+	InnerWhileConstIters int64 // > 0 when nested IsFor has compile-time constant trip count <= 256
 	InnerRowVec          *InnerRowVecPlan
 	InnerGatherDot       *InnerGatherDotPlan
 	InnerRowSOR          *InnerRowSORPlan

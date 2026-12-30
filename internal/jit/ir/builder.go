@@ -2400,6 +2400,7 @@ func (b *loopBuilder) lowerBlock(blk *Block, startPC, endPC int, pcToBlock map[i
 						// Guard against int64 overflow when computing trip count.
 						diff := uint64(hiC) - uint64(loC)
 						if diff < 256 {
+							b.reg.InnerWhileConstIters = int64(diff) + 1
 						}
 					}
 				}
