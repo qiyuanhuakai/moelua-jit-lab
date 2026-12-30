@@ -228,6 +228,7 @@ type jitState struct {
 	pgoRecord       *PGOProfile         // optional live PGO recording profile (only when tracking/SAVE enabled)
 	natCacheLen     int                 // cached len(s.natives.entries) for selectIdx/toStringIdx
 	selectIdx       uint32              // cached static-native idx for base select (0B on vm.State)
+	toStringIdx     uint32              // cached static-native idx for base tostring (0B on vm.State)
 }
 
 func (j *jitState) effectiveAlgFlags() ir.AlgFlags {

@@ -53,6 +53,7 @@ const (
 	intrPairs
 	intrToNumber
 	intrGMatchIter
+	intrToString
 )
 
 // NativeFunc represents a direct-Value Go builtin or host function descriptor.

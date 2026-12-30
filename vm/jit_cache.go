@@ -209,6 +209,7 @@ const (
 	hintAbs
 	hintAssert
 	hintSelect
+	hintToString
 )
 
 // staticNativeHintBit returns the call-hint bit for an exact runtime-resolved
@@ -238,6 +239,8 @@ func (s *State) staticNativeHintBit(v Value) uint16 {
 		return uint16(hintAssert)
 	case uint32(s.nativeSelectIdx()):
 		return uint16(hintSelect)
+	case uint32(s.nativeToStringIdx()):
+		return uint16(hintToString)
 	}
 	return 0
 }
