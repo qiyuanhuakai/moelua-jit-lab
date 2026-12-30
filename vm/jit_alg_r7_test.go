@@ -490,6 +490,290 @@ local l0 = {5, 11, -3, 29, 7, 17}
 for k = 1, #s0 do src[k] = s0[k] end
 for k = 1, #l0 do lut[k] = l0[k] end
 return run(src, lut, 13, 50000)`, true},
+		// --- Stage 3: 2-sequence pointwise composition f(seq1(i), seq2(i)) with lcm(P1, P2) ---
+		{"seq2_add_coprime_P3_P5", `
+local a, b = {}, {}
+local a0, b0 = {3, -7, 11}, {2, 5, -1, 8, -4}
+for k = 1, #a0 do a[k] = a0[k] end
+for k = 1, #b0 do b[k] = b0[k] end
+local s = 0
+for i = 1, 50000 do
+	s = s + (a[((i - 1) % 3) + 1] + b[((i - 1) % 5) + 1])
+end
+return s`, true},
+		{"seq2_sub_shared_P6_P10", `
+local a, b = {}, {}
+local a0, b0 = {10, -3, 7, 2, -9, 4}, {1, 8, -5, 3, 6, -2, 11, -4, 0, 5}
+for k = 1, #a0 do a[k] = a0[k] end
+for k = 1, #b0 do b[k] = b0[k] end
+local s = 0
+for i = 1, 50000 do
+	s = s + (a[((i - 1) % 6) + 1] - b[((i - 1) % 10) + 1])
+end
+return s`, true},
+		{"seq2_sub_order_rev_P6_P10", `
+local a, b = {}, {}
+local a0, b0 = {10, -3, 7, 2, -9, 4}, {1, 8, -5, 3, 6, -2, 11, -4, 0, 5}
+for k = 1, #a0 do a[k] = a0[k] end
+for k = 1, #b0 do b[k] = b0[k] end
+local s = 0
+for i = 1, 50000 do
+	s = s + (b[((i - 1) % 10) + 1] - a[((i - 1) % 6) + 1])
+end
+return s`, true},
+		{"seq2_mul_P3_P5_stride3", `
+local a, b = {}, {}
+local a0, b0 = {2, -3, 5}, {7, -11, 13, -17, 19}
+for k = 1, #a0 do a[k] = a0[k] end
+for k = 1, #b0 do b[k] = b0[k] end
+local s = 0
+for i = 1, 50000, 3 do
+	s = s + (a[((i - 1) % 3) + 1] * b[((i - 1) % 5) + 1])
+end
+return s`, true},
+		{"seq2_xor_arr_xor_P5_P7", `
+local a, b = {}, {}
+local a0, b0 = {3, 17, 29, 41, 53}, {7, 13, 23, 37, 47, 59, 71}
+for k = 1, #a0 do a[k] = a0[k] end
+for k = 1, #b0 do b[k] = b0[k] end
+local x = 1234
+for i = 1, 50001 do
+	x = x ~ (a[((i - 1) % 5) + 1] ~ b[((i - 1) % 7) + 1])
+end
+return x`, true},
+		{"seq2_and_sum_P4_P6_rev", `
+local a, b = {}, {}
+local a0, b0 = {0xFF, 0x0F, 0xF0, 0x55}, {0x33, 0x77, 0xAA, 0xCC, 0x1E, 0xE1}
+for k = 1, #a0 do a[k] = a0[k] end
+for k = 1, #b0 do b[k] = b0[k] end
+local s = 0
+for i = 50000, 1, -1 do
+	s = s + (a[((i - 1) & 3) + 1] & b[((i - 1) % 6) + 1])
+end
+return s`, true},
+		{"seq2_or_xor_P3_P4_negstride2", `
+local a, b = {}, {}
+local a0, b0 = {1, 4, 16}, {2, 8, 32, 64}
+for k = 1, #a0 do a[k] = a0[k] end
+for k = 1, #b0 do b[k] = b0[k] end
+local x = 0
+for i = 50000, 1, -2 do
+	x = x ~ (a[((i - 1) % 3) + 1] | b[((i - 1) & 3) + 1])
+end
+return x`, true},
+		{"seq2_str_str_add_P3_P5", `
+local s1, s2 = "AbC!", "12345!"
+local sb = string.byte
+local acc = 0
+for i = 1, 50000 do
+	acc = acc + (sb(s1, ((i - 1) % 3) + 1) + sb(s2, ((i - 1) % 5) + 1))
+end
+return acc`, true},
+		{"seq2_arr_str_xor_P5_P7", `
+local a = {}
+local a0 = {11, 22, 33, 44, 55}
+for k = 1, #a0 do a[k] = a0[k] end
+local s = "MoeLua!"
+local sb = string.byte
+local x = 77
+for i = 1, 50001 do
+	x = x ~ (a[((i - 1) % 5) + 1] ~ sb(s, ((i - 1) % 7) + 1))
+end
+return x`, true},
+		{"seq2_str_arr_sub_P5_P3", `
+local s = "zYxWv!"
+local sb = string.byte
+local b = {}
+local b0 = {10, 20, 30}
+for k = 1, #b0 do b[k] = b0[k] end
+local acc = 0
+for i = 1, 50000 do
+	acc = acc + (sb(s, ((i - 1) % 5) + 1) - b[((i - 1) % 3) + 1])
+end
+return acc`, true},
+		{"seq2_min_P3_P5_if", `
+local a, b = {}, {}
+local a0, b0 = {10, -5, 7}, {3, 12, -8, 1, 6}
+for k = 1, #a0 do a[k] = a0[k] end
+for k = 1, #b0 do b[k] = b0[k] end
+local m = 9999
+for i = 1, 50000 do
+	local idx1 = ((i - 1) % 3) + 1
+	local idx2 = ((i - 1) % 5) + 1
+	local v = a[idx1] - b[idx2]
+	if v < m then m = v end
+end
+return m`, true},
+		{"seq2_max_P6_P10_if", `
+local a, b = {}, {}
+local a0, b0 = {2, -4, 6, -8, 10, -12}, {1, 3, -5, 7, -9, 11, -13, 15, -17, 19}
+for k = 1, #a0 do a[k] = a0[k] end
+for k = 1, #b0 do b[k] = b0[k] end
+local m = -9999
+for i = 1, 50000 do
+	local idx1 = ((i - 1) % 6) + 1
+	local idx2 = ((i - 1) % 10) + 1
+	local v = a[idx1] + b[idx2]
+	if v > m then m = v end
+end
+return m`, true},
+		{"seq2_offsets_bases_P3_P5", `
+local a, b = {}, {}
+local a0, b0 = {99, 1, 2, 3, 99}, {88, 77, 4, 5, 6, 7, 8}
+for k = 1, #a0 do a[k] = a0[k] end
+for k = 1, #b0 do b[k] = b0[k] end
+local s = 0
+for i = 1, 50000 do
+	s = s + (a[((i + 2) % 3) + 2] + b[((i - 4) % 5) + 3])
+end
+return s`, true},
+		{"seq2_runtime_coprime_P7_P9", `
+local function run(a, b, p1, p2, n)
+	local s = 0
+	for i = 1, n do
+		s = s + (a[((i - 1) % p1) + 1] * b[((i - 1) % p2) + 1])
+	end
+	return s
+end
+local a, b = {}, {}
+for i = 1, 16 do a[i] = i - 8; b[i] = (i * 3) - 20 end
+return run(a, b, 7, 9, 50000)`, true},
+		{"seq2_runtime_shared_P6_P10", `
+local function run(a, b, p1, p2, n)
+	local s = 0
+	for i = 1, n do
+		s = s + (a[((i - 1) % p1) + 1] - b[((i - 1) % p2) + 1])
+	end
+	return s
+end
+local a, b = {}, {}
+for i = 1, 16 do a[i] = i * 5 - 30; b[i] = (i * 2) - 10 end
+return run(a, b, 6, 10, 50000)`, true},
+		{"seq2_mixed_const_runtime_P4_P7", `
+local function run(a, b, p2, n)
+	local s = 0
+	for i = 1, n do
+		s = s + (a[((i - 1) & 3) + 1] + b[((i - 1) % p2) + 1])
+	end
+	return s
+end
+local a, b = {}, {}
+for i = 1, 16 do a[i] = i * 7; b[i] = i * -3 end
+return run(a, b, 7, 50000)`, true},
+		{"seq2_float_sum_exact_P3_P5", `
+local a, b = {}, {}
+local a0, b0 = {1, -2, 3}, {4, -5, 6, -7, 2}
+for k = 1, #a0 do a[k] = a0[k] end
+for k = 1, #b0 do b[k] = b0[k] end
+local s = 0.0
+for i = 1, 50000 do
+	s = s + (a[((i - 1) % 3) + 1] + b[((i - 1) % 5) + 1])
+end
+return s`, true},
+		{"seq2_float_sum_negzero_fallback", `
+local a, b = {}, {}
+local a0, b0 = {0, 0, 0}, {0, 0, 0, 0, 0}
+for k = 1, #a0 do a[k] = a0[k] end
+for k = 1, #b0 do b[k] = b0[k] end
+local s = -0.0
+for i = 1, 5000 do
+	s = s + (a[((i - 1) % 3) + 1] + b[((i - 1) % 5) + 1])
+end
+return (1.0 / s < 0) and "-0" or "+0"`, true},
+		{"seq2_float_sum_mul_ovf_fallback", `
+local a, b = {}, {}
+local a0, b0 = {math.mininteger, 1, 2}, {-1, 1, 1, 1, 1}
+for k = 1, #a0 do a[k] = a0[k] end
+for k = 1, #b0 do b[k] = b0[k] end
+local s = 0.0
+for i = 1, 5000 do
+	s = s + (a[((i - 1) % 3) + 1] * b[((i - 1) % 5) + 1])
+end
+return s`, true},
+		{"seq2_float_sum_add_ovf_fallback", `
+local a, b = {}, {}
+local a0, b0 = {math.maxinteger, 0, 0}, {1, 0, 0, 0, 0}
+for k = 1, #a0 do a[k] = a0[k] end
+for k = 1, #b0 do b[k] = b0[k] end
+local s = 0.0
+for i = 1, 5000 do
+	s = s + (a[((i - 1) % 3) + 1] + b[((i - 1) % 5) + 1])
+end
+return s`, true},
+		{"seq2_wraparound_seq1_nonpow2_fallback", `
+local a, b = {}, {}
+local a0, b0 = {1, 2, 3}, {10, 20, 30, 40}
+for k = 1, #a0 do a[k] = a0[k] end
+for k = 1, #b0 do b[k] = b0[k] end
+local s = 0
+local lo = math.maxinteger - 5000
+local hi = math.maxinteger
+for i = lo, hi do
+	s = s + (a[((i - 1) % 3) + 1] + b[((i - 1) & 3) + 1])
+end
+return s`, true},
+		{"seq2_wraparound_seq2_nonpow2_fallback", `
+local a, b = {}, {}
+local a0, b0 = {1, 2, 3, 4}, {10, 20, 30, 40, 50}
+for k = 1, #a0 do a[k] = a0[k] end
+for k = 1, #b0 do b[k] = b0[k] end
+local s = 0
+local lo = math.mininteger
+local hi = math.mininteger + 5000
+for i = lo, hi do
+	s = s + (a[((i - 1) & 3) + 1] + b[((i - 1) % 5) + 1])
+end
+return s`, true},
+		{"seq2_wraparound_both_pow2_exact", `
+local a, b = {}, {}
+local a0, b0 = {1, 2, 3, 4}, {10, 20, 30, 40, 50, 60, 70, 80}
+for k = 1, #a0 do a[k] = a0[k] end
+for k = 1, #b0 do b[k] = b0[k] end
+local s = 0
+local lo = math.maxinteger - 5000
+local hi = math.maxinteger
+for i = lo, hi do
+	s = s + (a[((i - 1) & 3) + 1] + b[((i - 1) & 7) + 1])
+end
+return s`, true},
+		{"seq2_lcm_gt_4096_const_reject", `
+local a, b = {}, {}
+for i = 1, 65 do a[i] = i; b[i] = i * 2 end
+local s = 0
+for i = 1, 20000 do
+	s = s + (a[((i - 1) % 64) + 1] + b[((i - 1) % 65) + 1])
+end
+return s`, false},
+		{"seq2_lcm_gt_4096_runtime_fallback", `
+local function run(a, b, p1, p2, n)
+	local s = 0
+	for i = 1, n do
+		s = s + (a[((i - 1) % p1) + 1] + b[((i - 1) % p2) + 1])
+	end
+	return s
+end
+local a, b = {}, {}
+for i = 1, 80 do a[i] = i; b[i] = i * 2 end
+return run(a, b, 67, 71, 20000)`, true},
+		{"seq2_neg_metatable_seq2", `
+local a = {}
+local a0 = {1, 2, 3}
+for k = 1, #a0 do a[k] = a0[k] end
+local b = setmetatable({10, 20}, {__index = function() return 9 end})
+local s = 0
+for i = 1, 5000 do
+	s = s + (a[((i - 1) % 3) + 1] + b[((i - 1) % 5) + 1])
+end
+return s`, true},
+		{"seq2_self_alias_sum_P3_P5", `
+local a = {}
+local a0 = {3, -1, 4, 1, -5, 9}
+for k = 1, #a0 do a[k] = a0[k] end
+local s = 0
+for i = 1, 50000 do
+	s = s + (a[((i - 1) % 3) + 1] + a[(i % 5) + 1])
+end
+return s`, true},
 	}
 
 	for _, tc := range cases {
@@ -500,6 +784,7 @@ return run(src, lut, 13, 50000)`, true},
 			}
 			wantExec := tc.emit &&
 				!strings.Contains(tc.name, "wraparound_nonpow2") &&
+				!strings.Contains(tc.name, "nonpow2_fallback") &&
 				!strings.Contains(tc.name, "neg_metatable") &&
 				!strings.Contains(tc.name, "neg_decimal_float_arr") &&
 				!strings.Contains(tc.name, "fallback") &&
@@ -586,6 +871,53 @@ for k = 1, #l0 do lut[k] = l0[k] end
 local acc = 0.0
 for i = 1, 20000000 do acc = acc + lut[src[((i - 1) % 11) + 1]] end
 return acc`},
+		{"seq2_add_P3_P5", `
+local a, b = {}, {}
+local a0, b0 = {3, -7, 11}, {2, 5, -1, 8, -4}
+for k = 1, #a0 do a[k] = a0[k] end
+for k = 1, #b0 do b[k] = b0[k] end
+local s = 0
+for i = 1, 20000000 do s = s + (a[((i - 1) % 3) + 1] + b[((i - 1) % 5) + 1]) end
+return s`},
+		{"seq2_sub_P6_P10", `
+local a, b = {}, {}
+local a0, b0 = {10, -3, 7, 2, -9, 4}, {1, 8, -5, 3, 6, -2, 11, -4, 0, 5}
+for k = 1, #a0 do a[k] = a0[k] end
+for k = 1, #b0 do b[k] = b0[k] end
+local s = 0
+for i = 1, 20000000 do s = s + (a[((i - 1) % 6) + 1] - b[((i - 1) % 10) + 1]) end
+return s`},
+		{"seq2_mul_runtime_P7_P9", `
+local function run(a, b, p1, p2, n)
+	local s = 0
+	for i = 1, n do s = s + (a[((i - 1) % p1) + 1] * b[((i - 1) % p2) + 1]) end
+	return s
+end
+local a, b = {}, {}
+for i = 1, 16 do a[i] = i - 8; b[i] = (i * 3) - 20 end
+return run(a, b, 7, 9, 20000000)`},
+		{"seq2_str_arr_xor_P5_P7", `
+local s = "MoeLua!"
+local sb = string.byte
+local a = {}
+local a0 = {11, 22, 33, 44, 55}
+for k = 1, #a0 do a[k] = a0[k] end
+local x = 77
+for i = 1, 20000000 do x = x ~ (a[((i - 1) % 5) + 1] ~ sb(s, ((i - 1) % 7) + 1)) end
+return x`},
+		{"seq2_min_P3_P5", `
+local a, b = {}, {}
+local a0, b0 = {10, -5, 7}, {3, 12, -8, 1, 6}
+for k = 1, #a0 do a[k] = a0[k] end
+for k = 1, #b0 do b[k] = b0[k] end
+local m = 9999
+for i = 1, 20000000 do
+	local idx1 = ((i - 1) % 3) + 1
+	local idx2 = ((i - 1) % 5) + 1
+	local v = a[idx1] - b[idx2]
+	if v < m then m = v end
+end
+return m`},
 	}
 	for _, tc := range cases {
 		var offDur, r7Dur time.Duration
