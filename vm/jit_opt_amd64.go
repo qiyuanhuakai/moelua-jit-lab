@@ -2293,6 +2293,24 @@ func (e *x64OptEmit) emitVecElemPtr(dst amd64.Reg, arrVal, baseOff ir.ValID, del
 
 // --- Scalar Body Lowering ---
 
+func (e *x64OptEmit) constInt(blk *ir.Block, id ir.ValID) (int64, bool) {
+	for i := range e.reg.Preheader {
+		in := &e.reg.Preheader[i]
+		if in.ID == id && in.Op == ir.OpConstInt {
+			return in.ImmI, true
+		}
+	}
+	if blk != nil {
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			if in.ID == id && in.Op == ir.OpConstInt {
+				return in.ImmI, true
+			}
+		}
+	}
+	return 0, false
+}
+
 func (e *x64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 	for i := range blk.Insts {
 		if i == skipCmp || i == skipNot {
@@ -2396,6 +2414,31 @@ func (e *x64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 			e.storeG(loc, amd64.RAX)
 		case ir.OpModI:
 			l := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
+			if k, ok := e.constInt(blk, in.Args[1]); ok && k > 0 {
+				if k == 1 {
+					e.a.XORL(amd64.RAX, amd64.RAX)
+					e.storeG(loc, amd64.RAX)
+					break
+				}
+				if l != amd64.RAX {
+					e.a.MOVQ(amd64.RAX, l)
+				}
+				if (k & (k - 1)) == 0 {
+					e.a.MOVImm64(amd64.RCX, uint64(k-1))
+					e.a.ANDQ(amd64.RAX, amd64.RCX)
+					e.storeG(loc, amd64.RAX)
+					break
+				}
+				e.a.MOVImm64(amd64.RCX, uint64(k))
+				e.a.CQO()
+				e.a.IDIVQ(amd64.RCX) // RDX = truncated rem in [-(k-1), k-1]
+				e.a.MOVQ(amd64.RAX, amd64.RDX)
+				e.a.ADDQ(amd64.RAX, amd64.RCX)
+				e.a.TESTQ(amd64.RDX, amd64.RDX)
+				e.a.CMOVQ(amd64.L, amd64.RDX, amd64.RAX)
+				e.storeG(loc, amd64.RDX)
+				break
+			}
 			r := e.loadG(e.alloc.ValLoc[in.Args[1]], amd64.RCX)
 			if r != amd64.RCX {
 				e.a.MOVQ(amd64.RCX, r)

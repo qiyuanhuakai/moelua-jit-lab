@@ -1008,6 +1008,28 @@ func (c *x64Baseline) emitPowK(ipc int, w bytecode.Instruction) {
 	c.a.JMP(c.pcLabels[ipc+2])
 }
 
+// emitIntFloorModPosConstRAX computes Lua 5.5 floor(RAX % k) into RAX for compile-time k > 0.
+// Clobbers RCX, RDX. INT64_MIN % k never traps because k != -1 and k != 0.
+func (c *x64Baseline) emitIntFloorModPosConstRAX(k int64) {
+	if k == 1 {
+		c.a.XORL(amd64.RAX, amd64.RAX)
+		return
+	}
+	if (k & (k - 1)) == 0 {
+		c.a.MOVImm64(amd64.RCX, uint64(k-1))
+		c.a.ANDQ(amd64.RAX, amd64.RCX)
+		return
+	}
+	c.a.MOVImm64(amd64.RCX, uint64(k))
+	c.a.CQO()
+	c.a.IDIVQ(amd64.RCX) // RDX = truncated rem in [-(k-1), k-1]
+	c.a.MOVQ(amd64.RAX, amd64.RDX)
+	c.a.ADDQ(amd64.RAX, amd64.RCX) // RAX = rem + k
+	c.a.TESTQ(amd64.RDX, amd64.RDX)
+	c.a.CMOVQ(amd64.L, amd64.RDX, amd64.RAX)
+	c.a.MOVQ(amd64.RAX, amd64.RDX)
+}
+
 func (c *x64Baseline) emitArithK(ipc int, w bytecode.Instruction) {
 	op := w.Op()
 	a := w.A()
@@ -1021,18 +1043,22 @@ func (c *x64Baseline) emitArithK(ipc int, w bytecode.Instruction) {
 		lFloat := c.a.NewLabel()
 		c.a.TESTQ(amd64.RDX, amd64.RDX)
 		c.a.JCC(amd64.NE, lFloat)
-		c.a.MOVImm64(amd64.RCX, uint64(kc.Int))
-		switch op {
-		case bytecode.OP_ADDK:
-			c.a.ADDQ(amd64.RAX, amd64.RCX)
-		case bytecode.OP_SUBK:
-			c.a.SUBQ(amd64.RAX, amd64.RCX)
-		case bytecode.OP_MULK:
-			c.a.IMULQ(amd64.RAX, amd64.RCX)
-		case bytecode.OP_IDIVK:
-			c.emitIntFloorDivRAX(ipc, amd64.RCX)
-		case bytecode.OP_MODK:
-			c.emitIntFloorModRAX(ipc, amd64.RCX)
+		if op == bytecode.OP_MODK && kc.Int > 0 {
+			c.emitIntFloorModPosConstRAX(kc.Int)
+		} else {
+			c.a.MOVImm64(amd64.RCX, uint64(kc.Int))
+			switch op {
+			case bytecode.OP_ADDK:
+				c.a.ADDQ(amd64.RAX, amd64.RCX)
+			case bytecode.OP_SUBK:
+				c.a.SUBQ(amd64.RAX, amd64.RCX)
+			case bytecode.OP_MULK:
+				c.a.IMULQ(amd64.RAX, amd64.RCX)
+			case bytecode.OP_IDIVK:
+				c.emitIntFloorDivRAX(ipc, amd64.RCX)
+			case bytecode.OP_MODK:
+				c.emitIntFloorModRAX(ipc, amd64.RCX)
+			}
 		}
 		c.storeRegTagImm(a, amd64.RAX, int32(tagInt))
 		c.a.JMP(c.pcLabels[ipc+2])

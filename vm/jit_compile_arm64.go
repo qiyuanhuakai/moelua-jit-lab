@@ -989,6 +989,26 @@ func (c *a64Baseline) emitPowK(ipc int, w bytecode.Instruction) {
 	c.a.B(c.pcLabels[ipc+2])
 }
 
+// emitIntFloorModPosConstTo writes Lua 5.5 floor(lhs % k) into dst for compile-time k > 0.
+// dst must be distinct from lhs; kReg and tmp are scratch distinct from lhs and dst.
+func (c *a64Baseline) emitIntFloorModPosConstTo(dst, lhs, kReg, tmp arm64.Reg, k int64) {
+	if k == 1 {
+		c.a.MOVZ(dst, 0, 0)
+		return
+	}
+	if (k & (k - 1)) == 0 {
+		c.a.MOVImm64(kReg, uint64(k-1))
+		c.a.AND(dst, lhs, kReg)
+		return
+	}
+	c.a.MOVImm64(kReg, uint64(k))
+	c.a.SDIV(tmp, lhs, kReg)
+	c.a.MSUB(dst, tmp, kReg, lhs) // dst = truncated rem in [-(k-1), k-1]
+	c.a.ADD(tmp, dst, kReg)        // tmp = rem + k
+	c.a.CMPImm(dst, 0)
+	c.a.CSEL(dst, tmp, dst, arm64.LT)
+}
+
 func (c *a64Baseline) emitArithK(ipc int, w bytecode.Instruction) {
 	op := w.Op()
 	a := w.A()
@@ -1001,18 +1021,22 @@ func (c *a64Baseline) emitArithK(ipc int, w bytecode.Instruction) {
 	if kc.Kind == bytecode.ConstInt && op != bytecode.OP_DIVK {
 		lFloat := c.a.NewLabel()
 		c.a.CBNZ(arm64.X1, lFloat)
-		c.a.MOVImm64(arm64.X2, uint64(kc.Int))
-		switch op {
-		case bytecode.OP_ADDK:
-			c.a.ADD(arm64.X3, arm64.X0, arm64.X2)
-		case bytecode.OP_SUBK:
-			c.a.SUB(arm64.X3, arm64.X0, arm64.X2)
-		case bytecode.OP_MULK:
-			c.a.MUL(arm64.X3, arm64.X0, arm64.X2)
-		case bytecode.OP_IDIVK:
-			c.emitIntFloorDivTo(ipc, arm64.X3, arm64.X0, arm64.X2, arm64.X4)
-		case bytecode.OP_MODK:
-			c.emitIntFloorModTo(ipc, arm64.X3, arm64.X0, arm64.X2, arm64.X4)
+		if op == bytecode.OP_MODK && kc.Int > 0 {
+			c.emitIntFloorModPosConstTo(arm64.X3, arm64.X0, arm64.X2, arm64.X4, kc.Int)
+		} else {
+			c.a.MOVImm64(arm64.X2, uint64(kc.Int))
+			switch op {
+			case bytecode.OP_ADDK:
+				c.a.ADD(arm64.X3, arm64.X0, arm64.X2)
+			case bytecode.OP_SUBK:
+				c.a.SUB(arm64.X3, arm64.X0, arm64.X2)
+			case bytecode.OP_MULK:
+				c.a.MUL(arm64.X3, arm64.X0, arm64.X2)
+			case bytecode.OP_IDIVK:
+				c.emitIntFloorDivTo(ipc, arm64.X3, arm64.X0, arm64.X2, arm64.X4)
+			case bytecode.OP_MODK:
+				c.emitIntFloorModTo(ipc, arm64.X3, arm64.X0, arm64.X2, arm64.X4)
+			}
 		}
 		c.storeReg(a, arm64.X3, arm64.XZR)
 		c.a.B(c.pcLabels[ipc+2])
