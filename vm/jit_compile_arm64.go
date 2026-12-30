@@ -2958,15 +2958,18 @@ func (c *a64Baseline) emitRawAllocInline(failLbl arm64.Label, cls uint8, need in
 }
 
 // emitUnlinkHeadAvailImm unlinks an exhausted head page (meta) of arena.classAvail[cls]
-// assuming nextReg = meta.nextAvail != 0 and meta.prevAvail == 0.
+// assuming nextReg = meta.nextAvail (may be 0) and meta.prevAvail == 0.
 // Preserves meta, arenaReg, nextReg; clobbers tmp1, tmp2.
 func (c *a64Baseline) emitUnlinkHeadAvailImm(cls uint8, meta, arenaReg, nextReg, tmp1, tmp2 arm64.Reg) {
 	c.a.STRW(nextReg, arenaReg, arena.JITOffArenaClassAvail+int32(cls)*4)
+	lNoNext := c.a.NewLabel()
+	c.a.CBZ(nextReg, lNoNext)
 	c.a.MOVZ(tmp1, uint16(arena.JITPageMetaSize), 0)
 	c.a.MUL(tmp1, nextReg, tmp1)
 	c.a.LDR(tmp2, a64Ctx, jitCtxPageMeta)
 	c.a.ADD(tmp1, tmp1, tmp2)
 	c.a.STRW(arm64.XZR, tmp1, arena.JITOffMetaPrevAvail)
+	c.a.Bind(lNoNext)
 	c.a.STRW(arm64.XZR, meta, arena.JITOffMetaNextAvail)
 	c.a.STRB(arm64.XZR, meta, arena.JITOffMetaInAvail)
 }
@@ -2993,9 +2996,8 @@ func (c *a64Baseline) emitSlabAllocInline(ipc int, cls uint8, need int, words ui
 	c.a.LDRH(arm64.X10, arm64.X5, arena.JITOffMetaCapWords)
 	c.a.CMPW(arm64.X8, arm64.X10)
 	c.a.BCond(arm64.LS, lFreeOK)
-	// Exhausted head page: unlink inline only if nextAvail != 0.
+	// Exhausted head page: unlink inline (handles nextAvail == 0).
 	c.a.LDRW(arm64.X10, arm64.X5, arena.JITOffMetaNextAvail)
-	c.a.CBZ(arm64.X10, c.cold(ipc))
 	c.emitUnlinkHeadAvailImm(cls, arm64.X5, arm64.X2, arm64.X10, arm64.X11, arm64.X15)
 	c.a.Bind(lFreeOK)
 	c.a.STRW(arm64.X9, arm64.X5, arena.JITOffMetaFreeHead)
@@ -3013,7 +3015,6 @@ func (c *a64Baseline) emitSlabAllocInline(ipc int, cls uint8, need int, words ui
 	c.a.CMPW(arm64.X9, arm64.X10)
 	c.a.BCond(arm64.HI, c.cold(ipc))
 	c.a.LDRW(arm64.X10, arm64.X5, arena.JITOffMetaNextAvail)
-	c.a.CBZ(arm64.X10, c.cold(ipc))
 	c.emitUnlinkHeadAvailImm(cls, arm64.X5, arm64.X2, arm64.X10, arm64.X11, arm64.X15)
 	c.a.Bind(lBumpOK)
 	c.a.ADDImm(arm64.X9, arm64.X8, uint32(words))
@@ -3369,9 +3370,8 @@ func (c *a64Baseline) emitNewTblSmallHelper() {
 	c.a.LDRH(arm64.X10, arm64.X5, arena.JITOffMetaCapWords)
 	c.a.CMP(arm64.X9, arm64.X10)
 	c.a.BCond(arm64.LS, lFreeOK)
-	// Exhausted head page: unlink inline only if nextAvail != 0.
+	// Exhausted head page: unlink inline (handles nextAvail == 0).
 	c.a.LDRW(arm64.X10, arm64.X5, arena.JITOffMetaNextAvail)
-	c.a.CBZ(arm64.X10, lFail)
 	c.emitUnlinkHeadAvailImm(tblCls, arm64.X5, arm64.X2, arm64.X10, arm64.X11, arm64.X12)
 	c.a.Bind(lFreeOK)
 	c.a.STRW(arm64.X8, arm64.X5, arena.JITOffMetaFreeHead)
@@ -3389,7 +3389,6 @@ func (c *a64Baseline) emitNewTblSmallHelper() {
 	c.a.CMP(arm64.X9, arm64.X10)
 	c.a.BCond(arm64.HI, lFail)
 	c.a.LDRW(arm64.X10, arm64.X5, arena.JITOffMetaNextAvail)
-	c.a.CBZ(arm64.X10, lFail)
 	c.emitUnlinkHeadAvailImm(tblCls, arm64.X5, arm64.X2, arm64.X10, arm64.X11, arm64.X12)
 	c.a.Bind(lBumpOK)
 	c.a.ADDImm(arm64.X9, arm64.X8, uint32(tblWords))
@@ -3518,9 +3517,6 @@ func (c *a64Baseline) emitNewTblBufHelper() {
 	c.a.ADDImm(arm64.X9, arm64.X9, uint32(tblWords))
 	c.a.LDRH(arm64.X10, arm64.X5, arena.JITOffMetaCapWords)
 	c.a.CMP(arm64.X9, arm64.X10)
-	c.a.BCond(arm64.LS, lChk1OK)
-	c.a.LDRW(arm64.X10, arm64.X5, arena.JITOffMetaNextAvail)
-	c.a.CBZ(arm64.X10, lFail)
 	c.a.B(lChk1OK)
 	c.a.Bind(lChk1Bump)
 	c.a.LDRH(arm64.X8, arm64.X5, arena.JITOffMetaBumpOff)
@@ -3531,8 +3527,6 @@ func (c *a64Baseline) emitNewTblBufHelper() {
 	c.a.ADDImm(arm64.X9, arm64.X8, uint32(tblWords))
 	c.a.CMP(arm64.X9, arm64.X10)
 	c.a.BCond(arm64.HI, lFail)
-	c.a.LDRW(arm64.X10, arm64.X5, arena.JITOffMetaNextAvail)
-	c.a.CBZ(arm64.X10, lFail)
 	c.a.Bind(lChk1OK)
 
 	// Pre-check page 2 (bufCls, meta2 in X7).
@@ -3555,9 +3549,6 @@ func (c *a64Baseline) emitNewTblBufHelper() {
 	c.a.ADD(arm64.X9, arm64.X9, arm64.X11)
 	c.a.LDRH(arm64.X10, arm64.X7, arena.JITOffMetaCapWords)
 	c.a.CMP(arm64.X9, arm64.X10)
-	c.a.BCond(arm64.LS, lPreOK)
-	c.a.LDRW(arm64.X10, arm64.X7, arena.JITOffMetaNextAvail)
-	c.a.CBZ(arm64.X10, lFail)
 	c.a.B(lPreOK)
 	c.a.Bind(lChk2Bump)
 	c.a.LDRH(arm64.X8, arm64.X7, arena.JITOffMetaBumpOff)
@@ -3570,8 +3561,6 @@ func (c *a64Baseline) emitNewTblBufHelper() {
 	c.a.ADD(arm64.X9, arm64.X8, arm64.X11)
 	c.a.CMP(arm64.X9, arm64.X10)
 	c.a.BCond(arm64.HI, lFail)
-	c.a.LDRW(arm64.X10, arm64.X7, arena.JITOffMetaNextAvail)
-	c.a.CBZ(arm64.X10, lFail)
 
 	c.a.Bind(lPreOK)
 	// Commit Table allocation (X0 = tblRef, X8 = wordOff1).
@@ -3658,10 +3647,13 @@ func (c *a64Baseline) emitNewTblBufHelper() {
 	c.a.ADDImm(arm64.X12, arm64.X2, uint32(arena.JITOffArenaClassAvail))
 	c.a.ADDShift(arm64.X12, arm64.X12, arm64.X11, arm64.ShiftLSL, 2)
 	c.a.STRW(arm64.X10, arm64.X12, 0)
+	lB2NoNext := c.a.NewLabel()
+	c.a.CBZ(arm64.X10, lB2NoNext)
 	c.a.MOVZ(arm64.X11, uint16(arena.JITPageMetaSize), 0)
 	c.a.MUL(arm64.X11, arm64.X10, arm64.X11)
 	c.a.ADD(arm64.X11, arm64.X11, arm64.X6)
 	c.a.STRW(arm64.XZR, arm64.X11, arena.JITOffMetaPrevAvail)
+	c.a.Bind(lB2NoNext)
 	c.a.STRW(arm64.XZR, arm64.X5, arena.JITOffMetaNextAvail)
 	c.a.STRB(arm64.XZR, arm64.X5, arena.JITOffMetaInAvail)
 	c.a.Bind(lB2NoUnlink)

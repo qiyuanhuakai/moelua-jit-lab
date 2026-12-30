@@ -3088,13 +3088,17 @@ func (c *x64Baseline) emitRawAllocInline(failLbl amd64.Label, cls uint8, need in
 }
 
 // emitUnlinkHeadAvailImm unlinks an exhausted head page (meta) of arena.classAvail[cls]
-// assuming nextReg = meta.nextAvail != 0 and meta.prevAvail == 0.
+// assuming nextReg = meta.nextAvail (may be 0) and meta.prevAvail == 0.
 // Preserves meta, arenaReg, nextReg; clobbers tmpReg.
 func (c *x64Baseline) emitUnlinkHeadAvailImm(cls uint8, meta, arenaReg, nextReg, tmpReg amd64.Reg) {
 	c.a.MOVLStore(amd64.BaseDisp(arenaReg, arena.JITOffArenaClassAvail+int32(cls)*4), nextReg)
+	lNoNext := c.a.NewLabel()
+	c.a.TESTL(nextReg, nextReg)
+	c.a.JCC(amd64.E, lNoNext)
 	c.a.IMULQImm(tmpReg, nextReg, arena.JITPageMetaSize)
 	c.a.ADDQMem(tmpReg, amd64.BaseDisp(x64Ctx, jitCtxPageMeta))
 	c.a.MOVLStoreImm32(amd64.BaseDisp(tmpReg, arena.JITOffMetaPrevAvail), 0)
+	c.a.Bind(lNoNext)
 	c.a.MOVLStoreImm32(amd64.BaseDisp(meta, arena.JITOffMetaNextAvail), 0)
 	c.a.MOVBStoreImm8(amd64.BaseDisp(meta, arena.JITOffMetaInAvail), 0)
 }
@@ -3122,10 +3126,8 @@ func (c *x64Baseline) emitSlabAllocInline(ipc int, cls uint8, need int, words ui
 	c.a.MOVZXWL(amd64.R11, amd64.BaseDisp(amd64.RDI, arena.JITOffMetaCapWords))
 	c.a.CMPL(amd64.RCX, amd64.R11)
 	c.a.JCC(amd64.BE, lFreeOK)
-	// Exhausted head page: unlink inline only if nextAvail != 0.
+	// Exhausted head page: unlink inline (handles nextAvail == 0).
 	c.a.MOVLLoad(amd64.R9, amd64.BaseDisp(amd64.RDI, arena.JITOffMetaNextAvail))
-	c.a.TESTL(amd64.R9, amd64.R9)
-	c.a.JCC(amd64.E, c.cold(ipc))
 	c.emitUnlinkHeadAvailImm(cls, amd64.RDI, amd64.RSI, amd64.R9, amd64.RCX)
 	c.a.Bind(lFreeOK)
 	c.a.MOVLStore(amd64.BaseDisp(amd64.RDI, arena.JITOffMetaFreeHead), amd64.RDX)
@@ -3144,8 +3146,6 @@ func (c *x64Baseline) emitSlabAllocInline(ipc int, cls uint8, need int, words ui
 	c.a.CMPL(amd64.RCX, amd64.R11)
 	c.a.JCC(amd64.A, c.cold(ipc))
 	c.a.MOVLLoad(amd64.R11, amd64.BaseDisp(amd64.RDI, arena.JITOffMetaNextAvail))
-	c.a.TESTL(amd64.R11, amd64.R11)
-	c.a.JCC(amd64.E, c.cold(ipc))
 	c.emitUnlinkHeadAvailImm(cls, amd64.RDI, amd64.RSI, amd64.R11, amd64.RCX)
 	c.a.Bind(lBumpOK)
 	c.a.LEAQ(amd64.RCX, amd64.BaseDisp(amd64.RDX, int32(words)))
@@ -3513,10 +3513,8 @@ func (c *x64Baseline) emitNewTblSmallHelper() {
 	c.a.MOVZXWL(amd64.R11, amd64.BaseDisp(amd64.RDI, arena.JITOffMetaCapWords))
 	c.a.CMPL(amd64.RCX, amd64.R11)
 	c.a.JCC(amd64.BE, lFreeOK)
-	// Exhausted head page: unlink inline only if nextAvail != 0.
+	// Exhausted head page: unlink inline (handles nextAvail == 0).
 	c.a.MOVLLoad(amd64.R9, amd64.BaseDisp(amd64.RDI, arena.JITOffMetaNextAvail))
-	c.a.TESTL(amd64.R9, amd64.R9)
-	c.a.JCC(amd64.E, lFail)
 	c.emitUnlinkHeadAvailImm(tblCls, amd64.RDI, amd64.RSI, amd64.R9, amd64.RCX)
 	c.a.Bind(lFreeOK)
 	c.a.MOVLStore(amd64.BaseDisp(amd64.RDI, arena.JITOffMetaFreeHead), amd64.RDX)
@@ -3535,8 +3533,6 @@ func (c *x64Baseline) emitNewTblSmallHelper() {
 	c.a.CMPL(amd64.RCX, amd64.R11)
 	c.a.JCC(amd64.A, lFail)
 	c.a.MOVLLoad(amd64.R11, amd64.BaseDisp(amd64.RDI, arena.JITOffMetaNextAvail))
-	c.a.TESTL(amd64.R11, amd64.R11)
-	c.a.JCC(amd64.E, lFail)
 	c.emitUnlinkHeadAvailImm(tblCls, amd64.RDI, amd64.RSI, amd64.R11, amd64.RCX)
 	c.a.Bind(lBumpOK)
 	c.a.LEAQ(amd64.RCX, amd64.BaseDisp(amd64.RDX, int32(tblWords)))
@@ -3668,9 +3664,6 @@ func (c *x64Baseline) emitNewTblBufHelper() {
 	c.a.ADDLImm(amd64.RCX, int32(tblWords))
 	c.a.MOVZXWL(amd64.R11, amd64.BaseDisp(amd64.RDI, arena.JITOffMetaCapWords))
 	c.a.CMPL(amd64.RCX, amd64.R11)
-	c.a.JCC(amd64.BE, lChk1OK)
-	c.a.CMPLMemImm(amd64.BaseDisp(amd64.RDI, arena.JITOffMetaNextAvail), 0)
-	c.a.JCC(amd64.E, lFail)
 	c.a.JMP(lChk1OK)
 	c.a.Bind(lChk1Bump)
 	c.a.MOVZXWL(amd64.RDX, amd64.BaseDisp(amd64.RDI, arena.JITOffMetaBumpOff))
@@ -3681,8 +3674,6 @@ func (c *x64Baseline) emitNewTblBufHelper() {
 	c.a.LEAQ(amd64.RCX, amd64.BaseDisp(amd64.RDX, int32(tblWords)))
 	c.a.CMPL(amd64.RCX, amd64.R11)
 	c.a.JCC(amd64.A, lFail)
-	c.a.CMPLMemImm(amd64.BaseDisp(amd64.RDI, arena.JITOffMetaNextAvail), 0)
-	c.a.JCC(amd64.E, lFail)
 	c.a.Bind(lChk1OK)
 
 	// Pre-check page 2 (bufCls, meta2 in R10).
@@ -3705,9 +3696,6 @@ func (c *x64Baseline) emitNewTblBufHelper() {
 	c.a.ADDL(amd64.RCX, amd64.RAX)
 	c.a.MOVZXWL(amd64.R11, amd64.BaseDisp(amd64.R10, arena.JITOffMetaCapWords))
 	c.a.CMPL(amd64.RCX, amd64.R11)
-	c.a.JCC(amd64.BE, lPreOK)
-	c.a.CMPLMemImm(amd64.BaseDisp(amd64.R10, arena.JITOffMetaNextAvail), 0)
-	c.a.JCC(amd64.E, lFail)
 	c.a.JMP(lPreOK)
 	c.a.Bind(lChk2Bump)
 	c.a.MOVZXWL(amd64.RAX, amd64.BaseDisp(amd64.R10, arena.JITOffMetaBumpOff))
@@ -3719,8 +3707,6 @@ func (c *x64Baseline) emitNewTblBufHelper() {
 	c.a.ADDL(amd64.RAX, amd64.RDX)
 	c.a.CMPL(amd64.RAX, amd64.RCX)
 	c.a.JCC(amd64.A, lFail)
-	c.a.CMPLMemImm(amd64.BaseDisp(amd64.R10, arena.JITOffMetaNextAvail), 0)
-	c.a.JCC(amd64.E, lFail)
 
 	c.a.Bind(lPreOK)
 	// Commit Table allocation on meta1 (RDI, pid1 in R9) -> RAX = tblRef, RDX = wordOff1.
@@ -3812,9 +3798,13 @@ func (c *x64Baseline) emitNewTblBufHelper() {
 	c.a.MOVLLoad(amd64.R9, amd64.BaseDisp(amd64.RDI, arena.JITOffMetaNextAvail))
 	c.a.MOVZXBL(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+0))
 	c.a.MOVLStore(amd64.Indexed(amd64.RSI, amd64.RCX, 4, arena.JITOffArenaClassAvail), amd64.R9)
+	lB2NoNext := c.a.NewLabel()
+	c.a.TESTL(amd64.R9, amd64.R9)
+	c.a.JCC(amd64.E, lB2NoNext)
 	c.a.IMULQImm(amd64.RCX, amd64.R9, arena.JITPageMetaSize)
 	c.a.ADDQMem(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxPageMeta))
 	c.a.MOVLStoreImm32(amd64.BaseDisp(amd64.RCX, arena.JITOffMetaPrevAvail), 0)
+	c.a.Bind(lB2NoNext)
 	c.a.MOVLStoreImm32(amd64.BaseDisp(amd64.RDI, arena.JITOffMetaNextAvail), 0)
 	c.a.MOVBStoreImm8(amd64.BaseDisp(amd64.RDI, arena.JITOffMetaInAvail), 0)
 	c.a.Bind(lB2NoUnlink)
