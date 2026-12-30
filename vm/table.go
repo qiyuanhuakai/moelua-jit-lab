@@ -852,21 +852,36 @@ func (t *Table) resizeTable(s *State, recomputeArr bool, newArrCap uint32, newHa
 		} else {
 			isTyped := OptimizeEnabled && (oldArrKind == arrInt || oldArrKind == arrFloat || oldArrKind == arrBool)
 			canKeepTyped := isTyped && !hasIncomingArrKeys && newArrCap >= oldArrLen
-			if oldArrRef != arena.NullRef && newArrCap == oldArrCap && (!isTyped || canKeepTyped) {
+			var appendKind arrKind
+			if OptimizeEnabled && !hashHasArrKeys && keyInArr && keyArrIdx == oldArrLen && newArrCap > oldArrLen && !val.IsNil() {
+				switch {
+				case val.IsInt() && (oldArrKind == arrEmpty || oldArrKind == arrInt):
+					appendKind = arrInt
+				case val.IsFloat() && (oldArrKind == arrEmpty || oldArrKind == arrFloat):
+					appendKind = arrFloat
+				case val.IsBool() && (oldArrKind == arrEmpty || oldArrKind == arrBool):
+					appendKind = arrBool
+				}
+			}
+			canKeepOrAppendTyped := canKeepTyped || (appendKind != arrEmpty && oldArrKind == appendKind)
+			if oldArrRef != arena.NullRef && newArrCap == oldArrCap && (!isTyped || canKeepOrAppendTyped) {
 				arrAction = arrActionKeep
 				newArrKind = oldArrKind
 			} else {
 				arrAction = arrActionAlloc
 				if canKeepTyped {
 					newArrKind = oldArrKind
-					switch oldArrKind {
-					case arrInt, arrFloat:
-						arrElemSize = 8
-					case arrBool:
-						arrElemSize = 1
-					}
+				} else if appendKind != arrEmpty {
+					newArrKind = appendKind
 				} else {
 					newArrKind = arrGeneric
+				}
+				switch newArrKind {
+				case arrInt, arrFloat:
+					arrElemSize = 8
+				case arrBool:
+					arrElemSize = 1
+				default:
 					arrElemSize = 16
 				}
 			}
@@ -1007,16 +1022,18 @@ func (t *Table) resizeTable(s *State, recomputeArr bool, newArrCap uint32, newHa
 		t.arrKind = arrEmpty
 	case arrActionAlloc:
 		if newArrKind != arrGeneric {
-			switch newArrKind {
-			case arrInt:
-				copy(arena.SliceFast[int64](s.arena, newArrRef, 0, int(newArrCap)),
-					arena.SliceFast[int64](s.arena, oldArrRef, 0, int(oldArrLen)))
-			case arrFloat:
-				copy(arena.SliceFast[float64](s.arena, newArrRef, 0, int(newArrCap)),
-					arena.SliceFast[float64](s.arena, oldArrRef, 0, int(oldArrLen)))
-			case arrBool:
-				copy(arena.SliceFast[bool](s.arena, newArrRef, 0, int(newArrCap)),
-					arena.SliceFast[bool](s.arena, oldArrRef, 0, int(oldArrLen)))
+			if oldArrRef != arena.NullRef && oldArrLen > 0 {
+				switch newArrKind {
+				case arrInt:
+					copy(arena.SliceFast[int64](s.arena, newArrRef, 0, int(newArrCap)),
+						arena.SliceFast[int64](s.arena, oldArrRef, 0, int(oldArrLen)))
+				case arrFloat:
+					copy(arena.SliceFast[float64](s.arena, newArrRef, 0, int(newArrCap)),
+						arena.SliceFast[float64](s.arena, oldArrRef, 0, int(oldArrLen)))
+				case arrBool:
+					copy(arena.SliceFast[bool](s.arena, newArrRef, 0, int(newArrCap)),
+						arena.SliceFast[bool](s.arena, oldArrRef, 0, int(oldArrLen)))
+				}
 			}
 			if oldArrRef != arena.NullRef {
 				s.arena.Free(oldArrRef)
@@ -1095,8 +1112,20 @@ func (t *Table) resizeTable(s *State, recomputeArr bool, newArrCap uint32, newHa
 	// Insert the extra (key, val) entry when called from rehash (key is nil for pure resizeArray).
 	if !key.IsNil() {
 		if keyInArr {
-			t.putGenericArrAt(s.arena, keyArrIdx, val)
-			s.tableBarrier(t, val)
+			if OptimizeEnabled && newArrKind != arrGeneric {
+				t.arrLen = keyArrIdx + 1
+				switch newArrKind {
+				case arrInt:
+					t.setArrIntAt(s.arena, uint64(keyArrIdx), val.Int())
+				case arrFloat:
+					t.setArrFloatAt(s.arena, uint64(keyArrIdx), val.Float())
+				case arrBool:
+					t.setArrBoolAt(s.arena, uint64(keyArrIdx), val.IsTrue())
+				}
+			} else {
+				t.putGenericArrAt(s.arena, keyArrIdx, val)
+				s.tableBarrier(t, val)
+			}
 		} else {
 			t.insertKeyChecked(s, key, val)
 		}
