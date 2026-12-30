@@ -258,3 +258,139 @@ return t
 		}
 	})
 }
+
+func TestJITSetFieldNilAndPolyBarrierParity(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+	}{
+		{
+			name: "empty_table_nil_noop_and_meta",
+			src: `
+local log = {}
+local mt = {
+  __newindex = function(tbl, k, v)
+    log[#log + 1] = k .. "=" .. type(v)
+    rawset(tbl, k, v)
+  end,
+}
+local function setx(t, v)
+  t.x = v
+end
+local a = {}
+for i = 1, 20 do setx(a, nil) end
+local b = setmetatable({}, mt)
+setx(b, nil)
+setx(b, 42)
+return tostring(a.x == nil) .. "|" .. tostring(b.x) .. "|" .. table.concat(log, ",")
+`,
+		},
+		{
+			name: "poly_6_shapes_nil_overwrite_and_gc_barrier",
+			src: `
+local function setx(t, v)
+  t.x = v
+end
+collectgarbage("collect")
+local objs = {
+  { a = 1, x = 1 },
+  { b = 1, x = 2 },
+  { c = 1, x = 3 },
+  { d = 1, x = 4 },
+  { e = 1, x = 5 },
+  { f = 1, x = 6 },
+}
+local abs = {
+  { g = 1 },
+  { h = 2 },
+}
+local sum = 0
+for round = 1, 120 do
+  if round % 3 == 0 then
+    collectgarbage("step", 4)
+  end
+  for i = 1, #objs do
+    setx(objs[i], nil)
+    setx(objs[i], { v = round + i })
+  end
+  for i = 1, #abs do
+    setx(abs[i], nil)
+  end
+end
+collectgarbage("collect")
+for i = 1, #objs do
+  sum = sum + objs[i].x.v
+end
+for i = 1, #abs do
+  if abs[i].x ~= nil then sum = sum - 9999 end
+end
+return tostring(sum)
+`,
+		},
+		{
+			name: "poly_6_shapes_newindex_on_nil_slot",
+			src: `
+local log = {}
+local mt = {
+  __newindex = function(tbl, k, v)
+    log[#log + 1] = k .. "=" .. tostring(v)
+    rawset(tbl, k, v)
+  end,
+}
+local function setx(t, v)
+  t.x = v
+end
+local objs = {
+  { a = 1, x = 1 },
+  { b = 1, x = 2 },
+  { c = 1, x = 3 },
+  { d = 1, x = 4 },
+  { e = 1, x = 5 },
+  setmetatable({ f = 1, x = 6 }, mt),
+}
+for i = 1, #objs do setx(objs[i], nil) end
+-- Overwriting non-nil slot on objs[6] must NOT trigger __newindex; writing nil again MUST trigger it.
+local before = #log
+setx(objs[6], nil)
+return before .. "|" .. #log .. "|" .. table.concat(log, ",")
+`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := compiler.Compile(tc.name+".lua", tc.src)
+			if err != nil {
+				t.Fatalf("compile: %v", err)
+			}
+			run := func(jit bool) string {
+				s := NewState()
+				defer s.Close()
+				s.SetJITEnabled(jit)
+				if err := s.OpenLibs(LibAll); err != nil {
+					t.Fatalf("OpenLibs: %v", err)
+				}
+				cl, err := s.loadProto(p, false, NilValue(), false)
+				if err != nil {
+					t.Fatalf("loadProto: %v", err)
+				}
+				res, err := s.Call(ClosureValue(cl))
+				if err != nil {
+					t.Fatalf("Call(jit=%v): %v", jit, err)
+				}
+				if len(res) != 1 || !res[0].IsString() {
+					t.Fatalf("Call(jit=%v) unexpected result: %v", jit, res)
+				}
+				return s.strVal(res[0])
+			}
+			want := run(false)
+			got := run(true)
+			if got != want {
+				t.Fatalf("mismatch:\n  jit:    %q\n  interp: %q", got, want)
+			}
+			if puc, ok := runPUCSetTable(t, tc.src); ok && got != puc {
+				t.Fatalf("PUC 5.5.1 mismatch:\n  jit: %q\n  puc: %q", got, puc)
+			}
+		})
+	}
+}
