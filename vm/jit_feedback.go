@@ -844,6 +844,40 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 										continue
 									}
 								}
+							} else if hasTarget && target.tag == tagStaticNative &&
+								s.natives.errorIdx != 0 &&
+								target == staticNativeValue(uint32(s.natives.errorIdx)) &&
+								(w.C() == 1 || w.C() == 2) && (w.B() == 2 || w.B() == 3) {
+								if fb.IntrinsicCalls == nil {
+									fb.IntrinsicCalls = make(map[int]ir.IntrinsicCall, 4)
+								}
+								srcIdx := int(cur)
+								if foundUV {
+									srcIdx = uvIdx
+								}
+								fb.IntrinsicCalls[pc] = ir.IntrinsicCall{
+									Kind:        ir.IntrinsicPCallError,
+									FromLocal:   !foundUV,
+									HasTabUp:    hasTabUp,
+									SrcIdx:      srcIdx,
+									TabUpICSlot: tabUpICSlot,
+								}
+								if fb.InlineCalls == nil {
+									fb.InlineCalls = make(map[int]*ir.InlineTarget, 4)
+								}
+								it := &ir.InlineTarget{
+									IsPCall:      true,
+									IsPCallError: true,
+								}
+								if fFromUV {
+									it.FromUpval = true
+									it.UpvalIdx = uint8(fUVIdx)
+								} else {
+									it.FromLocal = true
+									it.LocalSlot = fCur
+								}
+								fb.InlineCalls[pc] = it
+								continue
 							}
 						}
 					}

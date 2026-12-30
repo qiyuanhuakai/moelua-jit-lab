@@ -1245,6 +1245,20 @@ func (b *loopBuilder) isSupportedCall(pc int, a uint8, bArg int) bool {
 		if b.fb != nil {
 			if tgt, ok := b.fb.InlineCalls[pc]; ok && tgt != nil {
 				if tgt.IsPCall {
+					if tgt.IsPCallError {
+						if bArg != 2 && bArg != 3 {
+							return false
+						}
+						if tgt.FromLocal {
+							if b.written[tgt.LocalSlot] {
+								return false
+							}
+						} else if !tgt.FromUpval {
+							return false
+						}
+						ic, ok := b.fb.IntrinsicCalls[pc]
+						return ok && ic.Kind == IntrinsicPCallError && (!ic.FromLocal || !b.written[uint8(ic.SrcIdx)])
+					}
 					if !CanInlinePurePCallLeafForCall(tgt.Proto, 1) ||
 						tgt.NumParams > 3 || bArg < 2+tgt.NumParams || bArg-2 > 3 {
 						return false
@@ -1280,6 +1294,20 @@ func (b *loopBuilder) isSupportedCall(pc int, a uint8, bArg int) bool {
 		if tgt, ok := b.fb.InlineCalls[pc]; ok && tgt != nil {
 			if tgt.IsPCall {
 				cArg := b.code[pc].C()
+				if tgt.IsPCallError {
+					if (cArg != 1 && cArg != 2) || (bArg != 2 && bArg != 3) {
+						return false
+					}
+					if tgt.FromLocal {
+						if b.written[tgt.LocalSlot] {
+							return false
+						}
+					} else if !tgt.FromUpval {
+						return false
+					}
+					ic, ok := b.fb.IntrinsicCalls[pc]
+					return ok && ic.Kind == IntrinsicPCallError && (!ic.FromLocal || !b.written[uint8(ic.SrcIdx)])
+				}
 				if !CanInlinePurePCallLeafForCall(tgt.Proto, cArg) ||
 					tgt.NumParams > 3 || bArg < 2+tgt.NumParams || bArg-2 > 3 {
 					return false
@@ -2598,6 +2626,9 @@ func (b *loopBuilder) lowerBlock(blk *Block, startPC, endPC int, pcToBlock map[i
 				v := b.emitBody(blk, Inst{Op: OpConstFloat, Type: TFloat, ImmU: math.Float64bits(k.Float), DeoptPC: pc})
 				b.writeSlot(blk, a, v, pc)
 			default:
+				if b.isPCallErrorIgnoredArg(pc, a, endPC) {
+					continue
+				}
 				return false
 			}
 
@@ -3808,7 +3839,40 @@ func (b *loopBuilder) lowerSelf(blk *Block, a, tblSlot uint8, pc int) bool {
 
 func (b *loopBuilder) lowerPurePCallLeaf(blk *Block, a uint8, cArg, pc int, tgt *InlineTarget) bool {
 	ic, ok := b.fb.IntrinsicCalls[pc]
-	if !ok || ic.Kind != IntrinsicPCall {
+	if !ok {
+		return false
+	}
+	if tgt.IsPCallError {
+		if ic.Kind != IntrinsicPCallError || (cArg != 1 && cArg != 2) {
+			return false
+		}
+		if ic.FromLocal {
+			if b.written[uint8(ic.SrcIdx)] {
+				return false
+			}
+			b.emitPre(Inst{Op: OpGuardRegPCall, Type: TInt, Slot: uint8(ic.SrcIdx)})
+		} else if ic.HasTabUp {
+			b.emitPreRaw(Inst{Op: OpGuardTabUpPCall, Type: TInt, UpvalIdx: int16(ic.SrcIdx), AuxIdx: ic.TabUpICSlot, DeoptPC: pc})
+		} else {
+			b.emitPreRaw(Inst{Op: OpGuardUpvalPCall, Type: TInt, UpvalIdx: int16(ic.SrcIdx), AuxIdx: int32(ic.SrcIdx)})
+		}
+		if tgt.FromLocal {
+			if b.written[tgt.LocalSlot] {
+				return false
+			}
+			b.emitPre(Inst{Op: OpGuardRegError, Type: TInt, Slot: tgt.LocalSlot})
+		} else if tgt.FromUpval {
+			b.emitPreRaw(Inst{Op: OpGuardUpvalError, Type: TInt, UpvalIdx: int16(tgt.UpvalIdx), AuxIdx: int32(tgt.UpvalIdx)})
+		} else {
+			return false
+		}
+		if cArg == 2 {
+			okV := b.emitPre(Inst{Op: OpConstBool, Type: TBool, ImmI: 0})
+			b.writeSlot(blk, a, okV, pc)
+		}
+		return true
+	}
+	if ic.Kind != IntrinsicPCall {
 		return false
 	}
 	if ic.FromLocal {
@@ -3888,7 +3952,7 @@ func (b *loopBuilder) lowerPurePCallLeaf(blk *Block, a uint8, cArg, pc int, tgt 
 func (b *loopBuilder) lowerCall(blk *Block, a uint8, bArg, pc int) bool {
 	cArg := b.code[pc].C()
 	if cArg == 1 && b.fb != nil {
-		if tgt, ok := b.fb.InlineCalls[pc]; ok && tgt != nil && tgt.IsPCall && CanInlinePurePCallLeafForCall(tgt.Proto, 1) {
+		if tgt, ok := b.fb.InlineCalls[pc]; ok && tgt != nil && tgt.IsPCall && (tgt.IsPCallError || CanInlinePurePCallLeafForCall(tgt.Proto, 1)) {
 			return b.lowerPurePCallLeaf(blk, a, cArg, pc, tgt)
 		}
 	}
@@ -3973,7 +4037,7 @@ func (b *loopBuilder) lowerCall(blk *Block, a uint8, bArg, pc int) bool {
 
 	// Case 1: Inline tiny pure/closed-upvalue leaf Lua function OR guarded pure pcall(leaf, ...).
 	if b.fb != nil {
-		if tgt, ok := b.fb.InlineCalls[pc]; ok && tgt != nil && tgt.IsPCall && CanInlinePurePCallLeafForCall(tgt.Proto, cArg) {
+		if tgt, ok := b.fb.InlineCalls[pc]; ok && tgt != nil && tgt.IsPCall && (tgt.IsPCallError || CanInlinePurePCallLeafForCall(tgt.Proto, cArg)) {
 			return b.lowerPurePCallLeaf(blk, a, cArg, pc, tgt)
 		}
 		if tgt, ok := b.fb.InlineCalls[pc]; ok && tgt != nil && canInlineLeafProtoTarget(tgt) {
