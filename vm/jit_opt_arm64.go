@@ -1018,6 +1018,20 @@ func (e *a64OptEmit) emitPreheader(fail arm64.Label) {
 				e.c.emitResolveSmall(arm64.X12, arm64.X14, arm64.X15)
 				e.storeG(loc, arm64.X14)
 			}
+		case ir.OpLenTable:
+			e.c.loadReg(int(in.Slot), arm64.X12, arm64.X13)
+			e.a.CMPImm(arm64.X13, uint32(tagTable))
+			e.a.BCond(arm64.NE, fail)
+			e.c.emitResolveSmall(arm64.X12, arm64.X14, arm64.X15)
+			e.a.LDRW(arm64.X13, arm64.X14, jitTblMetaRef)
+			e.a.CBNZ(arm64.X13, fail)
+			e.a.LDRB(arm64.X13, arm64.X14, jitTblFlags)
+			e.c.branchBitSet(arm64.X13, jitTblFlagHashBit, fail)
+			e.c.branchBitSet(arm64.X13, jitTblFlagMayHaveNilBit, fail)
+			if hasLoc {
+				e.a.LDRW(arm64.X12, arm64.X14, jitTblArrLen)
+				e.storeG(loc, arm64.X12)
+			}
 		case ir.OpUnboxBool:
 			e.c.loadReg(int(in.Slot), arm64.X12, arm64.X13)
 			e.a.SUBImm(arm64.X13, arm64.X13, uint32(tagFalse))
@@ -2269,6 +2283,24 @@ func (e *a64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 				r := e.loadG(src, arm64.X12)
 				e.storeG(loc, r)
 			}
+		case ir.OpLenTable:
+			var tblR arm64.Reg
+			if in.NumArgs == 1 {
+				tblR = e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X14)
+			} else {
+				e.c.loadReg(int(in.Slot), arm64.X12, arm64.X13)
+				e.a.CMPImm(arm64.X13, uint32(tagTable))
+				e.a.BCond(arm64.NE, e.deopt)
+				e.c.emitResolveSmall(arm64.X12, arm64.X14, arm64.X15)
+				tblR = arm64.X14
+			}
+			e.a.LDRW(arm64.X13, tblR, jitTblMetaRef)
+			e.a.CBNZ(arm64.X13, e.deopt)
+			e.a.LDRB(arm64.X13, tblR, jitTblFlags)
+			e.c.branchBitSet(arm64.X13, jitTblFlagHashBit, e.deopt)
+			e.c.branchBitSet(arm64.X13, jitTblFlagMayHaveNilBit, e.deopt)
+			e.a.LDRW(arm64.X12, tblR, jitTblArrLen)
+			e.storeG(loc, arm64.X12)
 		case ir.OpNegI:
 			l := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
 			d := e.dstG(loc, arm64.X14)
@@ -4336,7 +4368,7 @@ func canA64Unroll(reg *ir.LoopRegion) int {
 			return 0
 		}
 		switch in.Op {
-		case ir.OpIDivI, ir.OpModI, ir.OpLoadArrTable, ir.OpGuardShape, ir.OpLoadSlotTable, ir.OpGuardValArr, ir.OpGuardSlotTag, ir.OpGuardSlotCalleePro, ir.OpGuardMetaIndexLeaf, ir.OpGuardMetaNewIndexInc, ir.OpNewTableSmall, ir.OpStoreArrTable:
+		case ir.OpIDivI, ir.OpModI, ir.OpLenTable, ir.OpLoadArrTable, ir.OpGuardShape, ir.OpLoadSlotTable, ir.OpGuardValArr, ir.OpGuardSlotTag, ir.OpGuardSlotCalleePro, ir.OpGuardMetaIndexLeaf, ir.OpGuardMetaNewIndexInc, ir.OpNewTableSmall, ir.OpStoreArrTable:
 			return 0
 		case ir.OpLoadSlotFloat, ir.OpLoadSlotNumFloat, ir.OpLoadSlotInt, ir.OpLoadArrInt, ir.OpLoadArrFloat, ir.OpLoadArrGenericFloat, ir.OpLoadArrBool, ir.OpStoreArrInt, ir.OpStoreArrFlt, ir.OpStoreArrGenericFlt, ir.OpStoreArrBool:
 			if !in.BCE {

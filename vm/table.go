@@ -22,6 +22,8 @@ const (
 const (
 	tblFlagIsProtoBit          = 0
 	tblFlagIsProto       uint8 = 1 << tblFlagIsProtoBit
+	tblFlagMayHaveNilBit       = 1
+	tblFlagMayHaveNil    uint8 = 1 << tblFlagMayHaveNilBit
 	tblFlagPkgUpgrading  uint8 = 1 << 2 // LibPackageSafe -> LibPackage upgrade in progress on this table
 	tblFlagHasHashBit          = 3
 	tblFlagHasHash       uint8 = 1 << tblFlagHasHashBit
@@ -746,8 +748,12 @@ func (t *Table) putGenericArrAt(a *arena.Arena, idx uint32, val Value) {
 	if idx >= t.arrLen {
 		if idx > t.arrLen {
 			fillNil(arr[t.arrLen:idx])
+			t.hdr.Flags |= tblFlagMayHaveNil
 		}
 		t.arrLen = idx + 1
+	}
+	if val.IsNil() {
+		t.hdr.Flags |= tblFlagMayHaveNil
 	}
 	arr[idx] = val
 }
@@ -1046,6 +1052,18 @@ func (t *Table) resizeTable(s *State, recomputeArr bool, newArrCap uint32, newHa
 			t.arrLen = curLen
 			t.arrCap = newArrCap
 			t.arrKind = arrGeneric
+			hasNil := false
+			for j := uint32(0); j < curLen; j++ {
+				if newArr[j].IsNil() {
+					hasNil = true
+					break
+				}
+			}
+			if hasNil {
+				t.hdr.Flags |= tblFlagMayHaveNil
+			} else {
+				t.hdr.Flags &^= tblFlagMayHaveNil
+			}
 		}
 	}
 
@@ -2113,6 +2131,10 @@ func (t *Table) writeGenericInCap(s *State, idx int64, val Value) {
 	arr := t.arrValSlice(s.arena)
 	if newLen > oldLen+1 {
 		fillNil(arr[oldLen : newLen-1])
+		t.hdr.Flags |= tblFlagMayHaveNil
+	}
+	if val.IsNil() {
+		t.hdr.Flags |= tblFlagMayHaveNil
 	}
 	arr[idx] = val
 	s.tableBarrier(t, val)
@@ -2377,6 +2399,9 @@ func (t *Table) RawSetInt(s *State, i int64, val Value) {
 			case arrGeneric:
 				n := int64(t.arrLen)
 				if idx < n {
+					if val.IsNil() {
+						t.hdr.Flags |= tblFlagMayHaveNil
+					}
 					*t.arrValPtr(s.arena, uint64(idx)) = val
 					s.tableBarrier(t, val)
 					return
@@ -2447,6 +2472,9 @@ func (t *Table) RawSetInt(s *State, i int64, val Value) {
 	if i >= 1 {
 		idx := i - 1
 		if idx < int64(t.arrLen) {
+			if val.IsNil() {
+				t.hdr.Flags |= tblFlagMayHaveNil
+			}
 			t.arrValSlice(s.arena)[idx] = val
 			s.tableBarrier(t, val)
 			return

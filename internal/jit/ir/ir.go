@@ -92,6 +92,7 @@ const (
 	OpUnboxBool      // Slot = Lua reg; guard tagFalse/tagTrue -> 0/1
 	OpGuardTableArr  // Slot = Lua reg (or UpvalIdx >= 0 if from upval); Type = TArrInt/Float/Bool/Generic; yields arrBase (AuxLen holds arrLen in separate Val)
 	OpLoadArrLen     // Args[0] = OpGuardTableArr ValID; yields arrLen (TInt)
+	OpLenTable       // Slot = Lua reg (or Args[0] = TTable); guards tagTable, metaRef==0, !(hasHash|mayHaveNil); yields exact arrLen (TInt)
 	OpGuardRange     // Args[0] = arrVal, Args[1] = baseOff (NoVal if 0); ImmI = minDelta, ImmI2 = maxDelta (proven safe for entire counted loop!)
 	OpGuardMaskBound // Args[0] = arrVal; ImmI = maxMask; guards arrLen > maxMask in preheader!
 	OpGuardUpvalInt  // AuxIdx = upval idx; guard tagInt

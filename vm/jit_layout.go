@@ -360,6 +360,7 @@ const (
 	jitAgeTouched1       = arena.AgeTouched1
 	jitAgeTouched2       = arena.AgeTouched2
 	jitTblFlagIsProtoBit       = tblFlagIsProtoBit
+	jitTblFlagMayHaveNilBit    = tblFlagMayHaveNilBit
 	jitTblFlagHashBit          = tblFlagHasHashBit
 	jitTblFlagIndexProxyBit    = 4
 	jitTblFlagProxyPoisonedBit = 5
@@ -386,6 +387,8 @@ const (
 	_ = uint((1 << jitMarkBlackBit) - arena.MarkBlack)
 	_ = uint(tblFlagIsProto - (1 << jitTblFlagIsProtoBit))
 	_ = uint((1 << jitTblFlagIsProtoBit) - tblFlagIsProto)
+	_ = uint(tblFlagMayHaveNil - (1 << jitTblFlagMayHaveNilBit))
+	_ = uint((1 << jitTblFlagMayHaveNilBit) - tblFlagMayHaveNil)
 	_ = uint(tblFlagIndexProxy - (1 << jitTblFlagIndexProxyBit))
 	_ = uint((1 << jitTblFlagIndexProxyBit) - tblFlagIndexProxy)
 	_ = uint(tblFlagProxyPoisoned - (1 << jitTblFlagProxyPoisonedBit))

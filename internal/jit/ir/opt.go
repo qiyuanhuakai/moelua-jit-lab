@@ -1364,7 +1364,7 @@ func markWrittenShapes(reg *LoopRegion) {
 
 func canDeoptMidLoop(in *Inst) bool {
 	switch in.Op {
-	case OpLoadArrTable, OpGuardShape, OpLoadSlotTable, OpGuardValArr, OpGuardSlotTag, OpGuardSlotCalleePro, OpGuardDynamicRange, OpGuardDynamicRangeLen, OpGuardNotAlias, OpUnboxStr, OpGuardStrLen, OpLoadStrByte, OpGuardMetaNewIndexInc, OpNewTableSmall:
+	case OpLenTable, OpLoadArrTable, OpGuardShape, OpLoadSlotTable, OpGuardValArr, OpGuardSlotTag, OpGuardSlotCalleePro, OpGuardDynamicRange, OpGuardDynamicRangeLen, OpGuardNotAlias, OpUnboxStr, OpGuardStrLen, OpLoadStrByte, OpGuardMetaNewIndexInc, OpNewTableSmall:
 		return true
 	case OpGuardInnerPoll:
 		return in.ImmI != 0
@@ -1615,7 +1615,7 @@ func isDedupablePreOp(op Op) bool {
 	switch op {
 	case OpConstInt, OpConstFloat, OpConstBool,
 		OpUnboxInt, OpUnboxFloat, OpUnboxNumFloat, OpUnboxBool, OpUnboxTable, OpUnboxStr,
-		OpGuardTableArr, OpLoadArrLen, OpGuardStrLen, OpGuardICAddChain,
+		OpGuardTableArr, OpLoadArrLen, OpLenTable, OpGuardStrLen, OpGuardICAddChain,
 		OpGuardUpvalInt, OpGuardUpvalFlt, OpGuardUpvalSqrt, OpGuardUpvalAbs,
 		OpGuardUpvalStrByte, OpGuardUpvalStrSub, OpGuardUpvalPCall, OpGuardTabUpPCall, OpGuardUpvalError,
 		OpGuardRegSqrt, OpGuardRegAbs, OpGuardRegStrByte, OpGuardRegStrSub, OpGuardRegPCall, OpGuardRegError,

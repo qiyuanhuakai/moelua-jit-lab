@@ -531,7 +531,7 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 		case bytecode.OP_ADDI, bytecode.OP_ADDK, bytecode.OP_SUBK, bytecode.OP_MULK,
 			bytecode.OP_DIVK, bytecode.OP_IDIVK, bytecode.OP_MODK,
 			bytecode.OP_BANDK, bytecode.OP_BORK, bytecode.OP_BXORK,
-			bytecode.OP_SHLI, bytecode.OP_SHRI, bytecode.OP_UNM, bytecode.OP_BNOT, bytecode.OP_NOT:
+			bytecode.OP_SHLI, bytecode.OP_SHRI, bytecode.OP_UNM, bytecode.OP_BNOT, bytecode.OP_NOT, bytecode.OP_LEN:
 			b.readInLoop[uint8(w.B())] = true
 			b.written[a] = true
 		case bytecode.OP_ADD, bytecode.OP_SUB, bytecode.OP_MUL, bytecode.OP_DIV,
@@ -847,6 +847,10 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 				}
 			case bytecode.OP_NOT:
 				if b.mergeSlotType(a, TBool) {
+					changed = true
+				}
+			case bytecode.OP_LEN:
+				if b.mergeSlotType(a, TInt) {
 					changed = true
 				}
 			case bytecode.OP_ADDI, bytecode.OP_UNM:
@@ -2782,6 +2786,36 @@ func (b *loopBuilder) lowerBlock(blk *Block, startPC, endPC int, pcToBlock map[i
 				return false
 			}
 			res := b.emitBody(blk, Inst{Op: OpNotB, Type: TBool, Args: [3]ValID{v, NoVal, NoVal}, NumArgs: 1, DeoptPC: pc})
+			b.writeSlot(blk, a, res, pc)
+
+		case bytecode.OP_LEN:
+			bSlot := uint8(w.B())
+			if b.slotType[bSlot] == TStr {
+				return false
+			}
+			if v, ok := b.curSlot[bSlot]; ok && b.valType(v) == TTable {
+				res := b.emitBody(blk, Inst{Op: OpLenTable, Type: TInt, Args: [3]ValID{v, NoVal, NoVal}, NumArgs: 1, DeoptPC: pc})
+				b.writeSlot(blk, a, res, pc)
+				break
+			}
+			if b.written[bSlot] {
+				return false
+			}
+			mayMutate := false
+			for mpc := b.cand.BodyPC; mpc < b.cand.EndPC; mpc++ {
+				mop := b.code[mpc].Op()
+				if mop == bytecode.OP_SETTABLE || mop == bytecode.OP_SETI ||
+					mop == bytecode.OP_SETUPVAL || mop == bytecode.OP_SETTABUP || mop == bytecode.OP_CALL {
+					mayMutate = true
+					break
+				}
+			}
+			var res ValID
+			if !mayMutate {
+				res = b.emitPreRaw(Inst{Op: OpLenTable, Type: TInt, Slot: bSlot, UpvalIdx: -1, DeoptPC: pc})
+			} else {
+				res = b.emitBody(blk, Inst{Op: OpLenTable, Type: TInt, Slot: bSlot, UpvalIdx: -1, DeoptPC: pc})
+			}
 			b.writeSlot(blk, a, res, pc)
 
 		case bytecode.OP_GETI:

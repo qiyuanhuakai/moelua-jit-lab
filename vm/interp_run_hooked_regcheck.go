@@ -314,6 +314,9 @@ reloadFrame:
 					if !OptimizeEnabled || (!t.isProto() && t.arrKind == arrGeneric) {
 						vp := t.arrValPtr(s.arena, idx)
 						if !vp.IsNil() || !t.hasMeta() {
+							if val.IsNil() {
+								t.hdr.Flags |= tblFlagMayHaveNil
+							}
 							*vp = val
 							s.tableBarrier(t, val)
 							continue
@@ -378,6 +381,9 @@ reloadFrame:
 						if idx < n {
 							vp := t.arrValPtr(s.arena, idx)
 							if !vp.IsNil() || !t.hasMeta() {
+								if val.IsNil() {
+									t.hdr.Flags |= tblFlagMayHaveNil
+								}
 								*vp = val
 								s.tableBarrier(t, val)
 								continue
