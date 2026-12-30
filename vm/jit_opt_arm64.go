@@ -47,14 +47,16 @@ type a64OptLoopRef struct {
 }
 
 type a64OptEmit struct {
-	c       *a64Baseline
-	a       *arm64.Assembler
-	reg     *ir.LoopRegion
-	alloc   *ir.AllocResult
-	ref     *a64OptLoopRef
-	preFail arm64.Label
-	deopt   arm64.Label
-	pollLbl arm64.Label
+	c               *a64Baseline
+	a               *arm64.Assembler
+	reg             *ir.LoopRegion
+	alloc           *ir.AllocResult
+	ref             *a64OptLoopRef
+	preFail         arm64.Label
+	seqNeedGrow     arm64.Label
+	seqAppendActive bool
+	deopt           arm64.Label
+	pollLbl         arm64.Label
 
 	cntVal  ir.ValID
 	stepVal ir.ValID
@@ -162,6 +164,8 @@ func (e *a64OptEmit) emit() {
 func (e *a64OptEmit) emitForIntLoop() {
 	a := int(e.reg.ForBase)
 	e.preFail = e.a.NewLabel()
+	e.seqNeedGrow = e.a.NewLabel()
+	e.seqAppendActive = e.reg.SeqAppend != nil && e.reg.Alg == nil && e.alloc.UsedSpills <= 30
 	lEarlyPreFail := e.a.NewLabel()
 	lBodyFail := e.c.pcLabels[e.reg.BodyPC]
 	e.deopt = e.a.NewLabel()
@@ -286,6 +290,18 @@ func (e *a64OptEmit) emitForIntLoop() {
 	// Convert cnt -> rem = cnt + 1 (total remaining iterations >= 1) in LoopCnt loc.
 	remReg := e.loadG(e.alloc.ValLoc[e.cntVal], arm64.X12)
 	e.a.ADDImm(remReg, remReg, 1)
+	if e.seqAppendActive {
+		// Cap rem to capAvail (optSpill[31]); stash excess in optSpill[31] for Tier-1 grow step.
+		e.a.LDR(arm64.X13, a64Ctx, jitCtxOptSpill+31*8)
+		e.a.MOVImm32(arm64.X14, 0)
+		lNoCap := e.a.NewLabel()
+		e.a.CMP(remReg, arm64.X13)
+		e.a.BCond(arm64.LS, lNoCap)
+		e.a.SUB(arm64.X14, remReg, arm64.X13)
+		e.a.MOV(remReg, arm64.X13)
+		e.a.Bind(lNoCap)
+		e.a.STR(arm64.X14, a64Ctx, jitCtxOptSpill+31*8)
+	}
 	e.storeG(e.alloc.ValLoc[e.cntVal], remReg)
 	skipIter1Mat := e.reg.HasNumFloatInit || hasZeroInitVarA64(e.reg)
 	if skipIter1Mat {
@@ -454,13 +470,34 @@ func (e *a64OptEmit) emitForIntLoop() {
 
 	// Normal loop completion: materialize LiveOut LoopVars -> ExitPC.
 	e.a.Bind(lFinish)
+	if e.seqAppendActive {
+		e.emitSeqAppendCommitLen()
+		e.a.LDR(arm64.X12, a64Ctx, jitCtxOptSpill+31*8)
+		lSeqAllDone := e.a.NewLabel()
+		e.a.CBZ(arm64.X12, lSeqAllDone)
+		e.a.SUBImm(arm64.X12, arm64.X12, 1)
+		e.c.storeReg(a, arm64.X12, arm64.XZR)
+		e.emitStoreForStepAndIdx(a)
+		e.emitMaterializeVars(false)
+		e.a.B(e.c.pcLabels[e.reg.BodyPC])
+		e.a.Bind(lSeqAllDone)
+	}
 	e.emitMaterializeVars(true)
 	e.a.B(e.c.pcLabels[e.reg.ExitPC])
 
 	// Poll safepoint: rem is total remaining (>=1), idx is next iteration's idx.
 	e.a.Bind(e.pollLbl)
+	if e.seqAppendActive {
+		e.emitSeqAppendCommitLen()
+	}
 	remP := e.loadG(e.alloc.ValLoc[e.cntVal], arm64.X12)
-	e.a.SUBImm(arm64.X12, remP, 1) // R[A] = rem - 1
+	if e.seqAppendActive {
+		e.a.LDR(arm64.X13, a64Ctx, jitCtxOptSpill+31*8)
+		e.a.ADD(arm64.X12, remP, arm64.X13)
+		e.a.SUBImm(arm64.X12, arm64.X12, 1)
+	} else {
+		e.a.SUBImm(arm64.X12, remP, 1) // R[A] = rem - 1
+	}
 	e.c.storeReg(a, arm64.X12, arm64.XZR)
 	e.emitStoreForStepAndIdx(a)
 	e.emitMaterializeVars(false)
@@ -469,6 +506,9 @@ func (e *a64OptEmit) emitForIntLoop() {
 	// Mid-loop deopt (guaranteed before any mutation in current iteration!):
 	// totalRem = rem + outerRem; replay iteration cleanly in baseline at BodyPC.
 	e.a.Bind(e.deopt)
+	if e.seqAppendActive {
+		e.emitSeqAppendCommitLen()
+	}
 	if useBlockedFor {
 		e.a.MOVImm64(arm64.X12, uint64(e.reg.EndPC+1))
 		e.a.STR(arm64.X12, a64Ctx, jitCtxBlockedFor)
@@ -476,6 +516,10 @@ func (e *a64OptEmit) emitForIntLoop() {
 	remD := e.loadG(e.alloc.ValLoc[e.cntVal], arm64.X12)
 	e.a.LDR(arm64.X13, a64Ctx, jitCtxOptOuterRem)
 	e.a.ADD(arm64.X12, remD, arm64.X13)
+	if e.seqAppendActive {
+		e.a.LDR(arm64.X13, a64Ctx, jitCtxOptSpill+31*8)
+		e.a.ADD(arm64.X12, arm64.X12, arm64.X13)
+	}
 	if skipIter1Mat {
 		lDoMat := e.a.NewLabel()
 		e.a.LDR(arm64.X13, a64Ctx, jitCtxOptInitRem)
@@ -497,6 +541,12 @@ func (e *a64OptEmit) emitForIntLoop() {
 	e.c.storeReg(a, arm64.X13, arm64.XZR)
 	e.c.storeReg(a+1, arm64.X16, arm64.XZR)
 	e.c.storeReg(a+2, arm64.X12, arm64.XZR)
+	e.a.B(lBodyFail)
+
+	e.a.Bind(e.seqNeedGrow)
+	cntNG := e.loadG(e.alloc.ValLoc[e.cntVal], arm64.X12)
+	e.c.storeReg(a, cntNG, arm64.XZR)
+	e.emitStoreForStepAndIdx(a)
 	e.a.B(lBodyFail)
 
 	e.a.Bind(e.preFail)
@@ -1312,6 +1362,47 @@ func (e *a64OptEmit) emitPreheader(fail arm64.Label) {
 			e.a.CMPImm(arm64.X13, uint32(tagTable))
 			e.a.BCond(arm64.NE, fail)
 			e.c.emitResolveSmall(arm64.X12, arm64.X14, arm64.X15) // X14 = *Table
+			if e.seqAppendActive && in.ID == e.reg.SeqAppend.ArrVal {
+				lKindOK := e.a.NewLabel()
+				e.a.LDRB(arm64.X13, arm64.X14, jitTblArrKind)
+				e.a.CMPImm(arm64.X13, uint32(in.Type.ExpectedArrKind()))
+				e.a.BCond(arm64.EQ, lKindOK)
+				e.a.CMPImm(arm64.X13, uint32(arrEmpty))
+				e.a.BCond(arm64.EQ, e.seqNeedGrow)
+				e.a.B(fail)
+				e.a.Bind(lKindOK)
+				e.a.LDRW(arm64.X13, arm64.X14, jitTblMetaRef)
+				e.a.CBNZ(arm64.X13, fail)
+				e.a.LDRB(arm64.X13, arm64.X14, jitTblFlags)
+				e.c.branchBitSet(arm64.X13, jitTblFlagHashBit, fail)
+				e.a.LDRW(arm64.X12, arm64.X14, jitTblArrRef)
+				e.a.CBZ(arm64.X12, e.seqNeedGrow)
+				e.a.STR(arm64.X14, a64Ctx, jitCtxOptSpill+30*8)
+				e.c.emitResolveFast(arm64.X12, arm64.X12, arm64.X13) // X12 = arrBase
+				if hasLoc {
+					e.storeG(loc, arm64.X12)
+				}
+				e.a.LDR(arm64.X14, a64Ctx, jitCtxOptSpill+30*8)
+				initR := e.loadG(e.alloc.VarLoc[e.idxVar], arm64.X12)
+				e.a.MOV(arm64.X12, initR)
+				if delta := e.reg.SeqAppend.Delta - 1; delta != 0 {
+					e.a.MOVImm64(arm64.X13, uint64(delta))
+					e.a.ADD(arm64.X12, arm64.X12, arm64.X13)
+				}
+				e.a.LDRW(arm64.X15, arm64.X14, jitTblArrLen)
+				e.a.CMP(arm64.X12, arm64.X15)
+				e.a.BCond(arm64.HI, fail)
+				e.a.LDRW(arm64.X13, arm64.X14, jitTblArrCap)
+				e.a.CMP(arm64.X12, arm64.X13)
+				e.a.BCond(arm64.HS, e.seqNeedGrow)
+				e.a.SUB(arm64.X13, arm64.X13, arm64.X12)
+				e.a.STR(arm64.X13, a64Ctx, jitCtxOptSpill+31*8)
+				lenLoc := e.alloc.LenLoc[in.ID]
+				if lenLoc.Phys >= 0 || lenLoc.Spill >= 0 {
+					e.storeG(lenLoc, arm64.X15)
+				}
+				continue
+			}
 			e.a.LDRB(arm64.X13, arm64.X14, jitTblArrKind)
 			e.a.CMPImm(arm64.X13, uint32(in.Type.ExpectedArrKind()))
 			e.a.BCond(arm64.NE, fail)
@@ -1330,6 +1421,9 @@ func (e *a64OptEmit) emitPreheader(fail arm64.Label) {
 		case ir.OpLoadArrLen:
 			// Already stored into LenLoc[in.Args[0]] (which aliases ValLoc[in.ID]) by OpGuardTableArr.
 		case ir.OpGuardRange:
+			if e.seqAppendActive && in.Args[0] == e.reg.SeqAppend.ArrVal {
+				continue
+			}
 			e.emitGuardRange(in, fail)
 		case ir.OpGuardMaskBound:
 			lenR := e.loadG(e.alloc.LenLoc[in.Args[0]], arm64.X12)
@@ -1621,6 +1715,22 @@ func (e *a64OptEmit) emitLoadUpvalPre(uvIdx int, bitsReg, tagReg arm64.Reg, fail
 	e.a.ADDShift(arm64.X15, a64Stack, arm64.X15, arm64.ShiftLSL, 4)
 	e.a.LDP(bitsReg, tagReg, arm64.X15, 0)
 	e.a.Bind(lDone)
+}
+
+func (e *a64OptEmit) emitSeqAppendCommitLen() {
+	e.a.LDR(arm64.X14, a64Ctx, jitCtxOptSpill+30*8)
+	idxR := e.loadG(e.alloc.VarLoc[e.idxVar], arm64.X12)
+	e.a.MOV(arm64.X12, idxR)
+	if delta := e.reg.SeqAppend.Delta - 1; delta != 0 {
+		e.a.MOVImm64(arm64.X13, uint64(delta))
+		e.a.ADD(arm64.X12, arm64.X12, arm64.X13)
+	}
+	e.a.LDRW(arm64.X15, arm64.X14, jitTblArrLen)
+	e.a.CMP(arm64.X12, arm64.X15)
+	lSkip := e.a.NewLabel()
+	e.a.BCond(arm64.LS, lSkip)
+	e.a.STRW(arm64.X12, arm64.X14, jitTblArrLen)
+	e.a.Bind(lSkip)
 }
 
 func (e *a64OptEmit) emitGuardRange(in *ir.Inst, fail arm64.Label) {
