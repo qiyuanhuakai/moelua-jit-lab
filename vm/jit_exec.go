@@ -133,6 +133,13 @@ func (s *State) maybeUpgradeTier2(cl *Closure, bp *boundProto, regs *[256]Value)
 		}
 		return old
 	}
+	// Defer initial Tier-2 finalization while another non-allocating loop in this proto still
+	// has an unwarmed GETFIELD/SETFIELD/SELF IC, so an early-optimizable loop does not lock
+	// subsequent loops out of Tier-2 shape feedback (bounded by tier2Recompiles < 16).
+	if !isRecompile && hasUnwarmedEligibleLoopIC(bp) && old.tier2Recompiles < 16 {
+		old.tier2Recompiles++
+		return old
+	}
 	var depArrs [4]arrKindDep
 	var depArrCount uint8
 	if hasOptLoops && (len(fb.ArrKinds) > 0 || len(fb.UpvalArrs) > 0) {

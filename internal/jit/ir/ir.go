@@ -451,6 +451,10 @@ type LoopRegion struct {
 	HasInvariantReceiver bool // guarded local table in the preheader
 	HasNumFloatInit      bool // true when an OpUnboxNumFloat initialized a LoopVar; skip materialize if iter-1 deopts
 	HasInnerFor          bool // true for 2-level nested LoopForInt (uses direct poll decrement instead of strip-mine)
+	VirtElimCount        int  // number of loop-local table allocations scalarized away by escape analysis
+	VirtFieldOpsElim     int  // number of field/index reads/writes scalarized on virtual tables
+	VirtCtorInlines      int  // number of pure constructor calls inlined into virtual objects
+	VirtReaderInlines    int  // number of pure scalar reader calls inlined over virtual objects
 	HasInnerWhile        bool // true for 2-level nested repeat...until inside LoopWhile
 	InnerWhileHeadBlk    int  // block index of inner repeat...until body header
 	InnerWhileHeadPC     int  // bytecode PC of inner repeat...until body header

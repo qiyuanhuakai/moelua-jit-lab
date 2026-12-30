@@ -64,11 +64,12 @@ type loopBuilder struct {
 	upvArrKind map[int]Type   // Upval holding table -> TArrInt/Float/Bool/Generic
 	protoFloat bool           // Heuristic hint: proto uses floating-point arithmetic
 
-	written     map[uint8]bool
-	readInLoop  map[uint8]bool
-	liveOut     map[uint8]bool
-	liveInEntry uint64
-	hasLiveInfo bool
+	written      map[uint8]bool
+	readInLoop   map[uint8]bool
+	liveOut      map[uint8]bool
+	exitLiveMask uint64
+	liveInEntry  uint64
+	hasLiveInfo  bool
 
 	// Preheader hoisted values & LoopVar index
 	invarVal    map[uint8]ValID
@@ -87,8 +88,9 @@ type loopBuilder struct {
 	widenedFloat  map[uint8]bool
 	intConstFloat map[ValID]bool
 	rowLenVar     map[uint8]int
-	innerIdxSlot uint8
-	innerHiSlot  uint8
+	innerIdxSlot  uint8
+	innerHiSlot   uint8
+	virt          *virtState // intra-iteration escape-analysis & SRA plan (nil if no virtual tables)
 
 	// Per-block current SSA map & shape CSE cache
 	curSlot   map[uint8]ValID
@@ -158,6 +160,9 @@ func (b *loopBuilder) build() *LoopRegion {
 		if !b.written[slot] {
 			continue
 		}
+		if b.virt != nil && b.virt.virtSlots[slot] {
+			continue
+		}
 		if b.cand.Kind == LoopForInt && slot >= b.cand.ForBase && slot <= b.cand.ForBase+2 {
 			// Loop control registers must not be overwritten inside body (except internal FORLOOP).
 			return nil
@@ -216,6 +221,11 @@ func (b *loopBuilder) build() *LoopRegion {
 			AcceptIntInit: acceptIntInit,
 			ZeroInit:      !needsInit,
 		})
+	}
+
+	// Allocate synthetic scalar LoopVars for any virtual table fields read across block boundaries.
+	if !b.allocVirtCrossBlockVars() {
+		return nil
 	}
 
 	// 4. Lower each basic block into SSA instructions.
@@ -309,8 +319,44 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 		}
 	}
 
+	// Run intra-iteration escape analysis / SRA before opcode validation so
+	// provably non-escaping loop-local NEWTABLEs (and pure constructors/readers)
+	// are admitted without FieldICs or EmptyArrSlots rejections.
+	// Compute CFG live-out first so escaping live-out virtual tables are caught soundly.
+	b.computeLiveOut()
+	vs, okVirt := b.analyzeVirtualTables()
+	if !okVirt {
+		return false
+	}
+	b.virt = vs
+
 	// Validate opcodes in [BodyPC, EndPC-1] and gather written/read sets.
 	for pc := b.cand.BodyPC; pc < b.cand.EndPC; pc++ {
+		if b.virt != nil && b.virt.pcSkip[pc] {
+			w := b.code[pc]
+			a := uint8(w.A())
+			if _, ok := b.virt.pcReadObj[pc]; ok {
+				b.written[a] = true
+			} else if _, ok := b.virt.pcReader[pc]; ok {
+				b.written[a] = true
+			} else if _, ok := b.virt.pcWriteObj[pc]; ok {
+				switch w.Op() {
+				case bytecode.OP_SETFIELD, bytecode.OP_SETI:
+					if !w.K() {
+						b.readInLoop[uint8(w.C())] = true
+					}
+				case bytecode.OP_SETLIST:
+					for j := 1; j <= w.VB(); j++ {
+						b.readInLoop[a+uint8(j)] = true
+					}
+				}
+			} else if _, ok := b.virt.pcCtor[pc]; ok {
+				for k := 0; k < w.B(); k++ {
+					b.readInLoop[a+uint8(k)] = true
+				}
+			}
+			continue
+		}
 		if b.cand.Inner != nil && (pc == b.cand.Inner.EntryPC || pc == b.cand.Inner.EndPC) {
 			if pc == b.cand.Inner.EntryPC {
 				ib := b.cand.Inner.ForBase
@@ -645,6 +691,9 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 					}
 				}
 			case bytecode.OP_GETI, bytecode.OP_GETTABLE:
+				if b.virt != nil && b.virt.pcSkip[pc] {
+					continue
+				}
 				tblSlot := uint8(w.B())
 				if op == bytecode.OP_GETTABLE {
 					if b.mergeSlotType(uint8(w.C()), TInt) {
@@ -667,6 +716,9 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 					}
 				}
 			case bytecode.OP_SETI, bytecode.OP_SETTABLE:
+				if b.virt != nil && b.virt.pcSkip[pc] {
+					continue
+				}
 				tblSlot := a
 				if op == bytecode.OP_SETTABLE {
 					if b.mergeSlotType(uint8(w.B()), TInt) {
@@ -680,6 +732,9 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 					}
 				}
 			case bytecode.OP_GETFIELD:
+				if b.virt != nil && b.virt.pcSkip[pc] {
+					continue
+				}
 				if b.mergeSlotType(uint8(w.B()), TTable) {
 					changed = true
 				}
@@ -715,6 +770,9 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 					}
 				}
 			case bytecode.OP_SETFIELD:
+				if b.virt != nil && b.virt.pcSkip[pc] {
+					continue
+				}
 				if b.mergeSlotType(a, TTable) {
 					changed = true
 				}
@@ -725,6 +783,9 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 					}
 				}
 			case bytecode.OP_CALL:
+				if b.virt != nil && b.virt.pcSkip[pc] {
+					continue
+				}
 				if w.C() == 1 {
 					continue
 				}
@@ -751,6 +812,9 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 					changed = true
 				}
 			}
+		}
+		if b.virt != nil && b.propagateVirtTypes() {
+			changed = true
 		}
 		if !changed {
 			break
@@ -1244,6 +1308,7 @@ func (b *loopBuilder) computeLiveOut() {
 				}
 			}
 		}
+		b.exitLiveMask = exitLive
 		for slot := range b.written {
 			if b.cand.Kind == LoopForInt {
 				if slot < b.cand.ForBase && slot < 64 && ((exitLive>>slot)&1) != 0 {
@@ -1757,12 +1822,12 @@ func (b *loopBuilder) computeCrossBlockSlots(blockStarts []int) map[uint8]bool {
 			if op == bytecode.OP_CLOSE {
 				break
 			}
-			for slot := range b.written {
+				for slot := range b.written {
 				if !defHere[slot] && b.instReadsSlot(w, slot) {
 					cross[slot] = true
 				}
 			}
-			for slot := range b.written {
+				for slot := range b.written {
 				if b.instWritesSlot(w, slot) {
 					defHere[slot] = true
 				}
@@ -2055,12 +2120,19 @@ func (b *loopBuilder) lowerBlock(blk *Block, startPC, endPC int, pcToBlock map[i
 	b.curSlot = make(map[uint8]ValID, 16)
 	b.curShapes = make(map[ValID]shapeCacheEntry, 4)
 	b.curSelf = make(map[uint8]*SelfCall, 4)
+	b.restoreVirtEntry(startPC)
 
 	// Materialize OpGetVar for LoopVars at block entry only lazily on read so unused vars aren't loaded.
 	for pc := startPC; pc < endPC; pc++ {
 		w := b.code[pc]
 		op := w.Op()
 		if isMMBinOp(op) {
+			continue
+		}
+		if handled, ok := b.lowerVirtInst(blk, w, pc); handled {
+			if !ok {
+				return false
+			}
 			continue
 		}
 		a := uint8(w.A())
@@ -2309,6 +2381,7 @@ func (b *loopBuilder) lowerBlock(blk *Block, startPC, endPC int, pcToBlock map[i
 			if !ok {
 				return false
 			}
+			b.snapshotVirtExit(target)
 			blk.Term = Term{Kind: TermJump, Succ: [2]int{tb, -1}, DeoptPC: pc}
 			return true
 
@@ -2318,6 +2391,9 @@ func (b *loopBuilder) lowerBlock(blk *Block, startPC, endPC int, pcToBlock map[i
 	}
 
 	// Block ended without explicit jump: fall through to next block or backedge.
+	if b.virt != nil && endPC < b.cand.EndPC {
+		b.snapshotVirtExit(endPC)
+	}
 	if endPC == b.cand.EndPC {
 		blk.Term = Term{Kind: TermBackedge, DeoptPC: b.cand.EndPC}
 		return true
@@ -4770,12 +4846,12 @@ func (b *loopBuilder) buildNestedFor() *LoopRegion {
 			if isMMBinOp(w.Op()) {
 				continue
 			}
-			for slot := range b.written {
+				for slot := range b.written {
 				if !defHere[slot] && b.instReadsSlot(w, slot) {
 					crossSeg[slot] = true
 				}
 			}
-			for slot := range b.written {
+				for slot := range b.written {
 				if b.instWritesSlot(w, slot) {
 					defHere[slot] = true
 				}
@@ -5153,6 +5229,14 @@ func (b *loopBuilder) lowerCondBranch(blk *Block, w, jmp bytecode.Instruction, p
 
 	jumpBlk := ensureBlock(jIdx, jExit, jIdx == -3)
 	fallBlk := ensureBlock(fIdx, fExit, fIdx == -3)
+	if b.virt != nil {
+		if jIdx >= 0 {
+			b.snapshotVirtExit(jumpPC)
+		}
+		if fIdx >= 0 {
+			b.snapshotVirtExit(fallPC)
+		}
+	}
 
 	// Build condition value (true => take jumpBlk if w.K()==true, or fallBlk if w.K()==false).
 	a := uint8(w.A())
