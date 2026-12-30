@@ -656,6 +656,114 @@ func genR6DiffCases(rng *rand.Rand) []diffCase {
 		local s = -0.0
 		for i = 1, 10000 do s = s + a[((i - 1) % 7) + 1] end
 		return string.format("%q", tostring(s))`)
+	addR7("arr_flt_sum_P7_exact", `
+		local a, a0 = {}, {1.0, -3.0, 5.0, -2.0, 4.0, 0.0, -1.0}
+		for k = 1, #a0 do a[k] = a0[k] end
+		local s = 0.0
+		for i = 1, 30000 do s = s + a[((i - 1) % 7) + 1] end
+		return s`)
+	addR7("arr_flt_sum_P7_decimal", `
+		local a, a0 = {}, {0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7}
+		for k = 1, #a0 do a[k] = a0[k] end
+		local s = 0.0
+		for i = 1, 10000 do s = s + a[((i - 1) % 7) + 1] end
+		return string.format("%.17g", s)`)
+	addR7("arr_flt_sum_negzero_elem", `
+		local a, a0 = {}, {0.0, -0.0, 1.0, -1.0, 0.0}
+		for k = 1, #a0 do a[k] = a0[k] end
+		local s = 0.0
+		for i = 1, 10000 do s = s + a[((i - 1) % 5) + 1] end
+		return (1.0 / s < 0) and "-0" or "+0"`)
+	addR7("arr_flt_min_P7", `
+		local a, a0 = {}, {3.5, -1.25, 9.75, -4.5, 2.0, 0.5, 7.125}
+		for k = 1, #a0 do a[k] = a0[k] end
+		local m = 100.0
+		for i = 1, 30000 do
+			local idx = ((i - 1) % 7) + 1
+			local v = a[idx]
+			if v < m then m = v end
+		end
+		return m`)
+	addR7("arr_flt_max_P11_stride3", `
+		local a, a0 = {}, {1.25, -9.5, 4.0, 11.75, -2.5, 0.5, 3.0, 7.5, -1.0, 6.25, 2.5}
+		for k = 1, #a0 do a[k] = a0[k] end
+		local m = -100.0
+		for i = 1, 30000, 3 do
+			local idx = ((i - 1) % 11) + 1
+			local v = a[idx]
+			if v > m then m = v end
+		end
+		return m`)
+	addR7("arr_flt_min_nan_fallback", `
+		local nan = 0.0 / 0.0
+		local a, a0 = {}, {1.0, nan, -3.0, 2.0, 4.0}
+		for k = 1, #a0 do a[k] = a0[k] end
+		local m = 10.0
+		for i = 1, 10000 do
+			local idx = ((i - 1) % 5) + 1
+			local v = a[idx]
+			if v < m then m = v end
+		end
+		return m`)
+	addR7("arr_flt_min_negzero_fallback", `
+		local a, a0 = {}, {1.0, -0.0, 0.0, 2.0, 3.0}
+		for k = 1, #a0 do a[k] = a0[k] end
+		local m = 0.0
+		for i = 1, 10000 do
+			local idx = ((i - 1) % 5) + 1
+			local v = a[idx]
+			if v < m then m = v end
+		end
+		return (1.0 / m < 0) and "-0" or "+0"`)
+	addR7("lut_int_strbyte_sum_P7", `
+		local s = "Periodic!"
+		local sb = string.byte
+		local lut = {}
+		for i = 1, 128 do lut[i] = (i * 13) % 37 - 18 end
+		local acc = 0
+		for i = 1, 30000 do acc = acc + lut[sb(s, ((i - 1) % 7) + 1)] end
+		return acc`)
+	addR7("lut_int_arr_xor_P5", `
+		local src, lut = {}, {}
+		local s0, l0 = {2, 4, 1, 5, 3}, {11, 22, 33, 44, 55}
+		for k = 1, #s0 do src[k] = s0[k] end
+		for k = 1, #l0 do lut[k] = l0[k] end
+		local x = 7
+		for i = 1, 30001 do x = x ~ lut[src[((i - 1) % 5) + 1]] end
+		return x`)
+	addR7("lut_flt_arr_sum_P7", `
+		local src, lut = {}, {}
+		local s0, l0 = {2, 5, 1, 4, 3, 6, 2}, {10.0, -20.0, 30.0, -40.0, 50.0, -60.0}
+		for k = 1, #s0 do src[k] = s0[k] end
+		for k = 1, #l0 do lut[k] = l0[k] end
+		local acc = 0.0
+		for i = 1, 30000 do acc = acc + lut[src[((i - 1) % 7) + 1]] end
+		return acc`)
+	addR7("lut_flt_arr_min_P7", `
+		local src, lut = {}, {}
+		local s0, l0 = {2, 5, 1, 4, 3, 6, 2}, {1.5, -2.5, 3.5, -4.5, 5.5, -6.5}
+		for k = 1, #s0 do src[k] = s0[k] end
+		for k = 1, #l0 do lut[k] = l0[k] end
+		local m = 100.0
+		for i = 1, 30000 do
+			local idx = ((i - 1) % 7) + 1
+			local v = lut[src[idx]]
+			if v < m then m = v end
+		end
+		return m`)
+	addR7("lut_metatable_fallback", `
+		local src, s0 = {}, {1, 2, 9, 1, 2}
+		for k = 1, #s0 do src[k] = s0[k] end
+		local lut = setmetatable({10, 20}, {__index = function() return 7 end})
+		local acc = 0
+		for i = 1, 5000 do acc = acc + lut[src[((i - 1) % 5) + 1]] end
+		return acc`)
+	addR7("lut_self_alias_P5", `
+		local a, a0 = {}, {2, 3, 4, 5, 1}
+		for k = 1, #a0 do a[k] = a0[k] end
+		local acc = 0
+		for i = 1, 30000 do acc = acc + a[a[((i - 1) % 5) + 1]] end
+		return acc`)
 	addR7("arr_wrap_nonpow2", `
 		local a = {1, 2, 3, 4, 5, 6, 7}
 		local s = 0

@@ -264,6 +264,232 @@ local function run(p)
 	return s
 end
 return run(5000) or 0`, true},
+		// --- Stage 2: dense TArrFloat ---
+		{"flt_sum_P7_exact_signed", `
+local a = {}
+local a0 = {1.0, -5.0, 3.0, -2.0, 7.0, 0.0, -1.0}
+for k = 1, #a0 do a[k] = a0[k] end
+local s = 0.0
+for i = 1, 50000 do s = s + a[((i - 1) % 7) + 1] end
+return s`, true},
+		{"flt_sum_P8_mask_rev", `
+local a = {}
+local a0 = {2.0, -1.0, 4.0, -3.0, 6.0, -5.0, 8.0, -7.0}
+for k = 1, #a0 do a[k] = a0[k] end
+local s = 10.0
+for i = 50000, 1, -1 do s = s + a[((i - 1) & 7) + 1] end
+return s`, true},
+		{"flt_sum_runtime_P13_stride3", `
+local function run(a, p, n)
+	local s = 0.0
+	for i = 1, n, 3 do s = s + a[((i - 1) % p) + 1] end
+	return s
+end
+local a = {}
+for i = 1, 16 do a[i] = (i % 2 == 0) and (i * 1.0) or (-i * 1.0) end
+return run(a, 13, 50000)`, true},
+		{"flt_min_P7_nonpow2", `
+local a = {}
+local a0 = {3.5, -1.25, 9.75, -4.5, 2.0, 0.5, 7.125}
+for k = 1, #a0 do a[k] = a0[k] end
+local m = 100.0
+for i = 1, 50000 do
+	local idx = ((i - 1) % 7) + 1
+	local v = a[idx]
+	if v < m then m = v end
+end
+return m`, true},
+		{"flt_max_P7_stride_neg2", `
+local a = {}
+local a0 = {3.5, -1.25, 9.75, -4.5, 2.0, 0.5, 7.125}
+for k = 1, #a0 do a[k] = a0[k] end
+local m = -100.0
+for i = 50000, 1, -2 do
+	local idx = ((i - 1) % 7) + 1
+	local v = a[idx]
+	if v > m then m = v end
+end
+return m`, true},
+		{"flt_min_with_inf", `
+local a = {}
+local a0 = {1.5, math.huge, -math.huge, 2.5, 3.5}
+for k = 1, #a0 do a[k] = a0[k] end
+local m = 10.0
+for i = 1, 5000 do
+	local idx = ((i - 1) % 5) + 1
+	local v = a[idx]
+	if v < m then m = v end
+end
+return m`, true},
+		{"flt_sum_neg_zero_arr_fallback", `
+local a = {}
+local a0 = {1.0, -0.0, 2.0, 3.0, 4.0}
+for k = 1, #a0 do a[k] = a0[k] end
+local s = 0.0
+for i = 1, 5000 do s = s + a[((i - 1) % 5) + 1] end
+return s`, true},
+		{"flt_sum_neg_zero_acc_fallback", `
+local a = {}
+local a0 = {0.0, 0.0, 0.0, 0.0, 0.0}
+for k = 1, #a0 do a[k] = a0[k] end
+local s = -0.0
+for i = 1, 5000 do s = s + a[((i - 1) % 5) + 1] end
+return (1.0 / s < 0) and "-0" or "+0"`, true},
+		{"flt_min_nan_fallback", `
+local nan = 0.0 / 0.0
+local a = {}
+local a0 = {1.0, nan, 2.0, -5.0, 3.0}
+for k = 1, #a0 do a[k] = a0[k] end
+local m = 10.0
+for i = 1, 5000 do
+	local idx = ((i - 1) % 5) + 1
+	local v = a[idx]
+	if v < m then m = v end
+end
+return m`, true},
+		{"flt_min_neg_zero_fallback", `
+local a = {}
+local a0 = {1.0, -0.0, 0.0, 2.0, 3.0}
+for k = 1, #a0 do a[k] = a0[k] end
+local m = 0.0
+for i = 1, 5000 do
+	local idx = ((i - 1) % 5) + 1
+	local v = a[idx]
+	if v < m then m = v end
+end
+return (1.0 / m < 0) and "-0" or "+0"`, true},
+		{"flt_max_neg_zero_le_ambiguity_fallback", `
+local a = {}
+local a0 = {0.0, -0.0, -1.0, -2.0, -3.0}
+for k = 1, #a0 do a[k] = a0[k] end
+local m = -0.0
+for i = 1, 5000 do
+	local idx = ((i - 1) % 5) + 1
+	local v = a[idx]
+	if v >= m then m = v end
+end
+return (1.0 / m < 0) and "-0" or "+0"`, true},
+		// --- Stage 2: lut[src[...]] composition ---
+		{"lut_int_strbyte_sum_P7", `
+local s = "abcdefg!"
+local sb = string.byte
+local lut = {}
+for i = 1, 128 do lut[i] = (i * 7) % 31 - 15 end
+local acc = 0
+for i = 1, 50000 do acc = acc + lut[sb(s, ((i - 1) % 7) + 1)] end
+return acc`, true},
+		{"lut_int_strbyte_xor_P5_rev", `
+local s = "HelloWorld"
+local sb = string.byte
+local lut = {}
+for i = 1, 128 do lut[i] = i * 3 + 5 end
+local acc = 42
+for i = 50000, 1, -1 do acc = acc ~ lut[sb(s, ((i - 1) % 5) + 1)] end
+return acc`, true},
+		{"lut_int_strbyte_flt_sum_neg_P7", `
+local s = "abcdefg"
+local sb = string.byte
+local lut = {}
+for i = 1, 128 do lut[i] = (i % 2 == 0) and -i or i end
+local acc = 0.0
+for i = 1, 50000 do acc = acc + lut[sb(s, ((i - 1) % 7) + 1)] end
+return acc`, true},
+		{"lut_int_arr_sum_P11_stride3", `
+local src, lut = {}, {}
+local s0 = {2, 5, 1, 4, 3, 6, 2, 1, 5, 3, 4}
+local l0 = {10, -20, 30, -40, 50, -60}
+for k = 1, #s0 do src[k] = s0[k] end
+for k = 1, #l0 do lut[k] = l0[k] end
+local acc = 0
+for i = 1, 50000, 3 do acc = acc + lut[src[((i - 1) % 11) + 1]] end
+return acc`, true},
+		{"lut_int_arr_min_P7", `
+local src, lut = {}, {}
+local s0 = {2, 5, 1, 4, 3, 6, 2}
+local l0 = {10, -20, 30, -40, 50, -60}
+for k = 1, #s0 do src[k] = s0[k] end
+for k = 1, #l0 do lut[k] = l0[k] end
+local m = 999
+for i = 1, 50000 do
+	local idx = ((i - 1) % 7) + 1
+	local v = lut[src[idx]]
+	if v < m then m = v end
+end
+return m`, true},
+		{"lut_flt_arr_sum_exact_P7", `
+local src, lut = {}, {}
+local s0 = {2, 5, 1, 4, 3, 6, 2}
+local l0 = {10.0, -20.0, 30.0, -40.0, 50.0, -60.0}
+for k = 1, #s0 do src[k] = s0[k] end
+for k = 1, #l0 do lut[k] = l0[k] end
+local acc = 0.0
+for i = 1, 50000 do acc = acc + lut[src[((i - 1) % 7) + 1]] end
+return acc`, true},
+		{"lut_flt_strbyte_min_P7", `
+local s = "abcdefg"
+local sb = string.byte
+local lut = {}
+for i = 1, 128 do lut[i] = i * 0.5 - 50.0 end
+local m = 999.0
+for i = 1, 50000 do
+	local idx = ((i - 1) % 7) + 1
+	local k = sb(s, idx)
+	local v = lut[k]
+	if v < m then m = v end
+end
+return m`, true},
+		{"lut_oob_key_fallback", `
+local src, lut = {}, {}
+local s0 = {1, 2, 0, 1, 2}
+local l0 = {10, 20, 30}
+for k = 1, #s0 do src[k] = s0[k] end
+for k = 1, #l0 do lut[k] = l0[k] end
+local acc = 0
+for i = 1, 5000 do
+	local v = lut[src[((i - 1) % 5) + 1]]
+	acc = acc + (v or 0)
+end
+return acc`, false},
+		{"lut_metatable_fallback", `
+local src = {}
+local s0 = {1, 2, 9, 1, 2}
+for k = 1, #s0 do src[k] = s0[k] end
+local lut = setmetatable({10, 20}, {__index = function() return 7 end})
+local acc = 0
+for i = 1, 5000 do acc = acc + lut[src[((i - 1) % 5) + 1]] end
+return acc`, true},
+		{"lut_flt_decimal_fallback", `
+local src, lut = {}, {}
+local s0 = {1, 2, 3, 1, 2}
+local l0 = {0.1, 0.2, 0.3}
+for k = 1, #s0 do src[k] = s0[k] end
+for k = 1, #l0 do lut[k] = l0[k] end
+local acc = 0.0
+for i = 1, 5000 do acc = acc + lut[src[((i - 1) % 5) + 1]] end
+return acc`, true},
+		{"lut_self_alias_arr_sum_P5", `
+local a = {}
+local a0 = {2, 3, 4, 5, 1}
+for k = 1, #a0 do a[k] = a0[k] end
+local acc = 0
+for i = 1, 50000 do acc = acc + a[a[((i - 1) % 5) + 1]] end
+return acc`, true},
+		{"lut_runtime_P13_arr_max", `
+local function run(src, lut, p, n)
+	local m = -999
+	for i = 1, n do
+		local idx = ((i - 1) % p) + 1
+		local v = lut[src[idx]]
+		if v > m then m = v end
+	end
+	return m
+end
+local src, lut = {}, {}
+local s0 = {1, 2, 3, 4, 5, 6, 1, 2, 3, 4, 5, 6, 1, 2, 3, 4}
+local l0 = {5, 11, -3, 29, 7, 17}
+for k = 1, #s0 do src[k] = s0[k] end
+for k = 1, #l0 do lut[k] = l0[k] end
+return run(src, lut, 13, 50000)`, true},
 	}
 
 	for _, tc := range cases {
@@ -276,6 +502,7 @@ return run(5000) or 0`, true},
 				!strings.Contains(tc.name, "wraparound_nonpow2") &&
 				!strings.Contains(tc.name, "neg_metatable") &&
 				!strings.Contains(tc.name, "neg_decimal_float_arr") &&
+				!strings.Contains(tc.name, "fallback") &&
 				!strings.Contains(tc.name, "gt2p53_fallback") &&
 				!strings.Contains(tc.name, "mininteger_float_fallback")
 			r7CompareCase(t, tc.name, tc.src, tc.emit, wantExec)
@@ -324,6 +551,41 @@ local sb = string.byte
 local x = 0
 for i = 1, 20000000 do x = x ~ sb(s, ((i - 1) % 7) + 1) end
 return x`},
+		{"arr_flt_sum_P7", `
+local a = {}
+local a0 = {1.0, -5.0, 3.0, -2.0, 7.0, 0.0, -1.0}
+for k = 1, #a0 do a[k] = a0[k] end
+local s = 0.0
+for i = 1, 20000000 do s = s + a[((i - 1) % 7) + 1] end
+return s`},
+		{"arr_flt_min_P7", `
+local a = {}
+local a0 = {3.5, -1.25, 9.75, -4.5, 2.0, 0.5, 7.125}
+for k = 1, #a0 do a[k] = a0[k] end
+local m = 100.0
+for i = 1, 20000000 do
+	local idx = ((i - 1) % 7) + 1
+	local v = a[idx]
+	if v < m then m = v end
+end
+return m`},
+		{"lut_int_strbyte_sum_P7", `
+local s = "abcdefg!"
+local sb = string.byte
+local lut = {}
+for i = 1, 128 do lut[i] = (i * 7) % 31 - 15 end
+local acc = 0
+for i = 1, 20000000 do acc = acc + lut[sb(s, ((i - 1) % 7) + 1)] end
+return acc`},
+		{"lut_flt_arr_sum_P11", `
+local src, lut = {}, {}
+local s0 = {2, 5, 1, 4, 3, 6, 2, 1, 5, 3, 4}
+local l0 = {10.0, -20.0, 30.0, -40.0, 50.0, -60.0}
+for k = 1, #s0 do src[k] = s0[k] end
+for k = 1, #l0 do lut[k] = l0[k] end
+local acc = 0.0
+for i = 1, 20000000 do acc = acc + lut[src[((i - 1) % 11) + 1]] end
+return acc`},
 	}
 	for _, tc := range cases {
 		var offDur, r7Dur time.Duration
