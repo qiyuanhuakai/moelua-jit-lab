@@ -255,7 +255,7 @@ func (b *loopBuilder) build() *LoopRegion {
 			continue
 		}
 		t := b.slotType[slot]
-		if t != TInt && t != TFloat && t != TBool && !(t == TTable && needsInit) {
+		if t != TInt && t != TFloat && t != TBool && !(t == TTable && (needsInit || !b.liveOut[slot])) {
 			if b.liveOut[slot] || crossBlock[slot] {
 				return nil
 			}
@@ -283,7 +283,7 @@ func (b *loopBuilder) build() *LoopRegion {
 		} else {
 			// Pure temp written before read on every iteration; zero-init so register is defined.
 			switch t {
-			case TInt:
+			case TInt, TTable:
 				initVal = b.emitPre(Inst{Op: OpConstInt, Type: TInt, ImmI: 0})
 			case TFloat:
 				initVal = b.emitPre(Inst{Op: OpConstFloat, Type: TFloat, ImmU: 0})

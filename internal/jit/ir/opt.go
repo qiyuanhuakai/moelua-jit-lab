@@ -1533,9 +1533,92 @@ func verifyOrHoistDeoptSafety(reg *LoopRegion) bool {
 			}
 		}
 	}
+	// Build single-predecessor table so a dominated guard/load already executed
+	// with no intervening memory store can be proven non-deoptable.
+	nBlks := len(reg.Blocks)
+	predCnt := make([]int, nBlks)
+	uniquePred := make([]int, nBlks)
+	for i := range uniquePred {
+		uniquePred[i] = -1
+	}
+	for bi, blk := range reg.Blocks {
+		if blk == nil {
+			continue
+		}
+		for s := 0; s < 2; s++ {
+			succ := blk.Term.Succ[s]
+			if (s == 0 && (blk.Term.Kind == TermJump || blk.Term.Kind == TermCondBr)) ||
+				(s == 1 && blk.Term.Kind == TermCondBr) {
+				if succ >= 0 && succ < nBlks {
+					predCnt[succ]++
+					uniquePred[succ] = bi
+				}
+			}
+		}
+	}
+	type tblShapeKey struct {
+		tbl   ValID
+		shape uint32
+	}
+	type tblSlotKey struct {
+		tbl  ValID
+		op   Op
+		slot int32
+	}
+	type blkFact struct {
+		varVal   map[int32]ValID
+		shapes   map[tblShapeKey]bool
+		slots    map[tblSlotKey]bool
+		shapeTbl map[ValID]ValID
+	}
+	facts := make([]blkFact, nBlks)
+	isMemStore := func(op Op) bool {
+		switch op {
+		case OpStoreArrInt, OpStoreArrFlt, OpStoreArrGenericFlt, OpStoreArrBool, OpStoreArrTable,
+			OpStoreSlotFloat, OpStoreSlotInt, OpGuardMetaNewIndexInc, OpNewTableSmall:
+			return true
+		}
+		return false
+	}
+
+	// If a nested inner loop contains any memory store, a deopt inside the inner
+	// loop on a later inner iteration would replay from the outer loop's BodyPC
+	// and double-apply earlier inner-iteration memory stores.
+	innerHasMemStore := false
+	if reg.HasInnerWhile && reg.InnerWhileHeadBlk >= 0 {
+		for bi := reg.InnerWhileHeadBlk; bi < nBlks; bi++ {
+			blk := reg.Blocks[bi]
+			if blk == nil {
+				continue
+			}
+			for i := range blk.Insts {
+				if !blk.Insts[i].Dead && isMemStore(blk.Insts[i].Op) {
+					innerHasMemStore = true
+					break
+				}
+			}
+			if innerHasMemStore {
+				break
+			}
+		}
+	}
+
 	mutatedBefore := false
 	for bi, blk := range reg.Blocks {
-		seenMut := mutatedBefore
+		var pf *blkFact
+		if bi > 0 && predCnt[bi] == 1 && uniquePred[bi] >= 0 && uniquePred[bi] < bi {
+			pf = &facts[uniquePred[bi]]
+		}
+		f := blkFact{
+			varVal:   make(map[int32]ValID, 4),
+			shapes:   make(map[tblShapeKey]bool, 4),
+			slots:    make(map[tblSlotKey]bool, 4),
+			shapeTbl: make(map[ValID]ValID, 4),
+		}
+		localGetVar := make(map[ValID]int32, 4)
+		clobberedVar := make(map[int32]bool, 4)
+		seenMemStoreBlk := false
+		seenMut := mutatedBefore || (innerHasMemStore && bi >= reg.InnerWhileHeadBlk)
 		for i := range blk.Insts {
 			in := &blk.Insts[i]
 			if in.Dead {
@@ -1544,10 +1627,59 @@ func verifyOrHoistDeoptSafety(reg *LoopRegion) bool {
 			if hasNewTbl && in.Op == OpStoreArrTable && !in.BCE {
 				return false
 			}
-			if canDeoptMidLoop(in) {
+			provenNoDeopt := false
+			if pf != nil {
+				switch in.Op {
+				case OpGuardShape:
+					if in.NumArgs == 1 {
+						if vi, ok := localGetVar[in.Args[0]]; ok && !clobberedVar[vi] {
+							if tv, okV := pf.varVal[vi]; okV && pf.shapes[tblShapeKey{tv, in.AuxU32}] {
+								provenNoDeopt = true
+								f.shapeTbl[in.ID] = tv
+							}
+						}
+					}
+				case OpLoadSlotInt, OpLoadSlotFloat:
+					if !seenMemStoreBlk && in.NumArgs == 1 {
+						if tv, okT := f.shapeTbl[in.Args[0]]; okT && pf.slots[tblSlotKey{tv, in.Op, in.AuxIdx}] {
+							provenNoDeopt = true
+						}
+					}
+				}
+			}
+			if canDeoptMidLoop(in) && !provenNoDeopt {
 				if seenMut && !(reg.HasInnerWhile && (in.Op == OpStoreArrInt || in.Op == OpStoreArrBool)) {
 					return false
 				}
+			}
+			// Record facts for downstream single-predecessor dominated blocks.
+			switch in.Op {
+			case OpGetVar:
+				localGetVar[in.ID] = in.AuxIdx
+			case OpSetVar:
+				clobberedVar[in.AuxIdx] = true
+				if in.NumArgs == 1 {
+					f.varVal[in.AuxIdx] = in.Args[0]
+				} else {
+					delete(f.varVal, in.AuxIdx)
+				}
+			case OpGuardShape:
+				if in.NumArgs == 1 {
+					f.shapes[tblShapeKey{in.Args[0], in.AuxU32}] = true
+					if _, exists := f.shapeTbl[in.ID]; !exists {
+						f.shapeTbl[in.ID] = in.Args[0]
+					}
+				}
+			case OpLoadSlotInt, OpLoadSlotFloat:
+				if in.NumArgs == 1 {
+					if tv, okT := f.shapeTbl[in.Args[0]]; okT {
+						f.slots[tblSlotKey{tv, in.Op, in.AuxIdx}] = true
+					}
+				}
+			}
+			if isMemStore(in.Op) {
+				seenMemStoreBlk = true
+				clear(f.slots)
 			}
 			if mutatesObservableState(reg, in) {
 				seenMut = true
@@ -1556,6 +1688,7 @@ func verifyOrHoistDeoptSafety(reg *LoopRegion) bool {
 				}
 			}
 		}
+		facts[bi] = f
 		if seenMut {
 			mutatedBefore = true
 		}

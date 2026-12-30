@@ -147,6 +147,24 @@ print(r)
 		runLua3WayFull(t, "audit12_invoice_parity", src)
 	})
 
+	t.Run("invoice_mid_loop_shape_drift_deopt", func(t *testing.T) {
+		src := `
+local rows={}
+for i=1,200 do rows[i]={price=17*i%179,qty=i%13+1,rebate=i%7} end
+local r=0
+for month=1,65 do
+ if month == 20 then rows[150].extra = 1 end
+ if month == 40 then rows[80].qty = 2.5 end
+ for i=1,#rows do
+  local it=rows[i];r=r+(it.price*it.qty-it.rebate)*(month%5+1)
+  if i%8==0 then it.qty=(it.qty+month)%17+1 end
+ end
+end
+print(r)
+`
+		runLua3WayFull(t, "invoice_mid_loop_shape_drift_deopt", src)
+	})
+
 	t.Run("rehash_putGenericArrAt_nil_gap", func(t *testing.T) {
 		src := `
 -- Case 1: {1, 2} resized by inserting t[4] = "x" (nil gap at index 3).
