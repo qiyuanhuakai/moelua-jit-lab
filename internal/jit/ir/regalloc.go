@@ -637,6 +637,111 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 			isFP := in.Type.IsFPReg()
 			loc := RegLoc{IsFP: isFP, Phys: -1, Spill: -1}
 			if isFP {
+				// 1. SetVar destination coalescing: for pure FP arithmetic feeding a pinned FP LoopVar
+				//    with no intervening reads/writes/deopts, write directly into VarLoc[dstVar].
+				switch in.Op {
+				case OpAddF, OpSubF, OpMulF, OpDivF, OpNegF, OpSqrtF, OpAbsF:
+					lu := lastUse[in.ID]
+					setIdx := -1
+					dstVar := -1
+					for j := idx + 1; j <= lu && j < len(blk.Insts); j++ {
+						sj := &blk.Insts[j]
+						if sj.Dead {
+							continue
+						}
+						if sj.Op == OpSetVar && sj.Args[0] == in.ID {
+							vi := int(sj.AuxIdx)
+							if vi >= 0 && vi < len(res.VarLoc) && res.VarLoc[vi].IsFP && res.VarLoc[vi].Phys >= 0 {
+								setIdx = j
+								dstVar = vi
+							}
+							break
+						}
+					}
+					if setIdx >= 0 {
+						vr := res.VarLoc[dstVar]
+						safe := true
+						// (a) No earlier live OpGetVar(dstVar) still needed after idx.
+						for j := 0; j < idx; j++ {
+							gj := &blk.Insts[j]
+							if !gj.Dead && gj.Op == OpGetVar && int(gj.AuxIdx) == dstVar && lastUse[gj.ID] > idx {
+								safe = false
+								break
+							}
+						}
+						// (b) No OpGetVar(dstVar) or deoptable op strictly between idx and setIdx.
+						if safe {
+							for j := idx + 1; j < setIdx; j++ {
+								mj := &blk.Insts[j]
+								if mj.Dead {
+									continue
+								}
+								if mj.Op == OpGetVar && int(mj.AuxIdx) == dstVar {
+									safe = false
+									break
+								}
+								if canDeoptMidLoop(mj) {
+									safe = false
+									break
+								}
+							}
+						}
+						// (c) No other OpSetVar(dstVar) in (idx .. lu] (or anywhere after setIdx if lu extends past it).
+						if safe {
+							endCheck := lu
+							if endCheck >= len(blk.Insts) {
+								endCheck = len(blk.Insts) - 1
+							}
+							for j := idx + 1; j <= endCheck; j++ {
+								if j == setIdx {
+									continue
+								}
+								mj := &blk.Insts[j]
+								if !mj.Dead && mj.Op == OpSetVar && int(mj.AuxIdx) == dstVar {
+									safe = false
+									break
+								}
+							}
+						}
+						// (d) Args[1..] must not alias vr unless identical to Args[0].
+						if safe {
+							for k := uint8(1); k < in.NumArgs; k++ {
+								if a := in.Args[k]; a != NoVal && a != in.Args[0] && res.ValLoc[a] == vr {
+									safe = false
+									break
+								}
+							}
+						}
+						if safe {
+							res.ValLoc[in.ID] = vr
+							continue
+						}
+					}
+					// 2. Two-address destructive FP coalescing: reuse Args[0]'s body temp FP register
+					//    when Args[0] dies at idx, avoiding MOVSD dst, src before ADDSD/SUBSD/MULSD/DIVSD.
+					if in.Args[0] != NoVal {
+						if aLoc, ok := active[in.Args[0]]; ok && aLoc.IsFP && aLoc.Phys >= 0 && lastUse[in.Args[0]] == idx {
+							aliasR := false
+							for k := uint8(1); k < in.NumArgs; k++ {
+								if a := in.Args[k]; a != NoVal && a != in.Args[0] && res.ValLoc[a] == aLoc {
+									aliasR = true
+									break
+								}
+							}
+							if !aliasR {
+								delete(active, in.Args[0])
+								loc = aLoc
+								res.ValLoc[in.ID] = loc
+								if lastUse[in.ID] > idx {
+									active[in.ID] = loc
+								} else {
+									fpBusy[loc.Phys] = false
+								}
+								continue
+							}
+						}
+					}
+				}
 				for r := 0; r < numFP; r++ {
 					if !fpBusy[r] {
 						fpBusy[r] = true

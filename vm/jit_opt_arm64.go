@@ -2503,6 +2503,20 @@ func (e *a64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 			e.a.FSUB(d, l, r)
 			e.storeF(loc, d)
 		case ir.OpMulF:
+			if bits, ok := e.constFloatBitsPre(in.Args[1]); ok && bits == 0x4000000000000000 {
+				l := e.loadF(e.alloc.ValLoc[in.Args[0]], arm64.D24)
+				d := e.dstF(loc, arm64.D26)
+				e.a.FADD(d, l, l)
+				e.storeF(loc, d)
+				break
+			}
+			if bits, ok := e.constFloatBitsPre(in.Args[0]); ok && bits == 0x4000000000000000 {
+				r := e.loadF(e.alloc.ValLoc[in.Args[1]], arm64.D24)
+				d := e.dstF(loc, arm64.D26)
+				e.a.FADD(d, r, r)
+				e.storeF(loc, d)
+				break
+			}
 			l := e.loadF(e.alloc.ValLoc[in.Args[0]], arm64.D24)
 			r := e.loadF(e.alloc.ValLoc[in.Args[1]], arm64.D25)
 			d := e.dstF(loc, arm64.D26)
@@ -2536,10 +2550,8 @@ func (e *a64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 			e.a.EORImm(d, l, 1)
 			e.storeG(loc, d)
 		case ir.OpCmpI:
-			l := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
-			r := e.loadG(e.alloc.ValLoc[in.Args[1]], arm64.X13)
 			d := e.dstG(loc, arm64.X14)
-			e.a.CMP(l, r)
+			e.emitCmpIImmOrReg(in.Args[0], in.Args[1], blk)
 			e.a.CSET(d, mapA64IntCond(in.AuxCond))
 			e.storeG(loc, d)
 		case ir.OpCmpF:
@@ -5833,9 +5845,7 @@ func (e *a64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []arm64.Label, lLo
 			if inlineSelf && trueBlk == blk.ID && falseBlk != blk.ID {
 				exitLbl := blockLabels[falseBlk]
 				if in.Op == ir.OpCmpI {
-					l := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
-					r := e.loadG(e.alloc.ValLoc[in.Args[1]], arm64.X13)
-					e.a.CMP(l, r)
+					e.emitCmpIImmOrReg(in.Args[0], in.Args[1], blk)
 					e.a.BCond(mapA64NegIntCond(in.AuxCond), exitLbl)
 					emitInlineInnerBackedge()
 					return
@@ -5850,9 +5860,7 @@ func (e *a64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []arm64.Label, lLo
 			if inlineSelf && falseBlk == blk.ID && trueBlk != blk.ID {
 				exitLbl := blockLabels[trueBlk]
 				if in.Op == ir.OpCmpI {
-					l := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
-					r := e.loadG(e.alloc.ValLoc[in.Args[1]], arm64.X13)
-					e.a.CMP(l, r)
+					e.emitCmpIImmOrReg(in.Args[0], in.Args[1], blk)
 					e.a.BCond(mapA64IntCond(in.AuxCond), exitLbl)
 					emitInlineInnerBackedge()
 					return
@@ -5865,10 +5873,8 @@ func (e *a64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []arm64.Label, lLo
 				return
 			}
 			if in.Op == ir.OpCmpI {
-				l := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
-				r := e.loadG(e.alloc.ValLoc[in.Args[1]], arm64.X13)
 				if e.reg.HasInnerWhile && blk.ID > e.reg.InnerWhileHeadBlk && isA64InnerStepTrampoline(e.reg.Blocks[trueBlk], e.reg.InnerWhileHeadBlk) {
-					e.a.CMP(l, r)
+					e.emitCmpIImmOrReg(in.Args[0], in.Args[1], blk)
 					e.a.BCond(mapA64NegIntCond(in.AuxCond), blockLabels[falseBlk])
 					e.emitBlockInsts(e.reg.Blocks[trueBlk], -1, -1)
 					if e.reg.InnerWhileConstIters > 0 {
@@ -5886,11 +5892,11 @@ func (e *a64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []arm64.Label, lLo
 					return
 				}
 				if trueBlk == blk.ID+1 && falseBlk != blk.ID+1 {
-					e.a.CMP(l, r)
+					e.emitCmpIImmOrReg(in.Args[0], in.Args[1], blk)
 					e.a.BCond(mapA64NegIntCond(in.AuxCond), resolveTargetLbl(falseBlk))
 					return
 				}
-				e.a.CMP(l, r)
+				e.emitCmpIImmOrReg(in.Args[0], in.Args[1], blk)
 				e.a.BCond(mapA64IntCond(in.AuxCond), resolveTargetLbl(trueBlk))
 				emitFallthrough(falseBlk)
 				return
@@ -5930,6 +5936,51 @@ func (e *a64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []arm64.Label, lLo
 	case ir.TermBackedge:
 		e.emitBackedge(lLoopTop, lChunkDone, isFor)
 	}
+}
+
+func (e *a64OptEmit) constIntPre(id ir.ValID) (int64, bool) {
+	if id == ir.NoVal {
+		return 0, false
+	}
+	for i := range e.reg.Preheader {
+		in := &e.reg.Preheader[i]
+		if !in.Dead && in.ID == id && in.Op == ir.OpConstInt {
+			return in.ImmI, true
+		}
+	}
+	return 0, false
+}
+
+func (e *a64OptEmit) constFloatBitsPre(id ir.ValID) (uint64, bool) {
+	if id == ir.NoVal {
+		return 0, false
+	}
+	for i := range e.reg.Preheader {
+		in := &e.reg.Preheader[i]
+		if !in.Dead && in.ID == id && in.Op == ir.OpConstFloat {
+			return in.ImmU, true
+		}
+	}
+	return 0, false
+}
+
+func (e *a64OptEmit) emitCmpIImmOrReg(lID, rID ir.ValID, blk *ir.Block) {
+	l := e.loadG(e.alloc.ValLoc[lID], arm64.X12)
+	if c, ok := e.constIntPre(rID); ok && c >= 0 && c <= 4095 {
+		e.a.CMPImm(l, uint32(c))
+		return
+	}
+	if blk != nil {
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			if !in.Dead && in.ID == rID && in.Op == ir.OpConstInt && in.ImmI >= 0 && in.ImmI <= 4095 {
+				e.a.CMPImm(l, uint32(in.ImmI))
+				return
+			}
+		}
+	}
+	r := e.loadG(e.alloc.ValLoc[rID], arm64.X13)
+	e.a.CMP(l, r)
 }
 
 func mapA64NegIntCond(c ir.CmpCond) arm64.Cond {

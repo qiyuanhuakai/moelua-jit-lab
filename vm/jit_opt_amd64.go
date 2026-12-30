@@ -2662,6 +2662,40 @@ func (e *x64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 		case ir.OpSubF:
 			e.emitFPBinOp(in, loc, e.a.SUBSD)
 		case ir.OpMulF:
+			if bits, ok := e.constFloatBitsPre(in.Args[1]); ok && bits == 0x4000000000000000 {
+				l := e.loadF(e.alloc.ValLoc[in.Args[0]], amd64.XMM12)
+				if loc.Phys >= 0 {
+					d := x64OptFPs[loc.Phys]
+					if d != l {
+						e.a.MOVSD(d, l)
+					}
+					e.a.ADDSD(d, d)
+					break
+				}
+				if l != amd64.XMM12 {
+					e.a.MOVSD(amd64.XMM12, l)
+				}
+				e.a.ADDSD(amd64.XMM12, amd64.XMM12)
+				e.storeF(loc, amd64.XMM12)
+				break
+			}
+			if bits, ok := e.constFloatBitsPre(in.Args[0]); ok && bits == 0x4000000000000000 {
+				r := e.loadF(e.alloc.ValLoc[in.Args[1]], amd64.XMM12)
+				if loc.Phys >= 0 {
+					d := x64OptFPs[loc.Phys]
+					if d != r {
+						e.a.MOVSD(d, r)
+					}
+					e.a.ADDSD(d, d)
+					break
+				}
+				if r != amd64.XMM12 {
+					e.a.MOVSD(amd64.XMM12, r)
+				}
+				e.a.ADDSD(amd64.XMM12, amd64.XMM12)
+				e.storeF(loc, amd64.XMM12)
+				break
+			}
 			e.emitFPBinOp(in, loc, e.a.MULSD)
 		case ir.OpDivF:
 			e.emitFPBinOp(in, loc, e.a.DIVSD)
@@ -2700,8 +2734,16 @@ func (e *x64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 			e.storeG(loc, amd64.RAX)
 		case ir.OpCmpI:
 			l := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
-			r := e.loadG(e.alloc.ValLoc[in.Args[1]], amd64.RCX)
-			e.a.CMPQ(l, r)
+			if c, ok := e.constIntPre(in.Args[1]); ok && c >= -0x80000000 && c <= 0x7fffffff {
+				if c == 0 {
+					e.a.TESTQ(l, l)
+				} else {
+					e.a.CMPQImm(l, int32(c))
+				}
+			} else {
+				r := e.loadG(e.alloc.ValLoc[in.Args[1]], amd64.RCX)
+				e.a.CMPQ(l, r)
+			}
 			e.a.SETCC(mapX64IntCond(in.AuxCond), amd64.RAX)
 			e.a.MOVZXBQReg(amd64.RAX, amd64.RAX)
 			e.storeG(loc, amd64.RAX)
@@ -3184,6 +3226,59 @@ func (e *x64OptEmit) emitLuaShift(isLeft bool, valR, amtR amd64.Reg, loc ir.RegL
 	e.a.XORL(amd64.RAX, amd64.RAX)
 	e.a.Bind(lDone)
 	e.storeG(loc, amd64.RAX)
+}
+
+func (e *x64OptEmit) constIntPre(id ir.ValID) (int64, bool) {
+	if id == ir.NoVal {
+		return 0, false
+	}
+	for i := range e.reg.Preheader {
+		in := &e.reg.Preheader[i]
+		if !in.Dead && in.ID == id && in.Op == ir.OpConstInt {
+			return in.ImmI, true
+		}
+	}
+	return 0, false
+}
+
+func (e *x64OptEmit) constFloatBitsPre(id ir.ValID) (uint64, bool) {
+	if id == ir.NoVal {
+		return 0, false
+	}
+	for i := range e.reg.Preheader {
+		in := &e.reg.Preheader[i]
+		if !in.Dead && in.ID == id && in.Op == ir.OpConstFloat {
+			return in.ImmU, true
+		}
+	}
+	return 0, false
+}
+
+func (e *x64OptEmit) emitCmpIImmOrReg(lID, rID ir.ValID, blk *ir.Block) {
+	l := e.loadG(e.alloc.ValLoc[lID], amd64.RAX)
+	if c, ok := e.constIntPre(rID); ok && c >= -0x80000000 && c <= 0x7fffffff {
+		if c == 0 {
+			e.a.TESTQ(l, l)
+		} else {
+			e.a.CMPQImm(l, int32(c))
+		}
+		return
+	}
+	if blk != nil {
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			if !in.Dead && in.ID == rID && in.Op == ir.OpConstInt && in.ImmI >= -0x80000000 && in.ImmI <= 0x7fffffff {
+				if in.ImmI == 0 {
+					e.a.TESTQ(l, l)
+				} else {
+					e.a.CMPQImm(l, int32(in.ImmI))
+				}
+				return
+			}
+		}
+	}
+	r := e.loadG(e.alloc.ValLoc[rID], amd64.RCX)
+	e.a.CMPQ(l, r)
 }
 
 func (e *x64OptEmit) emitFPBinOp(in *ir.Inst, loc ir.RegLoc, op func(dst, src amd64.XReg)) {
@@ -6354,9 +6449,7 @@ func (e *x64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []amd64.Label, lLo
 			if inlineSelf && trueBlk == blk.ID && falseBlk != blk.ID {
 				exitLbl := blockLabels[falseBlk]
 				if in.Op == ir.OpCmpI {
-					l := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
-					r := e.loadG(e.alloc.ValLoc[in.Args[1]], amd64.RCX)
-					e.a.CMPQ(l, r)
+					e.emitCmpIImmOrReg(in.Args[0], in.Args[1], blk)
 					e.a.JCC(mapX64NegIntCond(in.AuxCond), exitLbl)
 					emitInlineInnerBackedge()
 					return
@@ -6393,9 +6486,7 @@ func (e *x64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []amd64.Label, lLo
 			if inlineSelf && falseBlk == blk.ID && trueBlk != blk.ID {
 				exitLbl := blockLabels[trueBlk]
 				if in.Op == ir.OpCmpI {
-					l := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
-					r := e.loadG(e.alloc.ValLoc[in.Args[1]], amd64.RCX)
-					e.a.CMPQ(l, r)
+					e.emitCmpIImmOrReg(in.Args[0], in.Args[1], blk)
 					e.a.JCC(mapX64IntCond(in.AuxCond), exitLbl)
 					emitInlineInnerBackedge()
 					return
@@ -6430,10 +6521,8 @@ func (e *x64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []amd64.Label, lLo
 				return
 			}
 			if in.Op == ir.OpCmpI {
-				l := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
-				r := e.loadG(e.alloc.ValLoc[in.Args[1]], amd64.RCX)
 				if e.reg.HasInnerWhile && blk.ID > e.reg.InnerWhileHeadBlk && isX64InnerStepTrampoline(e.reg.Blocks[trueBlk], e.reg.InnerWhileHeadBlk) {
-					e.a.CMPQ(l, r)
+					e.emitCmpIImmOrReg(in.Args[0], in.Args[1], blk)
 					e.a.JCC(mapX64NegIntCond(in.AuxCond), blockLabels[falseBlk])
 					e.emitBlockInsts(e.reg.Blocks[trueBlk], -1, -1)
 					if e.reg.InnerWhileConstIters > 0 {
@@ -6451,11 +6540,11 @@ func (e *x64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []amd64.Label, lLo
 					return
 				}
 				if trueBlk == blk.ID+1 && falseBlk != blk.ID+1 {
-					e.a.CMPQ(l, r)
+					e.emitCmpIImmOrReg(in.Args[0], in.Args[1], blk)
 					e.a.JCC(mapX64NegIntCond(in.AuxCond), resolveTargetLbl(falseBlk))
 					return
 				}
-				e.a.CMPQ(l, r)
+				e.emitCmpIImmOrReg(in.Args[0], in.Args[1], blk)
 				e.a.JCC(mapX64IntCond(in.AuxCond), resolveTargetLbl(trueBlk))
 				emitFallthrough(falseBlk)
 				return

@@ -98,6 +98,39 @@ for r = 1, 200 do
 end
 return table.concat({s_gt, s_ge, s_lt, s_le, s_eq, s_ne}, ",")`,
 		},
+		{
+			name: "mul2_signed_zero_nan_inf_and_bounded_flag_exit",
+			src: `
+local function check(n)
+  local neg0, pos0, inf, ninf, nan = -0.0, 0.0, math.huge, -math.huge, 0.0 / 0.0
+  local r1, r2, r3, r4, r5, acc = 0.0, 0.0, 0.0, 0.0, 0.0, 0
+  for outer = 1, n do
+    local x, y, i, ok = neg0, pos0, 0, true
+    while ok and i < 50 do
+      x = neg0 * 2.0
+      y = pos0 * 2.0
+      if outer % 7 == 0 and i == 3 then
+        ok = false
+        acc = acc + 1
+      end
+      i = i + 1
+    end
+    r1 = x
+    r2 = y
+    r3 = 2.0 * inf
+    r4 = ninf * 2.0
+    r5 = nan * 2.0
+    for k = 1, 10 do
+      acc = acc + 0
+    end
+  end
+  local s1 = (1.0 / r1 < 0) and "-0" or "+0"
+  local s2 = (1.0 / r2 > 0) and "+0" or "-0"
+  local s5 = (r5 ~= r5) and "nan" or "bad"
+  return s1 .. "," .. s2 .. "," .. tostring(r3) .. "," .. tostring(r4) .. "," .. s5 .. "," .. acc
+end
+return check(50)`,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

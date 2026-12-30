@@ -1,6 +1,9 @@
 package ir
 
-import "math/bits"
+import (
+	"math"
+	"math/bits"
+)
 
 // OptimizeRegion runs loop-level SSA optimizations on reg in place:
 //  1. Preheader constant deduplication (CSE on preheader constants/guards)
@@ -35,6 +38,10 @@ func OptimizeRegionWithConfig(reg *LoopRegion, algFlags AlgFlags, algSink *AlgRe
 	}
 	runStrByteBCE(reg)
 	runDCE(reg)
+	elimDeadLoopVars(reg)
+	foldExitOnlyBoolFlag(reg)
+	runDCE(reg)
+	detectBoundedInnerWhile(reg)
 	runUniformShapeBCE(reg)
 	if !verifyOrHoistDeoptSafety(reg) {
 		return false
@@ -1360,6 +1367,549 @@ func markWrittenShapes(reg *LoopRegion) {
 				in.ImmI = 1
 			}
 		}
+	}
+}
+
+// elimDeadLoopVars removes writes to non-live-out, non-index, non-closed-upvalue LoopVars
+// that are only ever read by their own self-update assignments (e.g. an unused inner `for` index).
+func elimDeadLoopVars(reg *LoopRegion) {
+	if reg == nil || len(reg.Vars) == 0 {
+		return
+	}
+	for pass := 0; pass < 4; pass++ {
+		changed := false
+		// Compute read-by-other: for each var v, whether any non-dead OpGetVar(v) feeds anything
+		// other than a pure self-update OpSetVar(v, f(GetVar(v))).
+		usedOutside := make([]bool, len(reg.Vars))
+		for _, blk := range reg.Blocks {
+			def := make(map[ValID]*Inst, len(blk.Insts))
+			for i := range blk.Insts {
+				in := &blk.Insts[i]
+				if !in.Dead {
+					def[in.ID] = in
+				}
+			}
+			// Mark ValIDs that belong purely to a single SetVar(v, expr) chain where expr has no side effects.
+			pureForVar := make(map[ValID]int, len(blk.Insts))
+			uses := make(map[ValID]int, len(blk.Insts))
+			for i := range blk.Insts {
+				in := &blk.Insts[i]
+				if in.Dead {
+					continue
+				}
+				for k := uint8(0); k < in.NumArgs; k++ {
+					if in.Args[k] != NoVal {
+						uses[in.Args[k]]++
+					}
+				}
+			}
+			if blk.Term.CondVal != NoVal {
+				uses[blk.Term.CondVal]++
+			}
+			// Walk backwards to tag values feeding only SetVar(v, ...) for one var v.
+			for i := len(blk.Insts) - 1; i >= 0; i-- {
+				in := &blk.Insts[i]
+				if in.Dead {
+					continue
+				}
+				if in.Op == OpSetVar {
+					vi := int(in.AuxIdx)
+					if vi >= 0 && vi < len(reg.Vars) {
+						pureForVar[in.Args[0]] = vi + 1 // +1 so 0 means unknown
+					}
+					continue
+				}
+				if uses[in.ID] == 1 {
+					if pv := pureForVar[in.ID]; pv > 0 && !hasSideEffect(in) && !canDeoptMidLoop(in) {
+						for k := uint8(0); k < in.NumArgs; k++ {
+							if a := in.Args[k]; a != NoVal {
+								if prev, ok := pureForVar[a]; !ok || prev == pv {
+									pureForVar[a] = pv
+								} else {
+									pureForVar[a] = -1
+								}
+							}
+						}
+					}
+				}
+			}
+			for i := range blk.Insts {
+				in := &blk.Insts[i]
+				if in.Dead || in.Op != OpGetVar {
+					continue
+				}
+				vi := int(in.AuxIdx)
+				if vi < 0 || vi >= len(reg.Vars) {
+					continue
+				}
+				if pureForVar[in.ID] != vi+1 {
+					usedOutside[vi] = true
+				}
+			}
+		}
+		for vi, lv := range reg.Vars {
+			if lv.LiveOut || lv.IsForIdx || lv.IsClosedUV || usedOutside[vi] {
+				continue
+			}
+			// Only kill pure, non-deoptable SetVar(vi, ...).
+			for _, blk := range reg.Blocks {
+				for i := range blk.Insts {
+					in := &blk.Insts[i]
+					if !in.Dead && in.Op == OpSetVar && int(in.AuxIdx) == vi {
+						in.Dead = true
+						changed = true
+					}
+				}
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+}
+
+// foldExitOnlyBoolFlag optimizes an inner loop whose head block exits when a TBool flag
+// `v` is true (e.g. `while not escape and z < 50 do ... if cond then escape = true end end`),
+// where every assignment setting `v` to true immediately flows through only dead updates
+// to the head block's exit edge. Redirecting those blocks directly to `exitBlk` proves `v`
+// is always false at the loop head, eliminating the per-iteration flag branch.
+func foldExitOnlyBoolFlag(reg *LoopRegion) {
+	if reg == nil || !reg.HasInnerWhile || reg.InnerWhileHeadBlk < 0 || reg.InnerWhileHeadBlk >= len(reg.Blocks) {
+		return
+	}
+	blkByID := make(map[int]*Block, len(reg.Blocks))
+	for _, blk := range reg.Blocks {
+		blkByID[blk.ID] = blk
+	}
+	hb := blkByID[reg.InnerWhileHeadBlk]
+	if hb == nil || hb.Term.Kind != TermCondBr {
+		return
+	}
+	// Match head condition: OpGetVar(flag) -> (exit, cont) OR OpNotB(OpGetVar(flag)) -> (exit, cont).
+	flagVar := -1
+	exitIfTrue := false
+	exitID, contID := hb.Term.Succ[0], hb.Term.Succ[1]
+	condInst := findLiveDefInBlock(hb, hb.Term.CondVal)
+	if condInst == nil {
+		return
+	}
+	if condInst.Op == OpNotB {
+		src := findLiveDefInBlock(hb, condInst.Args[0])
+		if src == nil || src.Op != OpGetVar {
+			return
+		}
+		flagVar = int(src.AuxIdx)
+		exitIfTrue = false
+	} else if condInst.Op == OpGetVar {
+		flagVar = int(condInst.AuxIdx)
+		exitIfTrue = true
+	} else {
+		return
+	}
+	if flagVar < 0 || flagVar >= len(reg.Vars) || reg.Vars[flagVar].Type != TBool {
+		return
+	}
+	// Require head block to have no writes/side-effects (only reads of flagVar and CondVal).
+	for i := range hb.Insts {
+		in := &hb.Insts[i]
+		if in.Dead {
+			continue
+		}
+		if in.Op == OpGetVar && int(in.AuxIdx) == flagVar {
+			continue
+		}
+		if in.ID == condInst.ID {
+			continue
+		}
+		return
+	}
+	// Helper: find constant bool written to flagVar in a block (if written once with const bool).
+	constBoolWrite := func(blk *Block) (int64, bool, bool) {
+		found := false
+		var val int64
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			if in.Dead || in.Op != OpSetVar || int(in.AuxIdx) != flagVar {
+				continue
+			}
+			if found {
+				return 0, true, false
+			}
+			src := findLiveDefInBlock(blk, in.Args[0])
+			if src == nil || src.Op != OpConstBool {
+				return 0, true, false
+			}
+			found = true
+			val = src.ImmI
+		}
+		return val, found, found
+	}
+	exitVal := int64(0)
+	if exitIfTrue {
+		exitVal = 1
+	}
+	contVal := int64(1 - exitVal)
+
+	// Check every block that writes flagVar:
+	// - blocks before head must write contVal (and there must be at least one before/outside cycle);
+	// - blocks inside/after head that write exitVal must jump to head (possibly via a single
+	//   step block whose only writes are to non-live-out vars never read outside the inner cycle).
+	// Collect inner-cycle blocks conservatively (blocks reachable from contID before exitID).
+	inCycle := make(map[int]bool)
+	work := []int{hb.ID, contID}
+	for len(work) > 0 {
+		id := work[len(work)-1]
+		work = work[:len(work)-1]
+		if id == exitID || inCycle[id] {
+			continue
+		}
+		b := blkByID[id]
+		if b == nil {
+			continue
+		}
+		inCycle[id] = true
+		switch b.Term.Kind {
+		case TermJump:
+			work = append(work, b.Term.Succ[0])
+		case TermCondBr:
+			work = append(work, b.Term.Succ[0], b.Term.Succ[1])
+		}
+	}
+	// Check which vars are live at exitID (conservatively: any var read in any block outside inCycle, or LiveOut).
+	liveAtExit := make(map[int]bool)
+	for vi, lv := range reg.Vars {
+		if lv.LiveOut || lv.IsClosedUV {
+			liveAtExit[vi] = true
+		}
+	}
+	for _, blk := range reg.Blocks {
+		if inCycle[blk.ID] {
+			continue
+		}
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			if !in.Dead && in.Op == OpGetVar {
+				liveAtExit[int(in.AuxIdx)] = true
+			}
+		}
+	}
+	isDeadStepToHead := func(b *Block) bool {
+		if b == nil || b.Term.Kind != TermJump || b.Term.Succ[0] != hb.ID {
+			return false
+		}
+		for i := range b.Insts {
+			in := &b.Insts[i]
+			if in.Dead {
+				continue
+			}
+			if in.Op == OpSetVar {
+				if liveAtExit[int(in.AuxIdx)] {
+					return false
+				}
+				continue
+			}
+			if hasSideEffect(in) || canDeoptMidLoop(in) {
+				return false
+			}
+		}
+		return true
+	}
+	var redirects []*Block
+	sawContWrite := false
+	for _, blk := range reg.Blocks {
+		v, wrote, isConst := constBoolWrite(blk)
+		if !wrote {
+			continue
+		}
+		if !isConst {
+			return
+		}
+		if v == contVal {
+			sawContWrite = true
+			continue
+		}
+		// v == exitVal: must be inCycle and lead directly to hb (or via one dead step block to hb).
+		if !inCycle[blk.ID] || blk.Term.Kind != TermJump {
+			return
+		}
+		tgt := blk.Term.Succ[0]
+		if tgt != hb.ID && !isDeadStepToHead(blkByID[tgt]) {
+			return
+		}
+		redirects = append(redirects, blk)
+	}
+	if !sawContWrite || len(redirects) == 0 {
+		return
+	}
+	// Make sure flagVar is initialized to contVal before head on ALL paths reaching hb from outside inCycle.
+	// Check that no block outside inCycle fails to initialize flagVar before reaching hb (common case:
+	// sole pre-head block wrote contVal — verify single pred outside inCycle wrote contVal).
+	outsidePreds := 0
+	outsideOK := false
+	for _, blk := range reg.Blocks {
+		if inCycle[blk.ID] {
+			continue
+		}
+		reachesHB := (blk.Term.Kind == TermJump && blk.Term.Succ[0] == hb.ID) ||
+			(blk.Term.Kind == TermCondBr && (blk.Term.Succ[0] == hb.ID || blk.Term.Succ[1] == hb.ID))
+		if reachesHB {
+			outsidePreds++
+			v, _, isConst := constBoolWrite(blk)
+			if isConst && v == contVal {
+				outsideOK = true
+			}
+		}
+	}
+	if outsidePreds != 1 || !outsideOK {
+		return
+	}
+	// Apply redirects and retarget head!
+	for _, blk := range redirects {
+		blk.Term.Succ[0] = exitID
+	}
+	// Now hb is always entered with flagVar == contVal, so fold hb -> TermJump(contID)
+	// and redirect all edges targeting hb to contID, making contID the new InnerWhileHeadBlk.
+	hb.Term.Kind = TermJump
+	hb.Term.CondVal = NoVal
+	hb.Term.Succ = [2]int{contID, -1}
+	for _, blk := range reg.Blocks {
+		if blk.ID == hb.ID {
+			continue
+		}
+		switch blk.Term.Kind {
+		case TermJump:
+			if blk.Term.Succ[0] == hb.ID {
+				blk.Term.Succ[0] = contID
+			}
+		case TermCondBr:
+			if blk.Term.Succ[0] == hb.ID {
+				blk.Term.Succ[0] = contID
+			}
+			if blk.Term.Succ[1] == hb.ID {
+				blk.Term.Succ[1] = contID
+			}
+		}
+	}
+	reg.InnerWhileHeadBlk = contID
+}
+
+func findLiveDefInBlock(blk *Block, id ValID) *Inst {
+	if blk == nil || id == NoVal {
+		return nil
+	}
+	for i := range blk.Insts {
+		in := &blk.Insts[i]
+		if !in.Dead && in.ID == id {
+			return in
+		}
+	}
+	return nil
+}
+
+// detectBoundedInnerWhile proves an upper bound on inner while-loop iterations when a TInt
+// loop variable starts at constant `lo`, exits at InnerWhileHeadBlk on `v >= hi` or `v > hi`
+// (constant `hi`), and is only incremented by +1 on every backedge. When 1 <= bound <= 255,
+// sets reg.InnerWhileConstIters so poll is reserved once at inner entry instead of every iter.
+func detectBoundedInnerWhile(reg *LoopRegion) {
+	if reg == nil || !reg.HasInnerWhile || reg.InnerWhileConstIters != 0 {
+		return
+	}
+	hbID := reg.InnerWhileHeadBlk
+	if hbID < 0 || hbID >= len(reg.Blocks) {
+		return
+	}
+	blkByID := make(map[int]*Block, len(reg.Blocks))
+	for _, blk := range reg.Blocks {
+		blkByID[blk.ID] = blk
+	}
+	hb := blkByID[hbID]
+	if hb == nil || hb.Term.Kind != TermCondBr {
+		return
+	}
+	preDef := make(map[ValID]*Inst, len(reg.Preheader))
+	for i := range reg.Preheader {
+		if !reg.Preheader[i].Dead {
+			preDef[reg.Preheader[i].ID] = &reg.Preheader[i]
+		}
+	}
+	constIntOf := func(blk *Block, id ValID) (int64, bool) {
+		if in := findLiveDefInBlock(blk, id); in != nil && in.Op == OpConstInt {
+			return in.ImmI, true
+		}
+		if in := preDef[id]; in != nil && in.Op == OpConstInt {
+			return in.ImmI, true
+		}
+		return 0, false
+	}
+	cond := findLiveDefInBlock(hb, hb.Term.CondVal)
+	if cond == nil || cond.Op != OpCmpI {
+		return
+	}
+	if cond.AuxCond != CmpGE && cond.AuxCond != CmpGT {
+		return
+	}
+	// Ensure the true edge (cond holds: cntVar >= hi or > hi) actually exits the inner loop
+	// rather than continuing back to hbID.
+	canReachHB := func(start int) bool {
+		seen := make(map[int]bool, len(reg.Blocks))
+		work := []int{start}
+		for len(work) > 0 {
+			id := work[len(work)-1]
+			work = work[:len(work)-1]
+			if id == hbID {
+				return true
+			}
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			b := blkByID[id]
+			if b == nil {
+				continue
+			}
+			switch b.Term.Kind {
+			case TermJump:
+				work = append(work, b.Term.Succ[0])
+			case TermCondBr:
+				work = append(work, b.Term.Succ[0], b.Term.Succ[1])
+			}
+		}
+		return false
+	}
+	if canReachHB(hb.Term.Succ[0]) {
+		return
+	}
+	lhs := findLiveDefInBlock(hb, cond.Args[0])
+	if lhs == nil || lhs.Op != OpGetVar {
+		return
+	}
+	cntVar := int(lhs.AuxIdx)
+	if cntVar < 0 || cntVar >= len(reg.Vars) || reg.Vars[cntVar].Type != TInt {
+		return
+	}
+	hi, okHi := constIntOf(hb, cond.Args[1])
+	if !okHi {
+		return
+	}
+	// Compute reachable blocks from block 0 so unreachable dead blocks (e.g. folded heads) are ignored.
+	reachable := make(map[int]bool, len(reg.Blocks))
+	if len(reg.Blocks) > 0 {
+		work := []int{reg.Blocks[0].ID}
+		for len(work) > 0 {
+			id := work[len(work)-1]
+			work = work[:len(work)-1]
+			if reachable[id] {
+				continue
+			}
+			b := blkByID[id]
+			if b == nil {
+				continue
+			}
+			reachable[id] = true
+			switch b.Term.Kind {
+			case TermJump:
+				work = append(work, b.Term.Succ[0])
+			case TermCondBr:
+				work = append(work, b.Term.Succ[0], b.Term.Succ[1])
+			}
+		}
+	}
+	// Check every reachable block jumping into hbID:
+	// - blocks with ID < hbID (outside entries) must initialize cntVar to a constant lo;
+	// - blocks with ID >= hbID (backedges) must update cntVar = cntVar + 1.
+	entryPreds := 0
+	var lo int64
+	backPreds := 0
+	for _, blk := range reg.Blocks {
+		if !reachable[blk.ID] {
+			continue
+		}
+		jumpsToHB := (blk.Term.Kind == TermJump && blk.Term.Succ[0] == hbID) ||
+			(blk.Term.Kind == TermCondBr && (blk.Term.Succ[0] == hbID || blk.Term.Succ[1] == hbID))
+		if !jumpsToHB {
+			continue
+		}
+		if blk.ID < hbID {
+			var found bool
+			for i := range blk.Insts {
+				in := &blk.Insts[i]
+				if !in.Dead && in.Op == OpSetVar && int(in.AuxIdx) == cntVar {
+					v, ok := constIntOf(blk, in.Args[0])
+					if !ok {
+						return
+					}
+					if entryPreds == 0 {
+						lo = v
+					} else if v != lo {
+						return
+					}
+					found = true
+				}
+			}
+			if !found {
+				return
+			}
+			entryPreds++
+		} else {
+			// Must uniquely step cntVar by +1 (exactly one write).
+			okStep := false
+			stepWrites := 0
+			for i := range blk.Insts {
+				in := &blk.Insts[i]
+				if !in.Dead && in.Op == OpSetVar && int(in.AuxIdx) == cntVar {
+					stepWrites++
+					src := findLiveDefInBlock(blk, in.Args[0])
+					if src != nil && src.Op == OpAddIImm && src.ImmI == 1 {
+						if g := findLiveDefInBlock(blk, src.Args[0]); g != nil && g.Op == OpGetVar && int(g.AuxIdx) == cntVar {
+							okStep = true
+						}
+					}
+				}
+			}
+			if !okStep || stepWrites != 1 {
+				return
+			}
+			backPreds++
+		}
+	}
+	if entryPreds == 0 || backPreds == 0 {
+		return
+	}
+	// Ensure no other block inside the inner loop cycle (ID >= hbID) writes cntVar.
+	for _, blk := range reg.Blocks {
+		if blk.ID < hbID {
+			continue
+		}
+		isBack := (blk.Term.Kind == TermJump && blk.Term.Succ[0] == hbID) ||
+			(blk.Term.Kind == TermCondBr && (blk.Term.Succ[0] == hbID || blk.Term.Succ[1] == hbID))
+		if isBack {
+			continue
+		}
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			if !in.Dead && in.Op == OpSetVar && int(in.AuxIdx) == cntVar {
+				return
+			}
+		}
+	}
+	// Also ensure `blk.ID` for entryPreds cannot be jumped over without writing cntVar;
+	// check exact bound (inclusive of the final exit check).
+	if hi < lo {
+		return
+	}
+	if cond.AuxCond == CmpGT && hi == math.MaxInt64 {
+		return
+	}
+	diff := uint64(hi) - uint64(lo)
+	if diff >= 255 {
+		return
+	}
+	bound := diff + 1
+	if cond.AuxCond == CmpGT {
+		bound++
+	}
+	if bound >= 1 && bound <= 255 {
+		reg.InnerWhileConstIters = int64(bound)
 	}
 }
 
