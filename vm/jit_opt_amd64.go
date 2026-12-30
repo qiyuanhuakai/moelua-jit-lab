@@ -2765,6 +2765,13 @@ func (e *x64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 			e.storeG(loc, amd64.RAX)
 		case ir.OpIntToFloat:
 			l := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
+			if loc.Phys >= 0 {
+				d := x64OptFPs[loc.Phys]
+				e.a.XORPD(d, d)
+				e.a.CVTSI2SDQ(d, l)
+				break
+			}
+			e.a.XORPD(amd64.XMM12, amd64.XMM12)
 			e.a.CVTSI2SDQ(amd64.XMM12, l)
 			e.storeF(loc, amd64.XMM12)
 		case ir.OpAbsI:

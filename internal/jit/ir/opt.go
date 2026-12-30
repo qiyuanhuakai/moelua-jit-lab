@@ -61,6 +61,7 @@ func OptimizeRegionWithConfig(reg *LoopRegion, algFlags AlgFlags, algSink *AlgRe
 	if reg.Alg == nil && reg.Vec == nil && reg.InnerRowVec == nil && reg.InnerGatherDot == nil && reg.InnerRowSOR == nil {
 		promoteClosedUpvals(reg)
 		detectSeqAppend(reg)
+		runInnerForUnroll2(reg)
 	}
 	return true
 }
