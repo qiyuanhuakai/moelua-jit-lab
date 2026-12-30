@@ -180,7 +180,7 @@ local function target(n)
 	end
 	return col[n]
 end
-target(500)
+target(40)
 return target`)
 	if jfCold == nil || jfCold.tier != 1 {
 		t.Fatalf("expected cold floor setup function to stay Tier-1, got tier=%d", func() uint8 {

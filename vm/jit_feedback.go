@@ -922,7 +922,7 @@ func hasUnwarmedEligibleLoopIC(bp *boundProto) bool {
 // jitNativeHintThreshold is the number of cold OP_CALL hits on an unbaked
 // runtime-resolved static builtin required before paying for a Tier-2 compile
 // or recompile (~180 us compile vs ~80 ns fast intrinsic reenter).
-const jitNativeHintThreshold = 1024
+const jitNativeHintThreshold = 64
 
 // tier2HasEffect reports whether compiling bp with feedback fb produces any Tier-2
 // optimization (optimized loop region, inlined baseline leaf self-call, assert fast path,
