@@ -62,10 +62,30 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 	// compute execution-frequency scores so exit-only vars (e.g. sum/maxflips/sign) never
 	// displace hot loop vars (e.g. q1/flips/q.len) or inner-loop arrays/vars.
 	var innerBlk *Block
+	isInnerBlk := make([]bool, len(reg.Blocks))
 	if reg.HasInnerFor && len(reg.Blocks) >= 3 {
 		innerBlk = reg.Blocks[2]
+		isInnerBlk[2] = true
 	} else if reg.HasInnerWhile && reg.InnerWhileHeadBlk >= 0 && reg.InnerWhileHeadBlk < len(reg.Blocks) {
-		innerBlk = reg.Blocks[reg.InnerWhileHeadBlk]
+		hb := reg.InnerWhileHeadBlk
+		innerBlk = reg.Blocks[hb]
+		isInnerBlk[hb] = true
+		// Include all blocks on the inner loop cycle (backedge pred -> hb).
+		maxBack := hb
+		for bi := hb + 1; bi < len(reg.Blocks); bi++ {
+			t := reg.Blocks[bi].Term
+			if (t.Kind == TermJump && t.Succ[0] == hb) ||
+				(t.Kind == TermCondBr && (t.Succ[0] == hb || t.Succ[1] == hb)) {
+				if bi > maxBack {
+					maxBack = bi
+				}
+			}
+		}
+		for bi := hb; bi <= maxBack; bi++ {
+			if reg.Blocks[bi].Term.Kind != TermExit {
+				isInnerBlk[bi] = true
+			}
+		}
 	}
 	varScore := make([]int, len(reg.Vars))
 	arrScore := make([]int, nVals)
@@ -73,9 +93,10 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 	varInInner := make([]bool, len(reg.Vars))
 	arrInInner := make([]bool, nVals)
 	arrLenInInner := make([]bool, nVals)
-	for _, blk := range reg.Blocks {
+	for bi, blk := range reg.Blocks {
+		inInner := isInnerBlk[bi]
 		w := 1
-		if blk == innerBlk {
+		if inInner {
 			w = 10
 		} else if blk.Term.Kind == TermExit {
 			w = 0
@@ -91,7 +112,7 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 			if in.Op == OpGetVar || in.Op == OpSetVar {
 				if in.AuxIdx >= 0 && int(in.AuxIdx) < len(varScore) {
 					varScore[in.AuxIdx] += w
-					if blk == innerBlk {
+					if inInner {
 						varInInner[in.AuxIdx] = true
 					}
 				}
@@ -99,7 +120,7 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 			for k := uint8(0); k < in.NumArgs; k++ {
 				if a := in.Args[k]; a != NoVal {
 					arrScore[a] += w
-					if blk == innerBlk {
+					if inInner {
 						arrInInner[a] = true
 					}
 				}
@@ -109,7 +130,7 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 				OpStoreArrInt, OpStoreArrFlt, OpStoreArrGenericFlt, OpStoreArrBool:
 				if !in.BCE && in.Args[0] != NoVal {
 					arrLenScore[in.Args[0]] += w
-					if blk == innerBlk {
+					if inInner {
 						arrLenInInner[in.Args[0]] = true
 					}
 				}
@@ -418,7 +439,7 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 	// Allocate hoisted array bases first (inner-loop arrays first for HasInnerFor), then invariants/constants.
 	passes := []struct{ arr, innerOnly bool }{{true, false}, {false, false}}
 	if arrInInner != nil {
-		passes = []struct{ arr, innerOnly bool }{{true, true}, {true, false}, {false, false}}
+		passes = []struct{ arr, innerOnly bool }{{true, true}, {true, false}, {false, true}, {false, false}}
 	}
 	for _, pass := range passes {
 		for i := range reg.Preheader {
