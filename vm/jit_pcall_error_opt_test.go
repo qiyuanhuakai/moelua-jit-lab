@@ -41,19 +41,26 @@ func TestJITPCallErrorTier2PUCParity(t *testing.T) {
 		`},
 		{"ok_and_err_c3_exact", `
 			local pcall, error = pcall, error
-			local s1, e1, s2, e2, s3, e3, s4, e4
-			for _ = 1, 200 do
-				s1, e1 = pcall(error, "boom")
-				s2, e2 = pcall(error)
-				s3, e3 = pcall(error, nil)
-				s4, e4 = pcall(error, 42)
+			local function inner()
+				local s1, e1, s2, e2, s3, e3, s4, e4, s5, e5, s6, e6
+				local long = string.rep("a", 303)
+				for _ = 1, 3000 do
+					s1, e1 = pcall(error, "boom")
+					s2, e2 = pcall(error)
+					s3, e3 = pcall(error, nil)
+					s4, e4 = pcall(error, 42)
+					s5, e5 = pcall(error, "")
+					s6, e6 = pcall(error, long)
+				end
+				return string.format("%s:%s|%s:%s|%s:%s|%s:%s|%s:%s|%s:%s",
+					tostring(s1), tostring(e1),
+					tostring(s2), tostring(e2),
+					tostring(s3), tostring(e3),
+					tostring(s4), tostring(e4),
+					tostring(s5), tostring(e5),
+					tostring(s6), tostring(e6 == long))
 			end
-			local hasBoom = (type(e1) == "string" and e1:find("boom", 1, true) ~= nil)
-			return string.format("%s:%s|%s:%s|%s:%s|%s:%s",
-				tostring(s1), tostring(hasBoom),
-				tostring(s2), tostring(e2),
-				tostring(s3), tostring(e3),
-				tostring(s4), tostring(e4))
+			return inner()
 		`},
 		{"upvalue_and_global_pcall", `
 			local p, e = pcall, error

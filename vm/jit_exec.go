@@ -864,48 +864,12 @@ func (s *State) tryFastPCallError(th *Thread, ev *frameEnv, ipc int, w bytecode.
 	errVal := NilValue()
 	if b == 3 {
 		msg := regs[a+2]
-		if msg.IsString() {
-			if s.isMemErrString(msg) {
-				return false
-			}
-			key := (uint64(ev.bp.protoIdx) << 32) | uint64(ipc)
-			if s.jit.errorWhereCache == nil {
-				s.jit.errorWhereCache = make(map[uint64]string, 8)
-			}
-			where, ok := s.jit.errorWhereCache[key]
-			if !ok {
-				ev.frames[ev.ci].pc = ipc + 1
-				where = s.errorWhere(1)
-				s.jit.errorWhereCache[key] = where
-			}
-			if where != "" {
-				mstr := s.strVal(msg)
-				var buf [256]byte
-				if len(where)+len(mstr) <= len(buf) {
-					n := copy(buf[:], where)
-					n += copy(buf[n:], mstr)
-					ls, err := s.InternKey(string(buf[:n]))
-					if err != nil {
-						return false
-					}
-					errVal = StringValue(ls)
-				} else {
-					joined, err := s.joinStrings(where, mstr)
-					if err != nil {
-						return false
-					}
-					ls, err := s.InternKey(joined)
-					if err != nil {
-						return false
-					}
-					errVal = StringValue(ls)
-				}
-			} else {
-				errVal = msg
-			}
-		} else {
-			errVal = msg
+		if msg.IsString() && s.isMemErrString(msg) {
+			return false
 		}
+		// Inside pcall(error, msg), stack level 1 is the native pcall frame
+		// (never a Lua frame), so PUC Lua 5.5.1 luaL_where(L, 1) is always "".
+		errVal = msg
 	}
 	ev.frames[ev.ci].pc = ipc + 1
 	regs = windowIn(th.stackSlice(s.arena), ev.base)
