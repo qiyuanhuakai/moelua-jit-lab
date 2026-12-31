@@ -70,10 +70,190 @@ func OptimizeRegionWithConfig(reg *LoopRegion, algFlags AlgFlags, algSink *AlgRe
 			elimDeadLoopVars(reg)
 			runDCE(reg)
 		}
+		if strengthReduceIdxMod(reg) {
+			runDCE(reg)
+		}
 		detectBinarySearchInnerWhile(reg)
 		detectSeqAppend(reg)
 		detectTailPeelBCE(reg)
 		runInnerForUnroll2(reg)
+	}
+	return true
+}
+
+// strengthReduceIdxMod replaces loop-index modulo `idx % K` (for constant step == 1 and
+// non-power-of-2 K in [3, 2^31-1]) with a synthetic wrap-around counter initialized in the
+// preheader (`start % K`) and incremented at each TermBackedge (`r = (r+1 == K) ? 0 : r+1`).
+func strengthReduceIdxMod(reg *LoopRegion) bool {
+	if reg == nil || reg.Kind != LoopForInt || !reg.HasConstStep || reg.ConstStep != 1 ||
+		reg.HasInnerFor || reg.HasInnerWhile || len(reg.Blocks) == 0 {
+		return false
+	}
+	idxVar := -1
+	for vi, lv := range reg.Vars {
+		if lv.IsForIdx {
+			idxVar = vi
+			break
+		}
+	}
+	if idxVar < 0 {
+		return false
+	}
+	loopIdxID := NoVal
+	preConst := make(map[ValID]int64, 8)
+	constByVal := make(map[int64]ValID, 8)
+	for i := range reg.Preheader {
+		in := &reg.Preheader[i]
+		if in.Dead {
+			continue
+		}
+		if in.Op == OpLoopIdx {
+			loopIdxID = in.ID
+		} else if in.Op == OpConstInt {
+			preConst[in.ID] = in.ImmI
+			if _, ok := constByVal[in.ImmI]; !ok {
+				constByVal[in.ImmI] = in.ID
+			}
+		}
+	}
+	if loopIdxID == NoVal {
+		return false
+	}
+	hasLoopBack := false
+	for _, blk := range reg.Blocks {
+		if blk == nil {
+			continue
+		}
+		if blk.Term.Kind == TermBackedge {
+			hasLoopBack = true
+		}
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			if !in.Dead && in.Op == OpSetVar && int(in.AuxIdx) == idxVar {
+				return false
+			}
+		}
+	}
+	if !hasLoopBack {
+		return false
+	}
+	type modSite struct {
+		inst *Inst
+		k    int64
+	}
+	var sites []modSite
+	var mods []int64
+	seenK := make(map[int64]bool, 4)
+	for _, blk := range reg.Blocks {
+		if blk == nil {
+			continue
+		}
+		idxGet := make(map[ValID]bool, 4)
+		blkConst := make(map[ValID]int64, 4)
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			if in.Dead {
+				continue
+			}
+			if in.Op == OpGetVar && int(in.AuxIdx) == idxVar {
+				idxGet[in.ID] = true
+			} else if in.Op == OpConstInt {
+				blkConst[in.ID] = in.ImmI
+			} else if in.Op == OpModI && in.NumArgs == 2 && idxGet[in.Args[0]] {
+				k, ok := preConst[in.Args[1]]
+				if !ok {
+					k, ok = blkConst[in.Args[1]]
+				}
+				if ok && k >= 3 && k <= 0x7fffffff && (k&(k-1)) != 0 {
+					if !seenK[k] {
+						if len(mods) >= 2 {
+							continue
+						}
+						seenK[k] = true
+						mods = append(mods, k)
+					}
+					sites = append(sites, modSite{inst: in, k: k})
+				}
+			}
+		}
+	}
+	if len(mods) == 0 {
+		return false
+	}
+	ensureConst := func(v int64) ValID {
+		if id, ok := constByVal[v]; ok {
+			return id
+		}
+		id := reg.NextVal
+		reg.NextVal++
+		reg.Preheader = append(reg.Preheader, Inst{
+			ID:       id,
+			Op:       OpConstInt,
+			Type:     TInt,
+			ImmI:     v,
+			UpvalIdx: -1,
+		})
+		constByVal[v] = id
+		return id
+	}
+	const0 := ensureConst(0)
+	varByK := make(map[int64]int, len(mods))
+	constKByK := make(map[int64]ValID, len(mods))
+	for _, k := range mods {
+		constKByK[k] = ensureConst(k)
+		initID := reg.NextVal
+		reg.NextVal++
+		reg.Preheader = append(reg.Preheader, Inst{
+			ID:       initID,
+			Op:       OpModI,
+			Type:     TInt,
+			Args:     [3]ValID{loopIdxID, NoVal, NoVal},
+			NumArgs:  1,
+			ImmI:     k,
+			UpvalIdx: -1,
+		})
+		rVar := len(reg.Vars)
+		reg.Vars = append(reg.Vars, LoopVar{
+			Type:      TInt,
+			InitVal:   initID,
+			Written:   true,
+			LiveOut:   false,
+			Synthetic: true,
+		})
+		varByK[k] = rVar
+	}
+	for _, s := range sites {
+		in := s.inst
+		in.Op = OpGetVar
+		in.Args = [3]ValID{NoVal, NoVal, NoVal}
+		in.NumArgs = 0
+		in.AuxIdx = int32(varByK[s.k])
+	}
+	for _, blk := range reg.Blocks {
+		if blk == nil || blk.Term.Kind != TermBackedge {
+			continue
+		}
+		for _, k := range mods {
+			rVar := varByK[k]
+			cK := constKByK[k]
+			curID := reg.NextVal
+			reg.NextVal++
+			nxtID := reg.NextVal
+			reg.NextVal++
+			eqID := reg.NextVal
+			reg.NextVal++
+			selID := reg.NextVal
+			reg.NextVal++
+			setID := reg.NextVal
+			reg.NextVal++
+			blk.Insts = append(blk.Insts,
+				Inst{ID: curID, Op: OpGetVar, Type: TInt, AuxIdx: int32(rVar), UpvalIdx: -1},
+				Inst{ID: nxtID, Op: OpAddIImm, Type: TInt, Args: [3]ValID{curID, NoVal, NoVal}, NumArgs: 1, ImmI: 1, UpvalIdx: -1},
+				Inst{ID: eqID, Op: OpCmpI, Type: TBool, Args: [3]ValID{nxtID, cK, NoVal}, NumArgs: 2, AuxCond: CmpEQ, UpvalIdx: -1},
+				Inst{ID: selID, Op: OpSelectI, Type: TInt, Args: [3]ValID{eqID, const0, nxtID}, NumArgs: 3, UpvalIdx: -1},
+				Inst{ID: setID, Op: OpSetVar, Type: TInt, Args: [3]ValID{selID, NoVal, NoVal}, NumArgs: 1, AuxIdx: int32(rVar), UpvalIdx: -1},
+			)
+		}
 	}
 	return true
 }

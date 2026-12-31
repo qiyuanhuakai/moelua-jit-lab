@@ -227,6 +227,31 @@ local r2 = run(99, 200)
 return tostring(r1) .. ":" .. tostring(r2)
 `,
 		},
+		{
+			name: "idx_mod_strength_reduction_and_additive_mod_parity",
+			src: `
+local function run(lo, hi)
+  local s = 0
+  local acc = 0
+  for i = lo, hi do
+    local a = i % 50
+    local b = i % 11
+    acc = (acc + a + b) % 1031
+    if i == lo + 100 then
+      local neg = (acc - 2500) % 1031
+      local big = (acc + 5000) % 1031
+      s = s + neg + big
+    end
+    s = s + acc
+  end
+  return s
+end
+local r1 = run(1, 50000)
+local r2 = run(-200, 300)
+local r3 = run(-5000, -4500)
+return tostring(r1) .. ":" .. tostring(r2) .. ":" .. tostring(r3)
+`,
+		},
 	}
 
 	luaBin := `D:\moeluajitlab\work35\lua55.exe`

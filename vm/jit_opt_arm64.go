@@ -1157,6 +1157,18 @@ func (e *a64OptEmit) emitPreheader(defaultFail arm64.Label) {
 				e.a.MOVZ(d, uint16(in.ImmI), 0)
 				e.storeG(loc, d)
 			}
+		case ir.OpModI:
+			if hasLoc && in.ImmI > 0 {
+				l := e.loadG(e.alloc.VarLoc[e.idxVar], arm64.X12)
+				e.a.MOVImm64(arm64.X13, uint64(in.ImmI))
+				e.a.SDIV(arm64.X14, l, arm64.X13)
+				e.a.MSUB(arm64.X15, arm64.X14, arm64.X13, l)
+				e.a.ADD(arm64.X14, arm64.X15, arm64.X13)
+				e.a.CMPImm(arm64.X15, 0)
+				d := e.dstG(loc, arm64.X15)
+				e.a.CSEL(d, arm64.X14, arm64.X15, arm64.LT)
+				e.storeG(loc, d)
+			}
 		case ir.OpSqrtF:
 			if hasLoc {
 				l := e.loadF(e.alloc.ValLoc[in.Args[0]], arm64.D24)
@@ -3020,6 +3032,18 @@ func (e *a64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 					hasFastMod = true
 					lSlowMod := e.a.NewLabel()
 					lModDone = e.a.NewLabel()
+					if k <= 0x3fffffff && isAdditiveModInput(blk, in.Args[0]) {
+						lMulMod := e.a.NewLabel()
+						e.a.MOVImm32(arm64.X13, uint32(2*k))
+						e.a.CMP(l, arm64.X13)
+						e.a.BCond(arm64.HS, lMulMod)
+						e.a.MOVImm32(arm64.X13, uint32(k))
+						e.a.SUB(arm64.X14, l, arm64.X13)
+						e.a.CMP(l, arm64.X13)
+						e.a.CSEL(arm64.X16, arm64.X14, l, arm64.HS)
+						e.a.B(lModDone)
+						e.a.Bind(lMulMod)
+					}
 					um, ush := ir.MagicUnsignedDivNonNeg(k)
 					e.a.TBNZ(l, 63, lSlowMod)
 					e.a.MOVImm64(arm64.X13, um)

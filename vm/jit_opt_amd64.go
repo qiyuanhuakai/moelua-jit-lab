@@ -1189,6 +1189,20 @@ func (e *x64OptEmit) emitPreheader(defaultFail amd64.Label) {
 				e.a.MOVImm64(amd64.RAX, uint64(in.ImmI))
 				e.storeG(loc, amd64.RAX)
 			}
+		case ir.OpModI:
+			if hasLoc && in.ImmI > 0 {
+				l := e.loadG(e.alloc.VarLoc[e.idxVar], amd64.RAX)
+				if l != amd64.RAX {
+					e.a.MOVQ(amd64.RAX, l)
+				}
+				e.a.CQO()
+				e.a.MOVImm64(amd64.RCX, uint64(in.ImmI))
+				e.a.IDIVQ(amd64.RCX) // RDX = trunc rem in [-(K-1), K-1]
+				e.a.LEAQ(amd64.RAX, amd64.Indexed(amd64.RDX, amd64.RCX, 1, 0))
+				e.a.TESTQ(amd64.RDX, amd64.RDX)
+				e.a.CMOVQ(amd64.L, amd64.RDX, amd64.RAX)
+				e.storeG(loc, amd64.RDX)
+			}
 		case ir.OpSqrtF:
 			if hasLoc {
 				l := e.loadF(e.alloc.ValLoc[in.Args[0]], amd64.XMM12)
@@ -3251,6 +3265,16 @@ func (e *x64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 					hasFastMod = true
 					lSlowMod := e.a.NewLabel()
 					lModDone = e.a.NewLabel()
+					if k <= 0x3fffffff && isAdditiveModInput(blk, in.Args[0]) {
+						lMulMod := e.a.NewLabel()
+						e.a.CMPQImm(amd64.RAX, int32(2*k))
+						e.a.JCC(amd64.AE, lMulMod)
+						e.a.LEAQ(amd64.RDX, amd64.BaseDisp(amd64.RAX, -int32(k)))
+						e.a.CMPQImm(amd64.RAX, int32(k))
+						e.a.CMOVQ(amd64.AE, amd64.RAX, amd64.RDX)
+						e.a.JMP(lModDone)
+						e.a.Bind(lMulMod)
+					}
 					um, ush := ir.MagicUnsignedDivNonNeg(k)
 					e.a.TESTQ(amd64.RAX, amd64.RAX)
 					e.a.JCC(amd64.S, lSlowMod)

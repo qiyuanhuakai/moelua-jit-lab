@@ -515,7 +515,7 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 		}
 		switch in.Op {
 		case OpConstInt, OpConstFloat, OpConstBool,
-			OpUnboxInt, OpUnboxFloat, OpUnboxNumFloat, OpUnboxBool:
+			OpUnboxInt, OpUnboxFloat, OpUnboxNumFloat, OpUnboxBool, OpModI:
 		default:
 			continue
 		}

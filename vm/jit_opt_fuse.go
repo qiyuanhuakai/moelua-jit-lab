@@ -403,6 +403,38 @@ func mersenneModShift(k int64) (uint8, bool) {
 	return s, s >= 2 && s <= 30
 }
 
+// isAdditiveModInput reports whether id is produced by an integer add (not fed by OpMulI)
+// in blk, where the sum is typically in [0, 2*k) and benefits from a fast single-subtract mod.
+func isAdditiveModInput(blk *ir.Block, id ir.ValID) bool {
+	if blk == nil {
+		return false
+	}
+	var def *ir.Inst
+	for i := len(blk.Insts) - 1; i >= 0; i-- {
+		in := &blk.Insts[i]
+		if !in.Dead && in.ID == id {
+			def = in
+			break
+		}
+	}
+	if def == nil || (def.Op != ir.OpAddI && def.Op != ir.OpAddIImm) {
+		return false
+	}
+	for k := uint8(0); k < def.NumArgs; k++ {
+		argID := def.Args[k]
+		for i := len(blk.Insts) - 1; i >= 0; i-- {
+			in := &blk.Insts[i]
+			if !in.Dead && in.ID == argID {
+				if in.Op == ir.OpMulI {
+					return false
+				}
+				break
+			}
+		}
+	}
+	return true
+}
+
 type selfFieldCheck struct {
 	constIdx int32
 	slot     uint8
