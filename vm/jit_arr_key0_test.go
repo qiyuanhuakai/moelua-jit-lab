@@ -89,6 +89,48 @@ for r = 1, 20 do
 end
 return d[0] .. "," .. d[1] .. "," .. n`,
 		},
+		{
+			name: "cond_store_aliased_arrays_parity",
+			src: `
+local function run(a, b, n)
+  for j = 1, n do
+    local old = a[j]
+    b[j] = 999
+    if old < 0 then
+      a[j] = 1
+    end
+  end
+  return a[1] + a[n] + a[n // 2]
+end
+local t = {}
+for i = 1, 200 do t[i] = i end
+local s = 0
+for _ = 1, 200 do s = s + run(t, t, 200) end
+return s`,
+		},
+		{
+			name: "cond_store_idx_updated_before_load_parity",
+			src: `
+local function run(a, n)
+  local idx = 1
+  for i = 1, n - 1 do
+    local j0 = idx
+    idx = idx + 1
+    local old = a[j0]
+    if old > 50000 then
+      a[idx] = 777
+    end
+  end
+  local s = 0
+  for i = 1, n do s = s + a[i] end
+  return s
+end
+local t = {}
+for i = 1, 200 do t[i] = i * 3 end
+local acc = 0
+for _ = 1, 200 do acc = acc + run(t, 200) end
+return acc`,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

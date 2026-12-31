@@ -644,7 +644,8 @@ func ifConvertPureDiamonds(reg *LoopRegion) bool {
 						break
 					}
 				}
-				// Find matching BCE=true OpLoadArrInt(st.Args[0], sameIdx) in blk with no later store to st.Args[0].
+				// Find matching BCE=true OpLoadArrInt(st.Args[0], sameIdx) in blk with no later store to any array
+				// (preventing alias corruption when another local aliases st.Args[0]).
 				var oldLD *Inst
 				blkGetVar := make(map[ValID]int32, 8)
 				blkVarClobbered := make(map[int32]bool, 4)
@@ -653,20 +654,28 @@ func ifConvertPureDiamonds(reg *LoopRegion) bool {
 					if in.Dead {
 						continue
 					}
-					if in.Op == OpGetVar {
+					switch in.Op {
+					case OpGetVar:
 						blkGetVar[in.ID] = in.AuxIdx
-					} else if in.Op == OpSetVar {
+					case OpSetVar:
+						for id, v := range blkGetVar {
+							if v == in.AuxIdx {
+								delete(blkGetVar, id)
+							}
+						}
 						if oldLD != nil && stIdxVar >= 0 && in.AuxIdx == stIdxVar {
 							blkVarClobbered[in.AuxIdx] = true
 						}
-					} else if in.Op == OpStoreArrInt && in.Args[0] == st.Args[0] {
+					case OpStoreArrInt, OpStoreArrFlt, OpStoreArrGenericFlt, OpStoreArrBool, OpStoreArrTable:
 						oldLD = nil
-					} else if in.Op == OpLoadArrInt && in.BCE && in.Args[0] == st.Args[0] {
-						if in.Args[1] == st.Args[1] {
-							oldLD = in
-						} else if stIdxVar >= 0 {
-							if v, ok := blkGetVar[in.Args[1]]; ok && v == stIdxVar {
+					case OpLoadArrInt:
+						if in.BCE && in.Args[0] == st.Args[0] {
+							if in.Args[1] == st.Args[1] {
 								oldLD = in
+							} else if stIdxVar >= 0 {
+								if v, ok := blkGetVar[in.Args[1]]; ok && v == stIdxVar {
+									oldLD = in
+								}
 							}
 						}
 					}
@@ -1351,10 +1360,15 @@ func hoistInnerWhileInvariantSlots(reg *LoopRegion) bool {
 						eWritten := make(map[int32]bool, 4)
 						var loV, hiV ValID = NoVal, NoVal
 						hiOK := false
+						entrySafe := true
 						for i := range entryBlk.Insts {
 							in := &entryBlk.Insts[i]
 							if in.Dead {
 								continue
+							}
+							if canDeoptMidLoop(in) || in.Op == OpStoreSlotFloat || in.Op == OpStoreSlotInt {
+								entrySafe = false
+								break
 							}
 							eDefs[in.ID] = in
 							if in.Op == OpCmpI && in.AuxCond == CmpLE && in.ID == entryBlk.Term.CondVal {
@@ -1372,7 +1386,7 @@ func hoistInnerWhileInvariantSlots(reg *LoopRegion) bool {
 							}
 						}
 						candJ, candCnt := -1, -1
-						if loV != NoVal && hiOK {
+						if entrySafe && loV != NoVal && hiOK {
 							for i := range entryBlk.Insts {
 								in := &entryBlk.Insts[i]
 								if in.Dead || in.Op != OpSetVar || in.NumArgs != 1 {
@@ -1709,9 +1723,11 @@ func hoistInnerWhileInvariantSlots(reg *LoopRegion) bool {
 							}
 						}
 					}
-					// Write promoted RMW slots back to i_body once on inner loop normal exit.
+					// Prepend promoted RMW slot writebacks at the START of rmwExitBlk so any
+					// post-inner-loop reads/writes of i_body in rmwExitBlk see updated values.
+					wbInsts := make([]Inst, 0, 1+2*len(rmwSlots))
 					getSlotsID := reg.newVal()
-					rmwExitBlk.Insts = append(rmwExitBlk.Insts, Inst{
+					wbInsts = append(wbInsts, Inst{
 						ID:       getSlotsID,
 						Op:       OpGetVar,
 						Type:     TTable,
@@ -1725,7 +1741,7 @@ func hoistInnerWhileInvariantSlots(reg *LoopRegion) bool {
 							continue
 						}
 						getV := reg.newVal()
-						rmwExitBlk.Insts = append(rmwExitBlk.Insts, Inst{
+						wbInsts = append(wbInsts, Inst{
 							ID:       getV,
 							Op:       OpGetVar,
 							Type:     TFloat,
@@ -1733,7 +1749,7 @@ func hoistInnerWhileInvariantSlots(reg *LoopRegion) bool {
 							UpvalIdx: -1,
 							DeoptPC:  rmwExitBlk.Term.DeoptPC,
 						})
-						rmwExitBlk.Insts = append(rmwExitBlk.Insts, Inst{
+						wbInsts = append(wbInsts, Inst{
 							ID:       reg.newVal(),
 							Op:       OpStoreSlotFloat,
 							Type:     TUnknown,
@@ -1745,6 +1761,7 @@ func hoistInnerWhileInvariantSlots(reg *LoopRegion) bool {
 							DeoptPC:  rmwExitBlk.Term.DeoptPC,
 						})
 					}
+					rmwExitBlk.Insts = append(wbInsts, rmwExitBlk.Insts...)
 				}
 			}
 		}

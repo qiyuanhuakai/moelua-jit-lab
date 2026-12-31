@@ -162,6 +162,41 @@ for _ = 1, 40 do advance(bodies, 0.01) end
 debug.sethook()
 return string.format("%.15g,%.15g,%.15g,%.15g,%d", bodies[1].vx, bodies[2].vy, bodies[3].vz, bodies[5].vx, hooks > 0 and 1 or 0)`,
 		},
+		{
+			name: "post_inner_loop_read_and_write_rmw_slot_parity",
+			src: `
+local sqrt = math.sqrt
+local function advance_damp(bodies, dt)
+  local sum = 0.0
+  for i = 1, #bodies do
+    local bi = bodies[i]
+    for j = i + 1, #bodies do
+      local bj = bodies[j]
+      local dx, dy, dz = bi.x - bj.x, bi.y - bj.y, bi.z - bj.z
+      local d2 = dx * dx + dy * dy + dz * dz + 1.0
+      local mag = dt / (d2 * sqrt(d2))
+      bi.vx = bi.vx - dx * bj.mass * mag
+      bi.vy = bi.vy - dy * bj.mass * mag
+      bi.vz = bi.vz - dz * bj.mass * mag
+      bj.vx = bj.vx + dx * bi.mass * mag
+      bj.vy = bj.vy + dy * bi.mass * mag
+      bj.vz = bj.vz + dz * bi.mass * mag
+    end
+    sum = sum + bi.vx
+    bi.vx = bi.vx * 0.5
+  end
+  return sum
+end
+local bodies = {
+  {x=0.0, y=0.0, z=0.0, vx=0.5, vy=0.2, vz=0.3, mass=1.0},
+  {x=1.0, y=2.0, z=3.0, vx=-0.4, vy=0.4, vz=-0.2, mass=2.0},
+  {x=-2.0, y=1.5, z=-1.0, vx=0.3, vy=-0.3, vz=0.1, mass=0.5},
+  {x=0.5, y=-1.5, z=2.0, vx=0.2, vy=-0.1, vz=0.4, mass=1.5},
+}
+local total = 0.0
+for _ = 1, 300 do total = total + advance_damp(bodies, 0.01) end
+return string.format("%.15g,%.15g,%.15g,%.15g", total, bodies[1].vx, bodies[2].vx, bodies[4].vx)`,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
