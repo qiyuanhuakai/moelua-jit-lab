@@ -30,34 +30,34 @@
   <rect x="0.5" y="0.5" width="1159" height="1450" rx="12" class="bg"/>
   <rect x="0.5" y="0.5" width="1159" height="1450" rx="12" class="border"/>
   <text x="24" y="34" class="title">MoeLua JIT Lab — Full 103-Benchmark Speedup vs Upstream (4f8d5cd)</text>
-  <text x="24" y="53" class="subtitle">Windows/AMD64 · Intel Core Ultra 9 275HX · Pinned CPU 15 · GOMAXPROCS=1 · Go 1.27.5 · 7 reps (median base/opt, log10 scale, higher is better)</text>
+  <text x="24" y="53" class="subtitle">Windows/AMD64 · Intel Core Ultra 9 275HX · Pinned CPU 15 · GOMAXPROCS=1 · Go 1.27.5 · 5–7 reps (median base/opt, log10 scale, higher is better)</text>
   <rect x="924.0" y="16" width="212" height="24" rx="6" class="badge-bg"/>
-  <text x="1030.0" y="32" class="badge-txt">Dataset: v0.3.25 vs 4f8d5cd</text>
+  <text x="1030.0" y="32" class="badge-txt">Dataset: v0.3.26 vs 4f8d5cd</text>
   <rect x="24.0" y="70" width="212.8" height="74" rx="8" class="card"/>
   <rect x="24.0" y="70" width="212.8" height="3" rx="1.5" fill="#4f46e5"/>
   <text x="37.0" y="91" class="kpi-lbl">ALL 103 BENCHMARKS</text>
-  <text x="37.0" y="116" class="kpi-val">16.39×</text>
-  <text x="37.0" y="133" class="kpi-sub">med 8.83× · 99/103 ≥ 1×</text>
+  <text x="37.0" y="116" class="kpi-val">17.39×</text>
+  <text x="37.0" y="133" class="kpi-sub">med 9.77× · 102/103 ≥ 1×</text>
   <rect x="248.8" y="70" width="212.8" height="74" rx="8" class="card"/>
   <rect x="248.8" y="70" width="212.8" height="3" rx="1.5" fill="#4f46e5"/>
   <text x="261.8" y="91" class="kpi-lbl">UPSTREAM 61</text>
-  <text x="261.8" y="116" class="kpi-val">29.97×</text>
-  <text x="261.8" y="133" class="kpi-sub">med 12.92× · 0 &lt; 1×</text>
+  <text x="261.8" y="116" class="kpi-val">32.41×</text>
+  <text x="261.8" y="133" class="kpi-sub">med 13.04× · 0 &lt; 1×</text>
   <rect x="473.6" y="70" width="212.8" height="74" rx="8" class="card"/>
   <rect x="473.6" y="70" width="212.8" height="3" rx="1.5" fill="#059669"/>
   <text x="486.6" y="91" class="kpi-lbl">TRAD 25 (AWFY+GAME+SCI)</text>
-  <text x="486.6" y="116" class="kpi-val">2.10×</text>
-  <text x="486.6" y="133" class="kpi-sub">med 1.86× · 2.04× batch sum</text>
+  <text x="486.6" y="116" class="kpi-val">2.09×</text>
+  <text x="486.6" y="133" class="kpi-sub">med 1.96× · 2.10× batch sum</text>
   <rect x="698.4" y="70" width="212.8" height="74" rx="8" class="card"/>
   <rect x="698.4" y="70" width="212.8" height="3" rx="1.5" fill="#059669"/>
   <text x="711.4" y="91" class="kpi-lbl">EXTERNAL 24 (A12+M12)</text>
-  <text x="711.4" y="116" class="kpi-val">5.16×</text>
-  <text x="711.4" y="133" class="kpi-sub">med 3.36× · 0 &lt; 1×</text>
+  <text x="711.4" y="116" class="kpi-val">5.17×</text>
+  <text x="711.4" y="133" class="kpi-sub">med 3.50× · 0 &lt; 1×</text>
   <rect x="923.2" y="70" width="212.8" height="74" rx="8" class="card"/>
   <rect x="923.2" y="70" width="212.8" height="3" rx="1.5" fill="#0d9488"/>
   <text x="936.2" y="91" class="kpi-lbl">HELDOUT 18 (HO_*)</text>
-  <text x="936.2" y="116" class="kpi-val">9.91×</text>
-  <text x="936.2" y="133" class="kpi-sub">med 16.78× · 4 neg. ctrl</text>
+  <text x="936.2" y="116" class="kpi-val">10.62×</text>
+  <text x="936.2" y="133" class="kpi-sub">med 17.79× · 1 neg. ctrl</text>
   <line x1="24" y1="158" x2="1136" y2="158" class="axis-line"/>
   <line x1="176.0" y1="186" x2="500.0" y2="186" class="axis-line"/>
   <text x="196.1" y="179" class="tick">1×</text>
@@ -74,193 +74,193 @@
   <line x1="463.6" y1="186" x2="463.6" y2="1393.0" class="grid"/>
   <rect x="24" y="192.0" width="544" height="20.0" rx="4" class="grp-bg"/>
   <text x="32" y="206.5" class="grp-title">awfy (14)</text>
-  <text x="560" y="206.5" class="grp-meta">geo 2.04× · med 1.87×</text>
+  <text x="560" y="206.5" class="grp-meta">geo 2.05× · med 1.98×</text>
   <text x="168" y="227.3" class="label">NBody</text>
-  <rect x="196.1" y="218.0" width="60.5" height="11.5" rx="2" fill="#059669"/>
-  <text x="264.6" y="227.3" class="val" fill="#047857">8.02×</text>
+  <rect x="196.1" y="218.0" width="58.6" height="11.5" rx="2" fill="#059669"/>
+  <text x="262.8" y="227.3" class="val" fill="#047857">7.53×</text>
   <text x="168" y="244.8" class="label">Mandelbrot</text>
-  <rect x="196.1" y="235.5" width="42.9" height="11.5" rx="2" fill="#059669"/>
-  <text x="247.1" y="244.8" class="val" fill="#047857">4.39×</text>
+  <rect x="196.1" y="235.5" width="42.1" height="11.5" rx="2" fill="#059669"/>
+  <text x="246.3" y="244.8" class="val" fill="#047857">4.27×</text>
   <text x="168" y="262.4" class="label">Sieve</text>
-  <rect x="196.1" y="253.0" width="24.8" height="11.5" rx="2" fill="#059669"/>
-  <text x="229.0" y="262.4" class="val" fill="#047857">2.35×</text>
-  <text x="168" y="279.9" class="label">Json</text>
-  <rect x="196.1" y="270.5" width="22.0" height="11.5" rx="2" fill="#059669"/>
-  <text x="226.2" y="279.9" class="val" fill="#047857">2.14×</text>
-  <text x="168" y="297.4" class="label">CD</text>
-  <rect x="196.1" y="288.0" width="21.8" height="11.5" rx="2" fill="#059669"/>
-  <text x="225.9" y="297.4" class="val" fill="#047857">2.12×</text>
-  <text x="168" y="314.9" class="label">Havlak</text>
-  <rect x="196.1" y="305.5" width="19.0" height="11.5" rx="2" fill="#0d9488"/>
-  <text x="223.2" y="314.9" class="val" fill="#0f766e">1.93×</text>
-  <text x="168" y="332.4" class="label">Permute</text>
-  <rect x="196.1" y="323.0" width="18.2" height="11.5" rx="2" fill="#0d9488"/>
-  <text x="222.3" y="332.4" class="val" fill="#0f766e">1.87×</text>
+  <rect x="196.1" y="253.0" width="26.1" height="11.5" rx="2" fill="#059669"/>
+  <text x="230.3" y="262.4" class="val" fill="#047857">2.46×</text>
+  <text x="168" y="279.9" class="label">CD</text>
+  <rect x="196.1" y="270.5" width="21.9" height="11.5" rx="2" fill="#059669"/>
+  <text x="226.1" y="279.9" class="val" fill="#047857">2.13×</text>
+  <text x="168" y="297.4" class="label">Json</text>
+  <rect x="196.1" y="288.0" width="21.3" height="11.5" rx="2" fill="#059669"/>
+  <text x="225.4" y="297.4" class="val" fill="#047857">2.08×</text>
+  <text x="168" y="314.9" class="label">Permute</text>
+  <rect x="196.1" y="305.5" width="20.8" height="11.5" rx="2" fill="#059669"/>
+  <text x="224.9" y="314.9" class="val" fill="#047857">2.05×</text>
+  <text x="168" y="332.4" class="label">Havlak</text>
+  <rect x="196.1" y="323.0" width="20.2" height="11.5" rx="2" fill="#059669"/>
+  <text x="224.3" y="332.4" class="val" fill="#047857">2.00×</text>
   <text x="168" y="349.9" class="label">Queens</text>
-  <rect x="196.1" y="340.5" width="18.0" height="11.5" rx="2" fill="#0d9488"/>
-  <text x="222.2" y="349.9" class="val" fill="#0f766e">1.86×</text>
+  <rect x="196.1" y="340.5" width="19.5" height="11.5" rx="2" fill="#0d9488"/>
+  <text x="223.7" y="349.9" class="val" fill="#0f766e">1.96×</text>
   <text x="168" y="367.4" class="label">Towers</text>
   <rect x="196.1" y="358.0" width="13.2" height="11.5" rx="2" fill="#0d9488"/>
-  <text x="217.3" y="367.4" class="val" fill="#0f766e">1.57×</text>
-  <text x="168" y="384.9" class="label">Richards</text>
-  <rect x="196.1" y="375.5" width="11.6" height="11.5" rx="2" fill="#0d9488"/>
-  <text x="215.7" y="384.9" class="val" fill="#0f766e">1.49×</text>
-  <text x="168" y="402.4" class="label">List</text>
-  <rect x="196.1" y="393.0" width="10.9" height="11.5" rx="2" fill="#0d9488"/>
-  <text x="215.1" y="402.4" class="val" fill="#0f766e">1.46×</text>
+  <text x="217.3" y="367.4" class="val" fill="#0f766e">1.58×</text>
+  <text x="168" y="384.9" class="label">List</text>
+  <rect x="196.1" y="375.5" width="12.5" height="11.5" rx="2" fill="#0d9488"/>
+  <text x="216.6" y="384.9" class="val" fill="#0f766e">1.54×</text>
+  <text x="168" y="402.4" class="label">Richards</text>
+  <rect x="196.1" y="393.0" width="11.6" height="11.5" rx="2" fill="#0d9488"/>
+  <text x="215.7" y="402.4" class="val" fill="#0f766e">1.49×</text>
   <text x="168" y="419.9" class="label">Storage</text>
-  <rect x="196.1" y="410.5" width="10.8" height="11.5" rx="2" fill="#0d9488"/>
-  <text x="214.9" y="419.9" class="val" fill="#0f766e">1.45×</text>
+  <rect x="196.1" y="410.5" width="10.6" height="11.5" rx="2" fill="#0d9488"/>
+  <text x="214.7" y="419.9" class="val" fill="#0f766e">1.44×</text>
   <text x="168" y="437.4" class="label">DeltaBlue</text>
-  <rect x="196.1" y="428.0" width="9.0" height="11.5" rx="2" fill="#0d9488"/>
-  <text x="213.1" y="437.4" class="val" fill="#0f766e">1.36×</text>
+  <rect x="196.1" y="428.0" width="7.4" height="11.5" rx="2" fill="#0d9488"/>
+  <text x="211.6" y="437.4" class="val" fill="#0f766e">1.29×</text>
   <text x="168" y="454.9" class="label">Bounce</text>
-  <rect x="196.1" y="445.5" width="7.9" height="11.5" rx="2" fill="#0d9488"/>
-  <text x="212.0" y="454.9" class="val" fill="#0f766e">1.31×</text>
+  <rect x="196.1" y="445.5" width="5.4" height="11.5" rx="2" fill="#0d9488"/>
+  <text x="209.5" y="454.9" class="val" fill="#0f766e">1.20×</text>
   <rect x="24" y="470.0" width="544" height="20.0" rx="4" class="grp-bg"/>
   <text x="32" y="484.5" class="grp-title">game (6)</text>
-  <text x="560" y="484.5" class="grp-meta">geo 2.16× · med 2.08×</text>
+  <text x="560" y="484.5" class="grp-meta">geo 2.20× · med 2.06×</text>
   <text x="168" y="505.4" class="label">nbody</text>
-  <rect x="196.1" y="496.0" width="43.7" height="11.5" rx="2" fill="#059669"/>
-  <text x="247.8" y="505.4" class="val" fill="#047857">4.50×</text>
+  <rect x="196.1" y="496.0" width="43.1" height="11.5" rx="2" fill="#059669"/>
+  <text x="247.2" y="505.4" class="val" fill="#047857">4.40×</text>
   <text x="168" y="522.9" class="label">mandelbrot</text>
-  <rect x="196.1" y="513.5" width="32.9" height="11.5" rx="2" fill="#059669"/>
-  <text x="237.0" y="522.9" class="val" fill="#047857">3.10×</text>
+  <rect x="196.1" y="513.5" width="35.6" height="11.5" rx="2" fill="#059669"/>
+  <text x="239.7" y="522.9" class="val" fill="#047857">3.40×</text>
   <text x="168" y="540.4" class="label">binarytrees</text>
-  <rect x="196.1" y="531.0" width="26.3" height="11.5" rx="2" fill="#059669"/>
-  <text x="230.5" y="540.4" class="val" fill="#047857">2.48×</text>
-  <text x="168" y="557.9" class="label">spectralnorm</text>
-  <rect x="196.1" y="548.5" width="15.1" height="11.5" rx="2" fill="#0d9488"/>
-  <text x="219.2" y="557.9" class="val" fill="#0f766e">1.68×</text>
-  <text x="168" y="575.4" class="label">fasta</text>
-  <rect x="196.1" y="566.0" width="11.9" height="11.5" rx="2" fill="#0d9488"/>
-  <text x="216.0" y="575.4" class="val" fill="#0f766e">1.50×</text>
+  <rect x="196.1" y="531.0" width="25.9" height="11.5" rx="2" fill="#059669"/>
+  <text x="230.1" y="540.4" class="val" fill="#047857">2.44×</text>
+  <text x="168" y="557.9" class="label">fasta</text>
+  <rect x="196.1" y="548.5" width="15.0" height="11.5" rx="2" fill="#0d9488"/>
+  <text x="219.1" y="557.9" class="val" fill="#0f766e">1.68×</text>
+  <text x="168" y="575.4" class="label">spectralnorm</text>
+  <rect x="196.1" y="566.0" width="14.3" height="11.5" rx="2" fill="#0d9488"/>
+  <text x="218.4" y="575.4" class="val" fill="#0f766e">1.64×</text>
   <text x="168" y="592.9" class="label">fannkuchredux</text>
-  <rect x="196.1" y="583.5" width="4.4" height="11.5" rx="2" fill="#0d9488"/>
-  <text x="208.5" y="592.9" class="val" fill="#0f766e">1.16×</text>
+  <rect x="196.1" y="583.5" width="3.9" height="11.5" rx="2" fill="#0d9488"/>
+  <text x="208.1" y="592.9" class="val" fill="#0f766e">1.14×</text>
   <rect x="24" y="608.0" width="544" height="20.0" rx="4" class="grp-bg"/>
   <text x="32" y="622.5" class="grp-title">scimark (5)</text>
-  <text x="560" y="622.5" class="grp-meta">geo 2.20× · med 1.55×</text>
+  <text x="560" y="622.5" class="grp-meta">geo 2.09× · med 1.47×</text>
   <text x="168" y="643.4" class="label">MC</text>
-  <rect x="196.1" y="634.0" width="61.7" height="11.5" rx="2" fill="#059669"/>
-  <text x="265.9" y="643.4" class="val" fill="#047857">8.38×</text>
+  <rect x="196.1" y="634.0" width="57.7" height="11.5" rx="2" fill="#059669"/>
+  <text x="261.8" y="643.4" class="val" fill="#047857">7.29×</text>
   <text x="168" y="660.9" class="label">FFT</text>
-  <rect x="196.1" y="651.5" width="30.9" height="11.5" rx="2" fill="#059669"/>
-  <text x="235.0" y="660.9" class="val" fill="#047857">2.90×</text>
+  <rect x="196.1" y="651.5" width="27.5" height="11.5" rx="2" fill="#059669"/>
+  <text x="231.6" y="660.9" class="val" fill="#047857">2.58×</text>
   <text x="168" y="678.4" class="label">SOR</text>
-  <rect x="196.1" y="669.0" width="12.7" height="11.5" rx="2" fill="#0d9488"/>
-  <text x="216.8" y="678.4" class="val" fill="#0f766e">1.55×</text>
+  <rect x="196.1" y="669.0" width="11.3" height="11.5" rx="2" fill="#0d9488"/>
+  <text x="215.4" y="678.4" class="val" fill="#0f766e">1.47×</text>
   <text x="168" y="695.9" class="label">LU</text>
-  <rect x="196.1" y="686.5" width="5.8" height="11.5" rx="2" fill="#0d9488"/>
-  <text x="210.0" y="695.9" class="val" fill="#0f766e">1.22×</text>
+  <rect x="196.1" y="686.5" width="6.5" height="11.5" rx="2" fill="#0d9488"/>
+  <text x="210.6" y="695.9" class="val" fill="#0f766e">1.25×</text>
   <text x="168" y="713.4" class="label">SPARSE</text>
-  <rect x="196.1" y="704.0" width="3.1" height="11.5" rx="2" fill="#0d9488"/>
-  <text x="207.3" y="713.4" class="val" fill="#0f766e">1.11×</text>
+  <rect x="196.1" y="704.0" width="4.2" height="11.5" rx="2" fill="#0d9488"/>
+  <text x="208.3" y="713.4" class="val" fill="#0f766e">1.16×</text>
   <rect x="24" y="728.5" width="544" height="20.0" rx="4" class="grp-bg"/>
   <text x="32" y="743.0" class="grp-title">own (4)</text>
-  <text x="560" y="743.0" class="grp-meta">geo 4.96× · med 7.19×</text>
+  <text x="560" y="743.0" class="grp-meta">geo 4.98× · med 6.61×</text>
   <text x="168" y="763.9" class="label">fib35</text>
-  <rect x="196.1" y="754.5" width="74.3" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="278.4" y="763.9" class="val" fill="#4338ca">12.9×</text>
+  <rect x="196.1" y="754.5" width="74.6" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="278.7" y="763.9" class="val" fill="#4338ca">13.0×</text>
   <text x="168" y="781.4" class="label">sort2</text>
-  <rect x="196.1" y="772.0" width="72.9" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="277.0" y="781.4" class="val" fill="#4338ca">12.3×</text>
+  <rect x="196.1" y="772.0" width="69.5" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="273.7" y="781.4" class="val" fill="#4338ca">11.0×</text>
   <text x="168" y="798.9" class="label">sort</text>
-  <rect x="196.1" y="789.5" width="21.2" height="11.5" rx="2" fill="#059669"/>
-  <text x="225.3" y="798.9" class="val" fill="#047857">2.08×</text>
+  <rect x="196.1" y="789.5" width="23.7" height="11.5" rx="2" fill="#059669"/>
+  <text x="227.9" y="798.9" class="val" fill="#047857">2.26×</text>
   <text x="168" y="816.4" class="label">fibonacci</text>
-  <rect x="196.1" y="807.0" width="17.6" height="11.5" rx="2" fill="#0d9488"/>
-  <text x="221.7" y="816.4" class="val" fill="#0f766e">1.83×</text>
+  <rect x="196.1" y="807.0" width="18.6" height="11.5" rx="2" fill="#0d9488"/>
+  <text x="222.7" y="816.4" class="val" fill="#0f766e">1.90×</text>
   <rect x="24" y="831.5" width="544" height="20.0" rx="4" class="grp-bg"/>
   <text x="32" y="846.0" class="grp-title">micro (3)</text>
-  <text x="560" y="846.0" class="grp-meta">geo 11.9× · med 12.0×</text>
+  <text x="560" y="846.0" class="grp-meta">geo 11.9× · med 12.8×</text>
   <text x="168" y="866.9" class="label">error</text>
-  <rect x="196.1" y="857.5" width="85.1" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="289.3" y="866.9" class="val" fill="#4338ca">18.8×</text>
+  <rect x="196.1" y="857.5" width="83.6" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="287.8" y="866.9" class="val" fill="#4338ca">17.8×</text>
   <text x="168" y="884.4" class="label">call</text>
-  <rect x="196.1" y="875.0" width="72.3" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="276.4" y="884.4" class="val" fill="#4338ca">12.0×</text>
+  <rect x="196.1" y="875.0" width="74.0" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="278.1" y="884.4" class="val" fill="#4338ca">12.8×</text>
   <text x="168" y="901.9" class="label">pcall</text>
-  <rect x="196.1" y="892.5" width="58.3" height="11.5" rx="2" fill="#059669"/>
-  <text x="262.4" y="901.9" class="val" fill="#047857">7.44×</text>
+  <rect x="196.1" y="892.5" width="58.1" height="11.5" rx="2" fill="#059669"/>
+  <text x="262.2" y="901.9" class="val" fill="#047857">7.39×</text>
   <rect x="24" y="917.0" width="544" height="20.0" rx="4" class="grp-bg"/>
   <text x="32" y="931.5" class="grp-title">audit12 (12)</text>
-  <text x="560" y="931.5" class="grp-meta">geo 5.12× · med 3.28×</text>
+  <text x="560" y="931.5" class="grp-meta">geo 5.09× · med 3.07×</text>
   <text x="168" y="952.4" class="label">pcall_mixed</text>
-  <rect x="196.1" y="943.0" width="118.8" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="322.9" y="952.4" class="val" fill="#4338ca">59.7×</text>
+  <rect x="196.1" y="943.0" width="119.9" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="324.0" y="952.4" class="val" fill="#4338ca">62.0×</text>
   <text x="168" y="969.9" class="label">ascii</text>
-  <rect x="196.1" y="960.5" width="98.3" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="302.4" y="969.9" class="val" fill="#4338ca">29.5×</text>
+  <rect x="196.1" y="960.5" width="94.0" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="298.2" y="969.9" class="val" fill="#4338ca">25.5×</text>
   <text x="168" y="987.4" class="label">sort_custom</text>
-  <rect x="196.1" y="978.0" width="81.6" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="285.8" y="987.4" class="val" fill="#4338ca">16.6×</text>
+  <rect x="196.1" y="978.0" width="79.8" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="283.9" y="987.4" class="val" fill="#4338ca">15.6×</text>
   <text x="168" y="1004.9" class="label">recursive</text>
-  <rect x="196.1" y="995.5" width="65.1" height="11.5" rx="2" fill="#059669"/>
-  <text x="269.2" y="1004.9" class="val" fill="#047857">9.40×</text>
+  <rect x="196.1" y="995.5" width="66.2" height="11.5" rx="2" fill="#059669"/>
+  <text x="270.3" y="1004.9" class="val" fill="#047857">9.77×</text>
   <text x="168" y="1022.4" class="label">polymorphic</text>
-  <rect x="196.1" y="1013.0" width="51.6" height="11.5" rx="2" fill="#059669"/>
-  <text x="255.7" y="1022.4" class="val" fill="#047857">5.91×</text>
+  <rect x="196.1" y="1013.0" width="57.5" height="11.5" rx="2" fill="#059669"/>
+  <text x="261.6" y="1022.4" class="val" fill="#047857">7.24×</text>
   <text x="168" y="1039.8" class="label">routing</text>
-  <rect x="196.1" y="1030.5" width="36.8" height="11.5" rx="2" fill="#059669"/>
-  <text x="241.0" y="1039.8" class="val" fill="#047857">3.56×</text>
+  <rect x="196.1" y="1030.5" width="34.9" height="11.5" rx="2" fill="#059669"/>
+  <text x="239.0" y="1039.8" class="val" fill="#047857">3.33×</text>
   <text x="168" y="1057.3" class="label">events</text>
-  <rect x="196.1" y="1048.0" width="31.9" height="11.5" rx="2" fill="#059669"/>
-  <text x="236.0" y="1057.3" class="val" fill="#047857">3.00×</text>
+  <rect x="196.1" y="1048.0" width="29.9" height="11.5" rx="2" fill="#059669"/>
+  <text x="234.1" y="1057.3" class="val" fill="#047857">2.80×</text>
   <text x="168" y="1074.8" class="label">invoice</text>
-  <rect x="196.1" y="1065.5" width="28.4" height="11.5" rx="2" fill="#059669"/>
-  <text x="232.5" y="1074.8" class="val" fill="#047857">2.66×</text>
-  <text x="168" y="1092.3" class="label">queue</text>
-  <rect x="196.1" y="1083.0" width="22.6" height="11.5" rx="2" fill="#059669"/>
-  <text x="226.7" y="1092.3" class="val" fill="#047857">2.17×</text>
-  <text x="168" y="1109.8" class="label">csv</text>
-  <rect x="196.1" y="1100.5" width="22.0" height="11.5" rx="2" fill="#059669"/>
-  <text x="226.1" y="1109.8" class="val" fill="#047857">2.13×</text>
+  <rect x="196.1" y="1065.5" width="26.1" height="11.5" rx="2" fill="#059669"/>
+  <text x="230.2" y="1074.8" class="val" fill="#047857">2.46×</text>
+  <text x="168" y="1092.3" class="label">csv</text>
+  <rect x="196.1" y="1083.0" width="22.8" height="11.5" rx="2" fill="#059669"/>
+  <text x="226.9" y="1092.3" class="val" fill="#047857">2.19×</text>
+  <text x="168" y="1109.8" class="label">queue</text>
+  <rect x="196.1" y="1100.5" width="20.9" height="11.5" rx="2" fill="#059669"/>
+  <text x="225.1" y="1109.8" class="val" fill="#047857">2.06×</text>
   <text x="168" y="1127.3" class="label">stencil</text>
-  <rect x="196.1" y="1118.0" width="7.9" height="11.5" rx="2" fill="#0d9488"/>
-  <text x="212.0" y="1127.3" class="val" fill="#0f766e">1.31×</text>
+  <rect x="196.1" y="1118.0" width="8.3" height="11.5" rx="2" fill="#0d9488"/>
+  <text x="212.5" y="1127.3" class="val" fill="#0f766e">1.33×</text>
   <text x="168" y="1144.8" class="label">histogram</text>
-  <rect x="196.1" y="1135.5" width="4.4" height="11.5" rx="2" fill="#0d9488"/>
-  <text x="208.5" y="1144.8" class="val" fill="#0f766e">1.16×</text>
+  <rect x="196.1" y="1135.5" width="7.0" height="11.5" rx="2" fill="#0d9488"/>
+  <text x="211.1" y="1144.8" class="val" fill="#0f766e">1.27×</text>
   <rect x="24" y="1160.0" width="544" height="20.0" rx="4" class="grp-bg"/>
   <text x="32" y="1174.5" class="grp-title">mixed12 (12)</text>
-  <text x="560" y="1174.5" class="grp-meta">geo 5.21× · med 5.71×</text>
+  <text x="560" y="1174.5" class="grp-meta">geo 5.24× · med 5.71×</text>
   <text x="168" y="1195.3" class="label">skip_bad</text>
-  <rect x="196.1" y="1186.0" width="112.2" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="316.3" y="1195.3" class="val" fill="#4338ca">47.6×</text>
+  <rect x="196.1" y="1186.0" width="111.3" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="315.4" y="1195.3" class="val" fill="#4338ca">46.1×</text>
   <text x="168" y="1212.8" class="label">rle</text>
-  <rect x="196.1" y="1203.5" width="99.0" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="303.1" y="1212.8" class="val" fill="#4338ca">30.2×</text>
+  <rect x="196.1" y="1203.5" width="97.5" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="301.7" y="1212.8" class="val" fill="#4338ca">28.8×</text>
   <text x="168" y="1230.3" class="label">moving_box</text>
-  <rect x="196.1" y="1221.0" width="70.4" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="274.5" y="1230.3" class="val" fill="#4338ca">11.3×</text>
+  <rect x="196.1" y="1221.0" width="67.8" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="271.9" y="1230.3" class="val" fill="#4338ca">10.3×</text>
   <text x="168" y="1247.8" class="label">knapsack</text>
-  <rect x="196.1" y="1238.5" width="69.8" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="273.9" y="1247.8" class="val" fill="#4338ca">11.1×</text>
+  <rect x="196.1" y="1238.5" width="66.7" height="11.5" rx="2" fill="#059669"/>
+  <text x="270.8" y="1247.8" class="val" fill="#047857">9.93×</text>
   <text x="168" y="1265.3" class="label">pixel_blend</text>
-  <rect x="196.1" y="1256.0" width="63.2" height="11.5" rx="2" fill="#059669"/>
-  <text x="267.4" y="1265.3" class="val" fill="#047857">8.83×</text>
+  <rect x="196.1" y="1256.0" width="64.4" height="11.5" rx="2" fill="#059669"/>
+  <text x="268.5" y="1265.3" class="val" fill="#047857">9.17×</text>
   <text x="168" y="1282.8" class="label">path_components</text>
-  <rect x="196.1" y="1273.5" width="61.3" height="11.5" rx="2" fill="#059669"/>
-  <text x="265.4" y="1282.8" class="val" fill="#047857">8.26×</text>
-  <text x="168" y="1300.3" class="label">object_pool</text>
-  <rect x="196.1" y="1291.0" width="33.5" height="11.5" rx="2" fill="#059669"/>
-  <text x="237.6" y="1300.3" class="val" fill="#047857">3.17×</text>
-  <text x="168" y="1317.8" class="label">prefix_search</text>
-  <rect x="196.1" y="1308.5" width="32.4" height="11.5" rx="2" fill="#059669"/>
-  <text x="236.5" y="1317.8" class="val" fill="#047857">3.05×</text>
+  <rect x="196.1" y="1273.5" width="60.0" height="11.5" rx="2" fill="#059669"/>
+  <text x="264.2" y="1282.8" class="val" fill="#047857">7.90×</text>
+  <text x="168" y="1300.3" class="label">prefix_search</text>
+  <rect x="196.1" y="1291.0" width="36.5" height="11.5" rx="2" fill="#059669"/>
+  <text x="240.7" y="1300.3" class="val" fill="#047857">3.52×</text>
+  <text x="168" y="1317.8" class="label">object_pool</text>
+  <rect x="196.1" y="1308.5" width="36.3" height="11.5" rx="2" fill="#059669"/>
+  <text x="240.4" y="1317.8" class="val" fill="#047857">3.49×</text>
   <text x="168" y="1335.3" class="label">tree_total</text>
-  <rect x="196.1" y="1326.0" width="16.3" height="11.5" rx="2" fill="#0d9488"/>
-  <text x="220.5" y="1335.3" class="val" fill="#0f766e">1.76×</text>
-  <text x="168" y="1352.8" class="label">rank_records</text>
-  <rect x="196.1" y="1343.5" width="8.2" height="11.5" rx="2" fill="#0d9488"/>
-  <text x="212.3" y="1352.8" class="val" fill="#0f766e">1.33×</text>
+  <rect x="196.1" y="1326.0" width="20.1" height="11.5" rx="2" fill="#0d9488"/>
+  <text x="224.2" y="1335.3" class="val" fill="#0f766e">2.00×</text>
+  <text x="168" y="1352.8" class="label">merge_ranges</text>
+  <rect x="196.1" y="1343.5" width="7.0" height="11.5" rx="2" fill="#0d9488"/>
+  <text x="211.2" y="1352.8" class="val" fill="#0f766e">1.27×</text>
   <text x="168" y="1370.3" class="label">pixels</text>
   <rect x="196.1" y="1361.0" width="6.5" height="11.5" rx="2" fill="#0d9488"/>
   <text x="210.6" y="1370.3" class="val" fill="#0f766e">1.25×</text>
-  <text x="168" y="1387.8" class="label">merge_ranges</text>
-  <rect x="196.1" y="1378.5" width="2.3" height="11.5" rx="2" fill="#0d9488"/>
-  <text x="206.4" y="1387.8" class="val" fill="#0f766e">1.08×</text>
+  <text x="168" y="1387.8" class="label">rank_records</text>
+  <rect x="196.1" y="1378.5" width="3.3" height="11.5" rx="2" fill="#0d9488"/>
+  <text x="207.4" y="1387.8" class="val" fill="#0f766e">1.12×</text>
   <line x1="792.0" y1="186" x2="1068.0" y2="186" class="axis-line"/>
   <text x="809.1" y="179" class="tick">1×</text>
   <line x1="809.1" y1="186" x2="809.1" y2="1103.5" class="refline"/>
@@ -276,154 +276,154 @@
   <line x1="1037.0" y1="186" x2="1037.0" y2="1103.5" class="grid"/>
   <rect x="592" y="192.0" width="544" height="20.0" rx="4" class="grp-bg"/>
   <text x="600" y="206.5" class="grp-title">pair (16)</text>
-  <text x="1128" y="206.5" class="grp-meta">geo 471× · med 367×</text>
-  <text x="784" y="227.3" class="label">sliceA</text>
-  <rect x="809.1" y="218.0" width="226.6" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="1043.8" y="227.3" class="val" fill="#4338ca">9513×</text>
-  <text x="784" y="244.8" class="label">allocB</text>
-  <rect x="809.1" y="235.5" width="215.2" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="1032.3" y="244.8" class="val" fill="#4338ca">5993×</text>
-  <text x="784" y="262.4" class="label">sliceB</text>
-  <rect x="809.1" y="253.0" width="199.5" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="1016.6" y="262.4" class="val" fill="#4338ca">3175×</text>
+  <text x="1128" y="206.5" class="grp-meta">geo 633× · med 423×</text>
+  <text x="784" y="227.3" class="label">sliceB</text>
+  <rect x="809.1" y="218.0" width="241.9" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="1059.1" y="227.3" class="val" fill="#4338ca">17658×</text>
+  <text x="784" y="244.8" class="label">sliceA</text>
+  <rect x="809.1" y="235.5" width="227.8" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="1045.0" y="244.8" class="val" fill="#4338ca">9988×</text>
+  <text x="784" y="262.4" class="label">allocB</text>
+  <rect x="809.1" y="253.0" width="214.1" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="1031.3" y="262.4" class="val" fill="#4338ca">5738×</text>
   <text x="784" y="279.9" class="label">methodB</text>
-  <rect x="809.1" y="270.5" width="181.4" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="998.6" y="279.9" class="val" fill="#4338ca">1530×</text>
+  <rect x="809.1" y="270.5" width="182.0" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="999.1" y="279.9" class="val" fill="#4338ca">1564×</text>
   <text x="784" y="297.4" class="label">callB</text>
-  <rect x="809.1" y="288.0" width="171.2" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="988.3" y="297.4" class="val" fill="#4338ca">1012×</text>
-  <text x="784" y="314.9" class="label">intrinsicA</text>
-  <rect x="809.1" y="305.5" width="150.3" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="967.5" y="314.9" class="val" fill="#4338ca">435×</text>
-  <text x="784" y="332.4" class="label">fieldB</text>
-  <rect x="809.1" y="323.0" width="150.2" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="967.4" y="332.4" class="val" fill="#4338ca">434×</text>
-  <text x="784" y="349.9" class="label">intrinsicB</text>
-  <rect x="809.1" y="340.5" width="150.0" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="967.2" y="349.9" class="val" fill="#4338ca">430×</text>
-  <text x="784" y="367.4" class="label">callA</text>
-  <rect x="809.1" y="358.0" width="141.5" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="958.6" y="367.4" class="val" fill="#4338ca">304×</text>
-  <text x="784" y="384.9" class="label">allocA</text>
-  <rect x="809.1" y="375.5" width="140.7" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="957.9" y="384.9" class="val" fill="#4338ca">296×</text>
-  <text x="784" y="402.4" class="label">fieldA</text>
-  <rect x="809.1" y="393.0" width="138.1" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="955.2" y="402.4" class="val" fill="#4338ca">266×</text>
-  <text x="784" y="419.9" class="label">nestedA</text>
-  <rect x="809.1" y="410.5" width="136.9" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="954.1" y="419.9" class="val" fill="#4338ca">253×</text>
-  <text x="784" y="437.4" class="label">methodA</text>
-  <rect x="809.1" y="428.0" width="130.3" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="947.4" y="437.4" class="val" fill="#4338ca">193×</text>
-  <text x="784" y="454.9" class="label">nestedB</text>
-  <rect x="809.1" y="445.5" width="114.0" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="931.1" y="454.9" class="val" fill="#4338ca">100×</text>
-  <text x="784" y="472.4" class="label">strideA</text>
-  <rect x="809.1" y="463.0" width="95.2" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="912.3" y="472.4" class="val" fill="#4338ca">46.8×</text>
-  <text x="784" y="489.9" class="label">strideB</text>
-  <rect x="809.1" y="480.5" width="95.0" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="912.2" y="489.9" class="val" fill="#4338ca">46.6×</text>
+  <rect x="809.1" y="288.0" width="173.9" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="991.1" y="297.4" class="val" fill="#4338ca">1130×</text>
+  <text x="784" y="314.9" class="label">nestedB</text>
+  <rect x="809.1" y="305.5" width="160.0" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="977.1" y="314.9" class="val" fill="#4338ca">643×</text>
+  <text x="784" y="332.4" class="label">intrinsicA</text>
+  <rect x="809.1" y="323.0" width="153.7" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="970.8" y="332.4" class="val" fill="#4338ca">498×</text>
+  <text x="784" y="349.9" class="label">methodA</text>
+  <rect x="809.1" y="340.5" width="151.1" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="968.3" y="349.9" class="val" fill="#4338ca">450×</text>
+  <text x="784" y="367.4" class="label">intrinsicB</text>
+  <rect x="809.1" y="358.0" width="147.9" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="965.1" y="367.4" class="val" fill="#4338ca">395×</text>
+  <text x="784" y="384.9" class="label">fieldB</text>
+  <rect x="809.1" y="375.5" width="145.4" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="962.5" y="384.9" class="val" fill="#4338ca">357×</text>
+  <text x="784" y="402.4" class="label">allocA</text>
+  <rect x="809.1" y="393.0" width="143.4" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="960.6" y="402.4" class="val" fill="#4338ca">329×</text>
+  <text x="784" y="419.9" class="label">callA</text>
+  <rect x="809.1" y="410.5" width="142.4" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="959.5" y="419.9" class="val" fill="#4338ca">316×</text>
+  <text x="784" y="437.4" class="label">fieldA</text>
+  <rect x="809.1" y="428.0" width="138.5" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="955.6" y="437.4" class="val" fill="#4338ca">270×</text>
+  <text x="784" y="454.9" class="label">nestedA</text>
+  <rect x="809.1" y="445.5" width="137.4" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="954.6" y="454.9" class="val" fill="#4338ca">258×</text>
+  <text x="784" y="472.4" class="label">strideB</text>
+  <rect x="809.1" y="463.0" width="98.0" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="915.2" y="472.4" class="val" fill="#4338ca">52.5×</text>
+  <text x="784" y="489.9" class="label">strideA</text>
+  <rect x="809.1" y="480.5" width="95.8" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="912.9" y="489.9" class="val" fill="#4338ca">48.0×</text>
   <rect x="592" y="505.0" width="544" height="20.0" rx="4" class="grp-bg"/>
   <text x="600" y="519.5" class="grp-title">extra (13)</text>
-  <text x="1128" y="519.5" class="grp-meta">geo 361× · med 410×</text>
+  <text x="1128" y="519.5" class="grp-meta">geo 364× · med 447×</text>
   <text x="784" y="540.4" class="label">mixed_loops</text>
-  <rect x="809.1" y="531.0" width="168.0" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="985.1" y="540.4" class="val" fill="#4338ca">888×</text>
+  <rect x="809.1" y="531.0" width="168.2" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="985.3" y="540.4" class="val" fill="#4338ca">896×</text>
   <text x="784" y="557.9" class="label">shape_fallback</text>
-  <rect x="809.1" y="548.5" width="165.9" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="983.0" y="557.9" class="val" fill="#4338ca">816×</text>
-  <text x="784" y="575.4" class="label">two_fields</text>
-  <rect x="809.1" y="566.0" width="156.2" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="973.4" y="575.4" class="val" fill="#4338ca">553×</text>
-  <text x="784" y="592.9" class="label">newindex</text>
-  <rect x="809.1" y="583.5" width="155.3" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="972.4" y="592.9" class="val" fill="#4338ca">532×</text>
-  <text x="784" y="610.4" class="label">alias</text>
-  <rect x="809.1" y="601.0" width="150.1" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="967.3" y="610.4" class="val" fill="#4338ca">432×</text>
+  <rect x="809.1" y="548.5" width="158.0" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="975.2" y="557.9" class="val" fill="#4338ca">594×</text>
+  <text x="784" y="575.4" class="label">newindex</text>
+  <rect x="809.1" y="566.0" width="155.6" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="972.8" y="575.4" class="val" fill="#4338ca">539×</text>
+  <text x="784" y="592.9" class="label">two_fields</text>
+  <rect x="809.1" y="583.5" width="153.4" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="970.6" y="592.9" class="val" fill="#4338ca">493×</text>
+  <text x="784" y="610.4" class="label">changing_receiver</text>
+  <rect x="809.1" y="601.0" width="152.9" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="970.1" y="610.4" class="val" fill="#4338ca">484×</text>
   <text x="784" y="627.9" class="label">update</text>
-  <rect x="809.1" y="618.5" width="149.0" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="966.1" y="627.9" class="val" fill="#4338ca">413×</text>
-  <text x="784" y="645.4" class="label">changing_receiver</text>
-  <rect x="809.1" y="636.0" width="148.8" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="966.0" y="645.4" class="val" fill="#4338ca">410×</text>
+  <rect x="809.1" y="618.5" width="152.4" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="969.5" y="627.9" class="val" fill="#4338ca">473×</text>
+  <text x="784" y="645.4" class="label">alias</text>
+  <rect x="809.1" y="636.0" width="151.0" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="968.1" y="645.4" class="val" fill="#4338ca">447×</text>
   <text x="784" y="662.9" class="label">many_slots</text>
-  <rect x="809.1" y="653.5" width="143.6" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="960.7" y="662.9" class="val" fill="#4338ca">331×</text>
+  <rect x="809.1" y="653.5" width="150.1" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="967.2" y="662.9" class="val" fill="#4338ca">431×</text>
   <text x="784" y="680.4" class="label">sum_branch</text>
-  <rect x="809.1" y="671.0" width="140.7" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="957.9" y="680.4" class="val" fill="#4338ca">295×</text>
+  <rect x="809.1" y="671.0" width="142.5" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="959.7" y="680.4" class="val" fill="#4338ca">317×</text>
   <text x="784" y="697.9" class="label">indirect</text>
-  <rect x="809.1" y="688.5" width="137.2" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="954.3" y="697.9" class="val" fill="#4338ca">256×</text>
+  <rect x="809.1" y="688.5" width="138.2" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="955.4" y="697.9" class="val" fill="#4338ca">267×</text>
   <text x="784" y="715.4" class="label">int_read</text>
-  <rect x="809.1" y="706.0" width="135.9" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="953.0" y="715.4" class="val" fill="#4338ca">243×</text>
+  <rect x="809.1" y="706.0" width="136.9" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="954.1" y="715.4" class="val" fill="#4338ca">253×</text>
   <text x="784" y="732.9" class="label">alloc_escape</text>
-  <rect x="809.1" y="723.5" width="127.9" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="945.0" y="732.9" class="val" fill="#4338ca">176×</text>
+  <rect x="809.1" y="723.5" width="126.7" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="943.9" y="732.9" class="val" fill="#4338ca">168×</text>
   <text x="784" y="750.4" class="label">pcall_value</text>
-  <rect x="809.1" y="741.0" width="115.0" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="932.2" y="750.4" class="val" fill="#4338ca">105×</text>
+  <rect x="809.1" y="741.0" width="110.8" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="928.0" y="750.4" class="val" fill="#4338ca">88.2×</text>
   <rect x="592" y="765.5" width="544" height="20.0" rx="4" class="grp-bg"/>
   <text x="600" y="780.0" class="grp-title">heldout (18)</text>
-  <text x="1128" y="780.0" class="grp-meta">geo 9.91× · med 16.8×</text>
+  <text x="1128" y="780.0" class="grp-meta">geo 10.6× · med 17.8×</text>
   <text x="784" y="800.9" class="label">ho_r1_inv_expr_fold</text>
-  <rect x="809.1" y="791.5" width="121.0" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="938.1" y="800.9" class="val" fill="#4338ca">133×</text>
-  <text x="784" y="818.4" class="label">ho_r2_masked_intermediate</text>
-  <rect x="809.1" y="809.0" width="108.1" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="925.3" y="818.4" class="val" fill="#4338ca">79.1×</text>
-  <text x="784" y="835.9" class="label">ho_r1_multichunk_long</text>
-  <rect x="809.1" y="826.5" width="107.8" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="924.9" y="835.9" class="val" fill="#4338ca">78.0×</text>
+  <rect x="809.1" y="791.5" width="118.8" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="936.0" y="800.9" class="val" fill="#4338ca">122×</text>
+  <text x="784" y="818.4" class="label">ho_r1_multichunk_long</text>
+  <rect x="809.1" y="809.0" width="109.5" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="926.6" y="818.4" class="val" fill="#4338ca">83.5×</text>
+  <text x="784" y="835.9" class="label">ho_r2_masked_intermediate</text>
+  <rect x="809.1" y="826.5" width="107.0" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="924.2" y="835.9" class="val" fill="#4338ca">75.7×</text>
   <text x="784" y="853.4" class="label">ho_r2_odd_width_mask</text>
-  <rect x="809.1" y="844.0" width="102.5" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="919.7" y="853.4" class="val" fill="#4338ca">63.1×</text>
+  <rect x="809.1" y="844.0" width="104.7" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="921.8" y="853.4" class="val" fill="#4338ca">68.9×</text>
   <text x="784" y="870.9" class="label">ho_r2_unmasked_big</text>
-  <rect x="809.1" y="861.5" width="99.3" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="916.4" y="870.9" class="val" fill="#4338ca">55.2×</text>
+  <rect x="809.1" y="861.5" width="102.3" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="919.4" y="870.9" class="val" fill="#4338ca">62.4×</text>
   <text x="784" y="888.4" class="label">ho_r1_shift_temp</text>
-  <rect x="809.1" y="879.0" width="98.1" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="915.2" y="888.4" class="val" fill="#4338ca">52.7×</text>
-  <text x="784" y="905.9" class="label">ho_r1_commuted_rename</text>
-  <rect x="809.1" y="896.5" width="82.7" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="899.8" y="905.9" class="val" fill="#4338ca">28.2×</text>
-  <text x="784" y="923.4" class="label">ho_r2_masked_sub_counter</text>
-  <rect x="809.1" y="914.0" width="82.6" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="899.8" y="923.4" class="val" fill="#4338ca">28.2×</text>
+  <rect x="809.1" y="879.0" width="99.5" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="916.6" y="888.4" class="val" fill="#4338ca">55.8×</text>
+  <text x="784" y="905.9" class="label">ho_r2_masked_sub_counter</text>
+  <rect x="809.1" y="896.5" width="86.0" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="903.2" y="905.9" class="val" fill="#4338ca">32.4×</text>
+  <text x="784" y="923.4" class="label">ho_r1_commuted_rename</text>
+  <rect x="809.1" y="914.0" width="83.0" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="900.1" y="923.4" class="val" fill="#4338ca">28.6×</text>
   <text x="784" y="940.9" class="label">ho_r2_neg_stride_dyn_coeff</text>
-  <rect x="809.1" y="931.5" width="79.1" height="11.5" rx="2" fill="#4f46e5"/>
-  <text x="896.3" y="940.9" class="val" fill="#4338ca">24.5×</text>
+  <rect x="809.1" y="931.5" width="79.0" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="896.2" y="940.9" class="val" fill="#4338ca">24.4×</text>
   <text x="784" y="958.4" class="label">ho_r1_wrap_boundary</text>
-  <rect x="809.1" y="949.0" width="54.6" height="11.5" rx="2" fill="#059669"/>
-  <text x="871.7" y="958.4" class="val" fill="#047857">9.08×</text>
+  <rect x="809.1" y="949.0" width="59.7" height="11.5" rx="2" fill="#4f46e5"/>
+  <text x="876.9" y="958.4" class="val" fill="#4338ca">11.2×</text>
   <text x="784" y="975.9" class="label">ho_r1_neg_stride_dyn</text>
-  <rect x="809.1" y="966.5" width="52.5" height="11.5" rx="2" fill="#059669"/>
-  <text x="869.7" y="975.9" class="val" fill="#047857">8.36×</text>
+  <rect x="809.1" y="966.5" width="56.7" height="11.5" rx="2" fill="#059669"/>
+  <text x="873.8" y="975.9" class="val" fill="#047857">9.88×</text>
   <text x="784" y="993.4" class="label">ho_r2_dyn_mask_mixed_fallback</text>
-  <rect x="809.1" y="984.0" width="16.2" height="11.5" rx="2" fill="#0d9488"/>
-  <text x="833.3" y="993.4" class="val" fill="#0f766e">1.92×</text>
-  <text x="784" y="1010.9" class="label">ho_neg_table_write</text>
-  <rect x="809.1" y="1001.5" width="9.3" height="11.5" rx="2" fill="#0d9488"/>
-  <text x="826.4" y="1010.9" class="val" fill="#0f766e">1.46×</text>
-  <text x="784" y="1028.3" class="label">ho_edge_short_below_min</text>
-  <rect x="809.1" y="1019.0" width="7.9" height="11.5" rx="2" fill="#0d9488"/>
-  <text x="825.1" y="1028.3" class="val" fill="#0f766e">1.38×</text>
-  <text x="784" y="1045.8" class="label-neg">ho_neg_nonlinear_xx</text>
-  <rect x="809.1" y="1036.5" width="1.5" height="11.5" rx="2" fill="#d97706"/>
-  <text x="817.1" y="1045.8" class="val" fill="#b45309">1.00×</text>
-  <text x="784" y="1063.3" class="label-neg">ho_neg_noncontig_mask</text>
-  <rect x="809.1" y="1054.0" width="1.5" height="11.5" rx="2" fill="#d97706"/>
-  <text x="817.1" y="1063.3" class="val" fill="#b45309">1.00×</text>
-  <text x="784" y="1080.8" class="label-neg">ho_neg_floor_div</text>
-  <rect x="809.1" y="1071.5" width="1.5" height="11.5" rx="2" fill="#d97706"/>
-  <text x="817.1" y="1080.8" class="val" fill="#b45309">1.00×</text>
-  <text x="784" y="1098.3" class="label-neg">ho_edge_debug_hook</text>
-  <rect x="808.9" y="1089.0" width="1.5" height="11.5" rx="2" fill="#d97706"/>
-  <text x="817.1" y="1098.3" class="val" fill="#b45309">0.99×</text>
+  <rect x="809.1" y="984.0" width="15.0" height="11.5" rx="2" fill="#0d9488"/>
+  <text x="832.1" y="993.4" class="val" fill="#0f766e">1.83×</text>
+  <text x="784" y="1010.9" class="label">ho_edge_short_below_min</text>
+  <rect x="809.1" y="1001.5" width="13.0" height="11.5" rx="2" fill="#0d9488"/>
+  <text x="830.2" y="1010.9" class="val" fill="#0f766e">1.69×</text>
+  <text x="784" y="1028.3" class="label">ho_neg_table_write</text>
+  <rect x="809.1" y="1019.0" width="10.0" height="11.5" rx="2" fill="#0d9488"/>
+  <text x="827.2" y="1028.3" class="val" fill="#0f766e">1.50×</text>
+  <text x="784" y="1045.8" class="label">ho_edge_debug_hook</text>
+  <rect x="809.1" y="1036.5" width="5.1" height="11.5" rx="2" fill="#0d9488"/>
+  <text x="822.2" y="1045.8" class="val" fill="#0f766e">1.23×</text>
+  <text x="784" y="1063.3" class="label">ho_neg_noncontig_mask</text>
+  <rect x="809.1" y="1054.0" width="2.4" height="11.5" rx="2" fill="#0d9488"/>
+  <text x="819.6" y="1063.3" class="val" fill="#0f766e">1.10×</text>
+  <text x="784" y="1080.8" class="label">ho_neg_nonlinear_xx</text>
+  <rect x="809.1" y="1071.5" width="1.6" height="11.5" rx="2" fill="#0d9488"/>
+  <text x="818.8" y="1080.8" class="val" fill="#0f766e">1.07×</text>
+  <text x="784" y="1098.3" class="label-neg">ho_neg_floor_div</text>
+  <rect x="808.1" y="1089.0" width="1.5" height="11.5" rx="2" fill="#d97706"/>
+  <text x="817.1" y="1098.3" class="val" fill="#b45309">0.96×</text>
   <rect x="592" y="1121.5" width="544" height="168" rx="8" class="card"/>
   <text x="608" y="1145.5" class="leg-title">Speedup Bands &amp; Attribution Summary</text>
   <rect x="608" y="1161.5" width="14" height="11" rx="2" fill="#4f46e5"/>
@@ -436,12 +436,12 @@
   <text x="888" y="1193.0" class="leg-txt">&lt; 1× (expected negative control)</text>
   <line x1="608" y1="1213.5" x2="1120" y2="1213.5" class="axis-line"/>
   <text x="608" y="1235.5" class="leg-txt">Algorithmic rules off (61, MOELUA_JIT_ALG=off):</text>
-  <text x="1120" y="1235.5" class="leg-mono" text-anchor="end">5.02× geo · 2.26× batch sum</text>
+  <text x="1120" y="1235.5" class="leg-mono" text-anchor="end">4.86× geo · 2.37× batch sum</text>
   <text x="608" y="1254.5" class="leg-txt">Non-micro 29 (awfy + game + scimark + own):</text>
-  <text x="1120" y="1254.5" class="leg-mono" text-anchor="end">2.37× geo</text>
+  <text x="1120" y="1254.5" class="leg-mono" text-anchor="end">2.36× geo</text>
   <text x="608" y="1273.5" class="leg-txt">Overall range across all 103 benchmarks:</text>
-  <text x="1120" y="1273.5" class="leg-mono" text-anchor="end">0.99× – 9513×</text>
+  <text x="1120" y="1273.5" class="leg-mono" text-anchor="end">0.96× – 17658×</text>
   <line x1="24" y1="1403" x2="1136" y2="1403" class="axis-line"/>
-  <text x="24" y="1421" class="foot">Baseline: upstream yuchanns/moelua 4f8d5cd (v0.2.0-alpha.3) · Measured dataset: v0.3.25 (6e99f45 vs 4f8d5cd, 4 &lt; 1×, all ≥ 0.99×).</text>
-  <text x="24" y="1437" class="foot">Heldout negative/hook controls (&lt; 1×): ho_edge_debug_hook (0.99×), ho_neg_floor_div (1.00×), ho_neg_noncontig_mask (1.00×), ho_neg_nonlinear_xx (1.00×).</text>
+  <text x="24" y="1421" class="foot">Baseline: upstream yuchanns/moelua 4f8d5cd (v0.2.0-alpha.3) · Measured dataset: v0.3.26 (3ff8305 vs 4f8d5cd, 1 &lt; 1×, all ≥ 0.96×).</text>
+  <text x="24" y="1437" class="foot">Heldout negative/hook controls (&lt; 1×): ho_neg_floor_div (0.96×).</text>
 </svg>
