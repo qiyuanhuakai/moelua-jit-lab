@@ -70,6 +70,7 @@ func OptimizeRegionWithConfig(reg *LoopRegion, algFlags AlgFlags, algSink *AlgRe
 			elimDeadLoopVars(reg)
 			runDCE(reg)
 		}
+		runUniformDynShapeBCE(reg)
 		if strengthReduceIdxMod(reg) {
 			runDCE(reg)
 		}
@@ -79,6 +80,391 @@ func OptimizeRegionWithConfig(reg *LoopRegion, algFlags AlgFlags, algSink *AlgRe
 		runInnerForUnroll2(reg)
 	}
 	return true
+}
+
+// runUniformDynShapeBCE hoists per-iteration table-array bounds/tag checks, dynamic
+// 1-way or 2-way shape guards (OpGuardShapeDyn / OpCmpShapeDyn), and integer slot tag
+// checks into a single preheader OpGuardArrUniformShape scan.
+func runUniformDynShapeBCE(reg *LoopRegion) {
+	if reg == nil || reg.Kind != LoopForInt || len(reg.Blocks) == 0 {
+		return
+	}
+	// Reject any loop that mutates arrays, writes float slots, allocates/mutates shapes,
+	// or writes closed upvalues so uniform shapes and tagInt slots remain invariant.
+	for _, blk := range reg.Blocks {
+		if blk == nil {
+			continue
+		}
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			if in.Dead {
+				continue
+			}
+			switch in.Op {
+			case OpStoreArrInt, OpStoreArrFlt, OpStoreArrGenericFlt, OpStoreArrBool, OpStoreArrTable,
+				OpStoreSlotFloat, OpNewTableSmall, OpGuardMetaNewIndexInc, OpGuardMetaIndexLeaf, OpStoreClosedInt:
+				return
+			}
+		}
+	}
+	idxVar := -1
+	for vi, lv := range reg.Vars {
+		if lv.IsForIdx {
+			idxVar = vi
+			break
+		}
+	}
+	preArr := make(map[ValID]bool, 4)
+	preSelfShape := make(map[ValID]bool, 4)
+	preConst := make(map[ValID]int64, 8)
+	preRange := make(map[ValID]bool, 4)
+	var arrOrder []ValID
+	for i := range reg.Preheader {
+		in := &reg.Preheader[i]
+		if in.Dead {
+			continue
+		}
+		switch in.Op {
+		case OpGuardTableArr:
+			if in.Type == TArrGeneric {
+				preArr[in.ID] = true
+				arrOrder = append(arrOrder, in.ID)
+			}
+		case OpGuardSelfShape:
+			preSelfShape[in.ID] = true
+		case OpConstInt:
+			preConst[in.ID] = in.ImmI
+		case OpGuardRange:
+			if in.NumArgs == 1 && in.ImmI == 0 && in.ImmI2 == 0 {
+				preRange[in.Args[0]] = true
+			}
+		}
+	}
+	if len(arrOrder) == 0 || len(preSelfShape) == 0 {
+		return
+	}
+	predCount := make([]int, len(reg.Blocks))
+	for _, blk := range reg.Blocks {
+		if blk == nil {
+			continue
+		}
+		switch blk.Term.Kind {
+		case TermJump:
+			if blk.Term.Succ[0] >= 0 && blk.Term.Succ[0] < len(predCount) {
+				predCount[blk.Term.Succ[0]]++
+			}
+		case TermCondBr:
+			for s := 0; s < 2; s++ {
+				if blk.Term.Succ[s] >= 0 && blk.Term.Succ[s] < len(predCount) {
+					predCount[blk.Term.Succ[s]]++
+				}
+			}
+		}
+	}
+
+	for _, arrVal := range arrOrder {
+		var loads []*Inst
+		var maxNeedLen int64
+		tblFromArr := make(map[ValID]bool, 4)
+		varFromArr := make(map[int]bool, 2)
+		loadsOK := true
+		for _, blk := range reg.Blocks {
+			if blk == nil {
+				continue
+			}
+			def := make(map[ValID]*Inst, len(blk.Insts))
+			for i := range blk.Insts {
+				in := &blk.Insts[i]
+				if in.Dead {
+					continue
+				}
+				def[in.ID] = in
+				if in.Op != OpLoadArrTable || in.Args[0] != arrVal {
+					continue
+				}
+				idxDef := def[in.Args[1]]
+				bounded := false
+				if idxDef != nil && idxDef.Op == OpGetVar && int(idxDef.AuxIdx) == idxVar && preRange[arrVal] {
+					bounded = true
+				} else if idxDef != nil {
+					var baseVal ValID
+					var addConst int64
+					if idxDef.Op == OpAddIImm {
+						baseVal = idxDef.Args[0]
+						addConst = idxDef.ImmI
+					} else if idxDef.Op == OpAddI {
+						if c, ok := preConst[idxDef.Args[1]]; ok {
+							baseVal = idxDef.Args[0]
+							addConst = c
+						} else if bd := def[idxDef.Args[1]]; bd != nil && bd.Op == OpConstInt {
+							baseVal = idxDef.Args[0]
+							addConst = bd.ImmI
+						}
+					}
+					if addConst == 1 && baseVal != NoVal {
+						if bd := def[baseVal]; bd != nil {
+							if bd.Op == OpModI && bd.NumArgs == 2 {
+								k, ok := preConst[bd.Args[1]]
+								if !ok {
+									if kd := def[bd.Args[1]]; kd != nil && kd.Op == OpConstInt {
+										k, ok = kd.ImmI, true
+									}
+								}
+								if ok && k >= 2 && k <= 512 {
+									if k > maxNeedLen {
+										maxNeedLen = k
+									}
+									bounded = true
+								}
+							} else if bd.Op == OpAndI && bd.NumArgs == 2 {
+								m, ok := preConst[bd.Args[1]]
+								if !ok {
+									if md := def[bd.Args[1]]; md != nil && md.Op == OpConstInt {
+										m, ok = md.ImmI, true
+									}
+								}
+								if ok && m >= 1 && m < 512 {
+									if m+1 > maxNeedLen {
+										maxNeedLen = m + 1
+									}
+									bounded = true
+								}
+							}
+						}
+					}
+				}
+				if !bounded {
+					loadsOK = false
+					break
+				}
+				loads = append(loads, in)
+				tblFromArr[in.ID] = true
+			}
+			if !loadsOK {
+				break
+			}
+		}
+		if !loadsOK || len(loads) == 0 {
+			continue
+		}
+		for pass := 0; pass < 3; pass++ {
+			changed := false
+			for _, blk := range reg.Blocks {
+				if blk == nil {
+					continue
+				}
+				for i := range blk.Insts {
+					in := &blk.Insts[i]
+					if in.Dead {
+						continue
+					}
+					if in.Op == OpSetVar && tblFromArr[in.Args[0]] && int(in.AuxIdx) >= 0 && int(in.AuxIdx) < len(reg.Vars) && reg.Vars[in.AuxIdx].Type == TTable {
+						if !varFromArr[int(in.AuxIdx)] {
+							varFromArr[int(in.AuxIdx)] = true
+							changed = true
+						}
+					} else if in.Op == OpGetVar && varFromArr[int(in.AuxIdx)] {
+						if !tblFromArr[in.ID] {
+							tblFromArr[in.ID] = true
+							changed = true
+						}
+					}
+				}
+			}
+			if !changed {
+				break
+			}
+		}
+		var shapes []ValID
+		var guards []*Inst
+		var guardBlkIDs []int
+		var cmps []*Inst
+		var cmpBlk *Block
+		needNoMeta := false
+		guardsOK := true
+		addShape := func(sv ValID) int {
+			if !preSelfShape[sv] {
+				return -1
+			}
+			for si, existing := range shapes {
+				if existing == sv {
+					return si
+				}
+			}
+			if len(shapes) >= 2 {
+				return -1
+			}
+			shapes = append(shapes, sv)
+			return len(shapes) - 1
+		}
+		for _, blk := range reg.Blocks {
+			if blk == nil {
+				continue
+			}
+			for i := range blk.Insts {
+				in := &blk.Insts[i]
+				if in.Dead || !tblFromArr[in.Args[0]] {
+					continue
+				}
+				switch in.Op {
+				case OpGuardShapeDyn:
+					if addShape(in.Args[1]) < 0 {
+						guardsOK = false
+						break
+					}
+					if in.ImmI != 0 {
+						needNoMeta = true
+					}
+					guards = append(guards, in)
+					guardBlkIDs = append(guardBlkIDs, blk.ID)
+				case OpCmpShapeDyn:
+					if addShape(in.Args[1]) < 0 {
+						guardsOK = false
+						break
+					}
+					cmps = append(cmps, in)
+					if blk.Term.Kind == TermCondBr && blk.Term.CondVal == in.ID {
+						cmpBlk = blk
+					}
+				case OpGuardShape:
+					guardsOK = false
+				}
+				if !guardsOK {
+					break
+				}
+			}
+			if !guardsOK {
+				break
+			}
+		}
+		if !guardsOK || len(guards) == 0 || len(shapes) == 0 || len(shapes) > 2 {
+			continue
+		}
+		if len(shapes) == 2 {
+			if len(cmps) != 1 || cmpBlk == nil || cmpBlk.Term.Kind != TermCondBr {
+				continue
+			}
+			b1, b2 := cmpBlk.Term.Succ[0], cmpBlk.Term.Succ[1]
+			if b1 < 0 || b1 >= len(predCount) || b2 < 0 || b2 >= len(predCount) ||
+				b1 == b2 || predCount[b1] != 1 || predCount[b2] != 1 {
+				continue
+			}
+			sTrue := cmps[0].Args[1]
+			sFalse := shapes[0]
+			if sFalse == sTrue {
+				sFalse = shapes[1]
+			}
+			shapes[0], shapes[1] = sTrue, sFalse
+			diamondOK := true
+			for gi, g := range guards {
+				bid := guardBlkIDs[gi]
+				if bid == b1 && g.Args[1] == sTrue {
+					continue
+				}
+				if bid == b2 && g.Args[1] == sFalse {
+					continue
+				}
+				diamondOK = false
+				break
+			}
+			if !diamondOK {
+				continue
+			}
+		}
+		guardShapeIdx := make(map[ValID]int, len(guards))
+		for _, g := range guards {
+			if g.Args[1] == shapes[0] {
+				guardShapeIdx[g.ID] = 0
+			} else {
+				guardShapeIdx[g.ID] = 1
+			}
+		}
+		var intMask [2]uint32
+		slotBCEOK := [2]bool{true, true}
+		var slotInsts []*Inst
+		var slotInstShape []int
+		for _, blk := range reg.Blocks {
+			if blk == nil {
+				continue
+			}
+			for i := range blk.Insts {
+				in := &blk.Insts[i]
+				if in.Dead || in.NumArgs == 0 {
+					continue
+				}
+				si, ok := guardShapeIdx[in.Args[0]]
+				if !ok {
+					continue
+				}
+				switch in.Op {
+				case OpLoadSlotInt, OpStoreSlotInt:
+					if in.AuxIdx < 0 || in.AuxIdx >= 32 {
+						slotBCEOK[si] = false
+					} else {
+						intMask[si] |= 1 << uint(in.AuxIdx)
+						slotInsts = append(slotInsts, in)
+						slotInstShape = append(slotInstShape, si)
+					}
+				case OpLoadSlotFloat, OpLoadSlotNumFloat, OpStoreSlotFloat, OpLoadSlotTable, OpGuardSlotTag:
+					slotBCEOK[si] = false
+				}
+			}
+		}
+		for si := 0; si < 2; si++ {
+			if !slotBCEOK[si] {
+				intMask[si] = 0
+			}
+		}
+		if maxNeedLen > 0 {
+			reg.Preheader = append(reg.Preheader, Inst{
+				ID:       reg.newVal(),
+				Op:       OpGuardArrMinLen,
+				Type:     TUnknown,
+				Args:     [3]ValID{arrVal, NoVal, NoVal},
+				NumArgs:  1,
+				UpvalIdx: -1,
+				ImmI:     maxNeedLen,
+			})
+		}
+		var flags int64 = 2 // tagInt for slot tag checks
+		if needNoMeta {
+			flags |= 1
+		}
+		args := [3]ValID{arrVal, shapes[0], NoVal}
+		numArgs := uint8(2)
+		immU := uint64(intMask[0])
+		if len(shapes) == 2 {
+			args[2] = shapes[1]
+			numArgs = 3
+			immU = uint64(intMask[0]) | (uint64(intMask[1]) << 32)
+		}
+		reg.Preheader = append(reg.Preheader, Inst{
+			ID:       reg.newVal(),
+			Op:       OpGuardArrUniformShape,
+			Type:     TUnknown,
+			Args:     args,
+			NumArgs:  numArgs,
+			UpvalIdx: -1,
+			ImmI:     flags,
+			ImmI2:    512,
+			ImmU:     immU,
+		})
+		for _, ld := range loads {
+			ld.BCE = true
+		}
+		for _, cmp := range cmps {
+			cmp.BCE = true
+		}
+		for _, g := range guards {
+			g.BCE = true
+		}
+		for idxS, siInst := range slotInsts {
+			si := slotInstShape[idxS]
+			if slotBCEOK[si] && (intMask[si]&(1<<uint(siInst.AuxIdx))) != 0 {
+				siInst.BCE = true
+			}
+		}
+	}
 }
 
 // strengthReduceIdxMod replaces loop-index modulo `idx % K` (for constant step == 1 and

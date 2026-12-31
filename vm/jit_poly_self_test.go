@@ -252,6 +252,38 @@ local r3 = run(-5000, -4500)
 return tostring(r1) .. ":" .. tostring(r2) .. ":" .. tostring(r3)
 `,
 		},
+		{
+			name: "uniform_dyn_shape_3field_ext_slots_and_aliased_float_store",
+			src: `
+-- 1. 3-field objects (external slots, storageRef != 0) with 2-way dynamic OP_SELF.
+local m1, m2 = {}, {}
+function m1:apply(v) return (v + self.a + self.c) % 7919 end
+function m2:apply(v) return (v * self.b + self.c) % 7919 end
+local entries = {}
+for k = 1, 32 do
+  local m = (k % 2 == 1) and m1 or m2
+  entries[k] = setmetatable({a = k, b = k + 1, c = k + 2}, {__index = m})
+end
+local v = 0
+for i = 1, 4000 do
+  v = entries[(i % 32) + 1]:apply(v)
+end
+
+-- 2. Aliased table float write alongside dynamic OP_SELF must not assume tagInt blindly.
+local Box = {}
+Box.__index = Box
+function Box:get() return self.x end
+local arr = {}
+for k = 1, 16 do arr[k] = setmetatable({x = k}, Box) end
+local alias = arr[3]
+local acc = 0.0
+for i = 1, 2000 do
+  if i == 1000 then alias.x = 2.5 end
+  acc = acc + arr[(i % 16) + 1]:get()
+end
+return tostring(v) .. ":" .. string.format("%.1f", acc)
+`,
+		},
 	}
 
 	luaBin := `D:\moeluajitlab\work35\lua55.exe`

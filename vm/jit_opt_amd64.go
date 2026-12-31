@@ -660,13 +660,27 @@ func (e *x64OptEmit) emitForIntLoop() {
 
 	e.a.Bind(e.preFailBlock)
 	if useBlockedFor {
-		lFirstStrike := e.a.NewLabel()
-		e.a.CMPQMemImm(amd64.BaseDisp(x64Ctx, jitCtxBlockedFor), 0)
-		e.a.JCC(amd64.E, lFirstStrike)
-		e.a.MOVQStoreImm32(amd64.BaseDisp(x64Ctx, jitCtxBlockedFor), int32(e.reg.EndPC+1))
-		e.a.JMP(e.preFail)
-		e.a.Bind(lFirstStrike)
-		e.a.MOVQStoreImm32(amd64.BaseDisp(x64Ctx, jitCtxBlockedFor), -int32(e.reg.EndPC+1))
+		if hasGuardSelfShape(e.reg) {
+			lStrikeDone := e.a.NewLabel()
+			e.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxBlockedFor))
+			e.a.CMPQImm(amd64.RAX, -3)
+			lDoBlock := e.a.NewLabel()
+			e.a.JCC(amd64.LE, lDoBlock)
+			e.a.SUBQImm(amd64.RAX, 1)
+			e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxBlockedFor), amd64.RAX)
+			e.a.JMP(lStrikeDone)
+			e.a.Bind(lDoBlock)
+			e.a.MOVQStoreImm32(amd64.BaseDisp(x64Ctx, jitCtxBlockedFor), int32(e.reg.EndPC+1))
+			e.a.Bind(lStrikeDone)
+		} else {
+			lFirstStrike := e.a.NewLabel()
+			e.a.CMPQMemImm(amd64.BaseDisp(x64Ctx, jitCtxBlockedFor), 0)
+			e.a.JCC(amd64.E, lFirstStrike)
+			e.a.MOVQStoreImm32(amd64.BaseDisp(x64Ctx, jitCtxBlockedFor), int32(e.reg.EndPC+1))
+			e.a.JMP(e.preFail)
+			e.a.Bind(lFirstStrike)
+			e.a.MOVQStoreImm32(amd64.BaseDisp(x64Ctx, jitCtxBlockedFor), -int32(e.reg.EndPC+1))
+		}
 	}
 	e.a.Bind(e.preFail)
 	cntPF := e.loadG(e.alloc.ValLoc[e.cntVal], amd64.RAX)
@@ -1945,9 +1959,21 @@ func (e *x64OptEmit) emitPreheader(defaultFail amd64.Label) {
 			e.a.CMPQMem(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+31*8))
 			e.a.JCC(amd64.B, lUCLoop)
 		case ir.OpGuardArrUniformShape:
-			if e.alloc.UsedSpills > 30 {
+			maxSpills := 30
+			if in.NumArgs >= 2 {
+				maxSpills = 28
+			}
+			if e.alloc.UsedSpills > maxSpills {
 				e.a.JMP(fail)
 				continue
+			}
+			if in.NumArgs >= 2 {
+				s1R := e.loadG(e.alloc.ValLoc[in.Args[1]], amd64.RAX)
+				e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+28*8), s1R)
+			}
+			if in.NumArgs == 3 {
+				s2R := e.loadG(e.alloc.ValLoc[in.Args[2]], amd64.RAX)
+				e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+29*8), s2R)
 			}
 			lenR := e.loadG(e.alloc.LenLoc[in.Args[0]], amd64.RCX)
 			if lenR != amd64.RCX {
@@ -1982,14 +2008,6 @@ func (e *x64OptEmit) emitPreheader(defaultFail amd64.Label) {
 			e.a.JCC(amd64.NE, lFail)
 			e.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(amd64.R8, jitValBits))
 			e.c.emitResolveSmall(amd64.RAX, amd64.RAX, amd64.RDX)
-			if in.AuxU32 <= 0x7fffffff {
-				e.a.CMPLMemImm(amd64.BaseDisp(amd64.RAX, jitTblShapeRef), int32(in.AuxU32))
-			} else {
-				e.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.RAX, jitTblShapeRef))
-				e.a.MOVImm64(amd64.RDX, uint64(in.AuxU32))
-				e.a.CMPQ(amd64.RCX, amd64.RDX)
-			}
-			e.a.JCC(amd64.NE, lFail)
 			e.a.MOVZXBL(amd64.RCX, amd64.BaseDisp(amd64.RAX, jitTblFlags))
 			e.a.TESTQImm(amd64.RCX, 1<<jitTblFlagIsProtoBit)
 			e.a.JCC(amd64.NE, lFail)
@@ -1997,26 +2015,109 @@ func (e *x64OptEmit) emitPreheader(defaultFail amd64.Label) {
 				e.a.CMPLMemImm(amd64.BaseDisp(amd64.RAX, jitTblMetaRef), 0)
 				e.a.JCC(amd64.NE, lFail)
 			}
-			e.a.CMPLMemImm(amd64.BaseDisp(amd64.RAX, jitTblStorageRef), 0)
-			e.a.JCC(amd64.NE, lExt)
-			e.a.LEAQ(amd64.RAX, amd64.BaseDisp(amd64.RAX, jitTblInlineSlots))
-			e.a.Bind(lSlots)
-			e.c.deferred = append(e.c.deferred, func() {
-				e.a.Bind(lExt)
-				e.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.RAX, jitTblStorageRef))
-				e.c.emitResolveSmall(amd64.RCX, amd64.RAX, amd64.RDX)
-				e.a.JMP(lSlots)
-			})
 			wantTag := int32(tagFloat)
 			if in.ImmI&2 != 0 {
 				wantTag = int32(tagInt)
 			}
-			mask := in.ImmU
-			for s := int32(0); s < 64 && mask != 0; s++ {
-				if mask&(1<<uint(s)) != 0 {
-					e.a.CMPQMemImm(amd64.BaseDisp(amd64.RAX, s*16+jitValTag), wantTag)
+			if in.NumArgs == 3 {
+				lCheckS2 := e.a.NewLabel()
+				lNextElem := e.a.NewLabel()
+				e.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.RAX, jitTblShapeRef))
+				e.a.MOVLLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+28*8))
+				e.a.CMPL(amd64.RCX, amd64.RDX)
+				e.a.JCC(amd64.NE, lCheckS2)
+				if in.ImmI&8 != 0 {
+					e.a.CMPLMemImm(amd64.BaseDisp(amd64.RAX, jitTblStorageRef), 0)
 					e.a.JCC(amd64.NE, lFail)
-					mask &^= 1 << uint(s)
+					e.a.LEAQ(amd64.RAX, amd64.BaseDisp(amd64.RAX, jitTblInlineSlots))
+				} else {
+					lE1, lS1 := e.a.NewLabel(), e.a.NewLabel()
+					e.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.RAX, jitTblStorageRef))
+					e.a.TESTL(amd64.RCX, amd64.RCX)
+					e.a.JCC(amd64.NE, lE1)
+					e.a.LEAQ(amd64.RAX, amd64.BaseDisp(amd64.RAX, jitTblInlineSlots))
+					e.a.JMP(lS1)
+					e.a.Bind(lE1)
+					e.c.emitResolveSmall(amd64.RCX, amd64.RAX, amd64.RDX)
+					e.a.Bind(lS1)
+				}
+				m1 := uint32(in.ImmU)
+				for s := int32(0); s < 32 && m1 != 0; s++ {
+					if m1&(1<<uint(s)) != 0 {
+						e.a.CMPQMemImm(amd64.BaseDisp(amd64.RAX, s*16+jitValTag), wantTag)
+						e.a.JCC(amd64.NE, lFail)
+						m1 &^= 1 << uint(s)
+					}
+				}
+				e.a.JMP(lNextElem)
+				e.a.Bind(lCheckS2)
+				e.a.MOVLLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+29*8))
+				e.a.CMPL(amd64.RCX, amd64.RDX)
+				e.a.JCC(amd64.NE, lFail)
+				if in.ImmI&8 != 0 {
+					e.a.CMPLMemImm(amd64.BaseDisp(amd64.RAX, jitTblStorageRef), 0)
+					e.a.JCC(amd64.NE, lFail)
+					e.a.LEAQ(amd64.RAX, amd64.BaseDisp(amd64.RAX, jitTblInlineSlots))
+				} else {
+					lE2, lS2 := e.a.NewLabel(), e.a.NewLabel()
+					e.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.RAX, jitTblStorageRef))
+					e.a.TESTL(amd64.RCX, amd64.RCX)
+					e.a.JCC(amd64.NE, lE2)
+					e.a.LEAQ(amd64.RAX, amd64.BaseDisp(amd64.RAX, jitTblInlineSlots))
+					e.a.JMP(lS2)
+					e.a.Bind(lE2)
+					e.c.emitResolveSmall(amd64.RCX, amd64.RAX, amd64.RDX)
+					e.a.Bind(lS2)
+				}
+				m2 := uint32(in.ImmU >> 32)
+				for s := int32(0); s < 32 && m2 != 0; s++ {
+					if m2&(1<<uint(s)) != 0 {
+						e.a.CMPQMemImm(amd64.BaseDisp(amd64.RAX, s*16+jitValTag), wantTag)
+						e.a.JCC(amd64.NE, lFail)
+						m2 &^= 1 << uint(s)
+					}
+				}
+				e.a.Bind(lNextElem)
+				_ = lExt
+				_ = lSlots
+			} else {
+				if in.NumArgs == 2 {
+					e.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.RAX, jitTblShapeRef))
+					e.a.MOVLLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+28*8))
+					e.a.CMPL(amd64.RCX, amd64.RDX)
+				} else if in.AuxU32 <= 0x7fffffff {
+					e.a.CMPLMemImm(amd64.BaseDisp(amd64.RAX, jitTblShapeRef), int32(in.AuxU32))
+				} else {
+					e.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.RAX, jitTblShapeRef))
+					e.a.MOVImm64(amd64.RDX, uint64(in.AuxU32))
+					e.a.CMPQ(amd64.RCX, amd64.RDX)
+				}
+				e.a.JCC(amd64.NE, lFail)
+				if in.ImmI&8 != 0 {
+					e.a.CMPLMemImm(amd64.BaseDisp(amd64.RAX, jitTblStorageRef), 0)
+					e.a.JCC(amd64.NE, lFail)
+					e.a.LEAQ(amd64.RAX, amd64.BaseDisp(amd64.RAX, jitTblInlineSlots))
+					_ = lExt
+					_ = lSlots
+				} else {
+					e.a.CMPLMemImm(amd64.BaseDisp(amd64.RAX, jitTblStorageRef), 0)
+					e.a.JCC(amd64.NE, lExt)
+					e.a.LEAQ(amd64.RAX, amd64.BaseDisp(amd64.RAX, jitTblInlineSlots))
+					e.a.Bind(lSlots)
+					e.c.deferred = append(e.c.deferred, func() {
+						e.a.Bind(lExt)
+						e.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.RAX, jitTblStorageRef))
+						e.c.emitResolveSmall(amd64.RCX, amd64.RAX, amd64.RDX)
+						e.a.JMP(lSlots)
+					})
+				}
+				mask := in.ImmU
+				for s := int32(0); s < 64 && mask != 0; s++ {
+					if mask&(1<<uint(s)) != 0 {
+						e.a.CMPQMemImm(amd64.BaseDisp(amd64.RAX, s*16+jitValTag), wantTag)
+						e.a.JCC(amd64.NE, lFail)
+						mask &^= 1 << uint(s)
+					}
 				}
 			}
 			e.a.ADDQImm(amd64.R8, 16)
@@ -4539,7 +4640,7 @@ func findFusedCond(blk *ir.Block) (cmpIdx, notIdx int, invert bool) {
 			i--
 		}
 	}
-	if i >= 0 && blk.Insts[i].ID == condVal && (blk.Insts[i].Op == ir.OpCmpF || blk.Insts[i].Op == ir.OpCmpI) {
+	if i >= 0 && blk.Insts[i].ID == condVal && (blk.Insts[i].Op == ir.OpCmpF || blk.Insts[i].Op == ir.OpCmpI || blk.Insts[i].Op == ir.OpCmpShapeDyn) {
 		for j := i + 1; j < len(blk.Insts); j++ {
 			if j == notIdx || blk.Insts[j].Dead {
 				continue
@@ -7893,6 +7994,21 @@ func (e *x64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []amd64.Label, lLo
 				trueBlk, falseBlk = falseBlk, trueBlk
 			}
 			in := &blk.Insts[cmpIdx]
+			if in.Op == ir.OpCmpShapeDyn {
+				tblR := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
+				shapeR := e.loadG(e.alloc.ValLoc[in.Args[1]], amd64.RDX)
+				falseLbl := resolveTargetLbl(falseBlk)
+				e.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(tblR, jitTblShapeRef))
+				e.a.CMPL(amd64.RCX, shapeR)
+				e.a.JCC(amd64.NE, falseLbl)
+				if !in.BCE {
+					e.a.MOVZXBL(amd64.RCX, amd64.BaseDisp(tblR, jitTblFlags))
+					e.a.TESTQImm(amd64.RCX, 1<<jitTblFlagIsProtoBit)
+					e.a.JCC(amd64.NE, falseLbl)
+				}
+				emitFallthrough(trueBlk)
+				return
+			}
 			if inlineSelf && trueBlk == blk.ID && falseBlk != blk.ID {
 				exitLbl := blockLabels[falseBlk]
 				if in.Op == ir.OpCmpI {
