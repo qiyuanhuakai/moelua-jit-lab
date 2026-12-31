@@ -82,26 +82,48 @@ var ErrGCStopped = arena.ErrGCStopped
 // exact PUC-Rio lgc.c incremental tri-color + generational minor/major cycles,
 // weak/ephemeron clearing, LIFO __gc finalizers, and automatic GoRefs reclamation.
 
+type stateGCHooks State
+
+func (h *stateGCHooks) MarkRoots(c *arena.Collector)              { (*State)(h).gcMarkRoots(c) }
+func (h *stateGCHooks) RemarkUpvalues(c *arena.Collector)         { (*State)(h).gcRemarkUpvals(c) }
+func (h *stateGCHooks) PreSweep(c *arena.Collector)               { (*State)(h).gcPreSweep(c) }
+func (h *stateGCHooks) AuxBytes(a *arena.Arena, ref arena.ObjRef) int64 {
+	return (*State)(h).gcAuxBytes(a, ref)
+}
+func (h *stateGCHooks) Traverse(c *arena.Collector, ref arena.ObjRef) int64 {
+	return (*State)(h).gcTraverse(c, ref)
+}
+func (h *stateGCHooks) TraverseEphemeron(c *arena.Collector, ref arena.ObjRef, dir int) bool {
+	return (*State)(h).gcTraverseEphemeron(c, ref, dir)
+}
+func (h *stateGCHooks) ClearByKeys(c *arena.Collector, ref arena.ObjRef) {
+	(*State)(h).gcClearByKeys(c, ref)
+}
+func (h *stateGCHooks) ClearByValues(c *arena.Collector, ref arena.ObjRef) {
+	(*State)(h).gcClearByValues(c, ref)
+}
+func (h *stateGCHooks) IsThread(ref arena.ObjRef) bool    { return (*State)(h).gcIsThread(ref) }
+func (h *stateGCHooks) IsOpenUpval(ref arena.ObjRef) bool { return (*State)(h).gcIsOpenUpval(ref) }
+func (h *stateGCHooks) MarkLeaf(c *arena.Collector, ref arena.ObjRef) bool {
+	return (*State)(h).gcMarkLeaf(c, ref)
+}
+func (h *stateGCHooks) FreeObject(a *arena.Arena, ref arena.ObjRef) {
+	(*State)(h).gcFreeObject(a, ref)
+}
+func (h *stateGCHooks) MarkAndClassify(c *arena.Collector, ref arena.ObjRef, ptr unsafe.Pointer, hdr *arena.GCHeader) bool {
+	return (*State)(h).gcMarkAndClassify(c, ref, ptr, hdr)
+}
+func (h *stateGCHooks) FreeObjectFast(a *arena.Arena, ref arena.ObjRef, ptr unsafe.Pointer, hdr *arena.GCHeader) (int64, bool) {
+	return (*State)(h).gcFreeObjectFast(a, ref, ptr, hdr)
+}
+func (h *stateGCHooks) CanRunFinalizer(c *arena.Collector) bool { return (*State)(h).gcCanRunFinalizer(c) }
+func (h *stateGCHooks) RunFinalizer(c *arena.Collector, ref arena.ObjRef) bool {
+	return (*State)(h).gcRunFinalizer(c, ref)
+}
+func (h *stateGCHooks) CheckSizes(c *arena.Collector) { (*State)(h).gcCheckSizes(c) }
+
 func (s *State) initCollector() {
-	s.collector = arena.NewCollector(s.arena, arena.Callbacks{
-		MarkRoots:         s.gcMarkRoots,
-		RemarkUpvalues:    s.gcRemarkUpvals,
-		PreSweep:          s.gcPreSweep,
-		AuxBytes:          s.gcAuxBytes,
-		Traverse:          s.gcTraverse,
-		TraverseEphemeron: s.gcTraverseEphemeron,
-		ClearByKeys:       s.gcClearByKeys,
-		ClearByValues:     s.gcClearByValues,
-		IsThread:          s.gcIsThread,
-		IsOpenUpval:       s.gcIsOpenUpval,
-		MarkLeaf:          s.gcMarkLeaf,
-		MarkAndClassify:   s.gcMarkAndClassify,
-		FreeObject:        s.gcFreeObject,
-		FreeObjectFast:    s.gcFreeObjectFast,
-		CanRunFinalizer:   s.gcCanRunFinalizer,
-		RunFinalizer:      s.gcRunFinalizer,
-		CheckSizes:        s.gcCheckSizes,
-	})
+	s.collector = arena.NewCollectorWithHooks(s.arena, (*stateGCHooks)(s))
 	if !s.intern.isBootstrapping() {
 		s.intern.arena = s.arena
 		s.intern.collector = s.collector

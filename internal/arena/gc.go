@@ -195,12 +195,133 @@ type Callbacks struct {
 	CheckSizes func(c *Collector)
 }
 
+// CollectorHooks is the zero-closure interface alternative to Callbacks.
+// Implementations embed no per-instance function pointers, eliminating 17 heap-allocated
+// bound-method closures and shrinking Collector by 120 bytes per State.
+type CollectorHooks interface {
+	MarkRoots(c *Collector)
+	RemarkUpvalues(c *Collector)
+	PreSweep(c *Collector)
+	AuxBytes(a *Arena, ref ObjRef) int64
+	Traverse(c *Collector, ref ObjRef) int64
+	TraverseEphemeron(c *Collector, ref ObjRef, dir int) bool
+	ClearByKeys(c *Collector, ref ObjRef)
+	ClearByValues(c *Collector, ref ObjRef)
+	IsThread(ref ObjRef) bool
+	IsOpenUpval(ref ObjRef) bool
+	MarkLeaf(c *Collector, ref ObjRef) bool
+	FreeObject(a *Arena, ref ObjRef)
+	MarkAndClassify(c *Collector, ref ObjRef, ptr unsafe.Pointer, hdr *GCHeader) bool
+	FreeObjectFast(a *Arena, ref ObjRef, ptr unsafe.Pointer, hdr *GCHeader) (liveFreed int64, handled bool)
+	CanRunFinalizer(c *Collector) bool
+	RunFinalizer(c *Collector, ref ObjRef) bool
+	CheckSizes(c *Collector)
+}
+
+type callbacksHooks struct {
+	cb Callbacks
+}
+
+func (h *callbacksHooks) MarkRoots(c *Collector) {
+	if h.cb.MarkRoots != nil {
+		h.cb.MarkRoots(c)
+	}
+}
+func (h *callbacksHooks) RemarkUpvalues(c *Collector) {
+	if h.cb.RemarkUpvalues != nil {
+		h.cb.RemarkUpvalues(c)
+	}
+}
+func (h *callbacksHooks) PreSweep(c *Collector) {
+	if h.cb.PreSweep != nil {
+		h.cb.PreSweep(c)
+	}
+}
+func (h *callbacksHooks) AuxBytes(a *Arena, ref ObjRef) int64 {
+	if h.cb.AuxBytes != nil {
+		return h.cb.AuxBytes(a, ref)
+	}
+	return 0
+}
+func (h *callbacksHooks) Traverse(c *Collector, ref ObjRef) int64 {
+	if h.cb.Traverse != nil {
+		return h.cb.Traverse(c, ref)
+	}
+	return 0
+}
+func (h *callbacksHooks) TraverseEphemeron(c *Collector, ref ObjRef, dir int) bool {
+	if h.cb.TraverseEphemeron != nil {
+		return h.cb.TraverseEphemeron(c, ref, dir)
+	}
+	return false
+}
+func (h *callbacksHooks) ClearByKeys(c *Collector, ref ObjRef) {
+	if h.cb.ClearByKeys != nil {
+		h.cb.ClearByKeys(c, ref)
+	}
+}
+func (h *callbacksHooks) ClearByValues(c *Collector, ref ObjRef) {
+	if h.cb.ClearByValues != nil {
+		h.cb.ClearByValues(c, ref)
+	}
+}
+func (h *callbacksHooks) IsThread(ref ObjRef) bool {
+	return h.cb.IsThread != nil && h.cb.IsThread(ref)
+}
+func (h *callbacksHooks) IsOpenUpval(ref ObjRef) bool {
+	return h.cb.IsOpenUpval != nil && h.cb.IsOpenUpval(ref)
+}
+func (h *callbacksHooks) MarkLeaf(c *Collector, ref ObjRef) bool {
+	return h.cb.MarkLeaf != nil && h.cb.MarkLeaf(c, ref)
+}
+func (h *callbacksHooks) FreeObject(a *Arena, ref ObjRef) {
+	if h.cb.FreeObject != nil {
+		h.cb.FreeObject(a, ref)
+		return
+	}
+	a.Free(ref)
+}
+func (h *callbacksHooks) MarkAndClassify(c *Collector, ref ObjRef, ptr unsafe.Pointer, hdr *GCHeader) bool {
+	if h.cb.MarkAndClassify != nil {
+		return h.cb.MarkAndClassify(c, ref, ptr, hdr)
+	}
+	if aux := h.AuxBytes(c.arena, ref); aux > 0 {
+		c.gcMarked += aux
+	}
+	if h.MarkLeaf(c, ref) {
+		if h.IsOpenUpval(ref) {
+			hdr.SetGray()
+		} else {
+			hdr.SetBlack()
+		}
+		return true
+	}
+	return false
+}
+func (h *callbacksHooks) FreeObjectFast(a *Arena, ref ObjRef, ptr unsafe.Pointer, hdr *GCHeader) (int64, bool) {
+	if h.cb.FreeObjectFast != nil {
+		return h.cb.FreeObjectFast(a, ref, ptr, hdr)
+	}
+	return 0, false
+}
+func (h *callbacksHooks) CanRunFinalizer(c *Collector) bool {
+	return h.cb.CanRunFinalizer == nil || h.cb.CanRunFinalizer(c)
+}
+func (h *callbacksHooks) RunFinalizer(c *Collector, ref ObjRef) bool {
+	return h.cb.RunFinalizer != nil && h.cb.RunFinalizer(c, ref)
+}
+func (h *callbacksHooks) CheckSizes(c *Collector) {
+	if h.cb.CheckSizes != nil {
+		h.cb.CheckSizes(c)
+	}
+}
+
 // Collector implements PUC-Rio Lua 5.5.1's per-State incremental tri-color mark-sweep
 // and generational minor/major garbage collector directly over a noscan Arena.
 type Collector struct {
 	arena  *Arena
 	ledger *Ledger
-	cb     Callbacks
+	hooks  CollectorHooks
 
 	state         GCState
 	mode          GCMode
@@ -250,9 +371,14 @@ type Collector struct {
 
 // NewCollector creates a Lua 5.5.1 Collector managing GC objects inside a.
 func NewCollector(a *Arena, cb Callbacks) *Collector {
+	return NewCollectorWithHooks(a, &callbacksHooks{cb: cb})
+}
+
+// NewCollectorWithHooks creates a Lua 5.5.1 Collector using a zero-closure CollectorHooks implementation.
+func NewCollectorWithHooks(a *Arena, hooks CollectorHooks) *Collector {
 	return &Collector{
 		arena:        a,
-		cb:           cb,
+		hooks:        hooks,
 		state:        GCSPause,
 		mode:         ModeIncremental,
 		currentWhite: MarkWhite0,
@@ -663,26 +789,7 @@ func (c *Collector) reallyMarkObject(ref ObjRef) {
 
 func (c *Collector) reallyMarkObjectPtr(ref ObjRef, ptr unsafe.Pointer, hdr *GCHeader) {
 	c.gcMarked += c.arena.slotSizeFromClass(ref, hdr.Class)
-	if c.cb.MarkAndClassify != nil {
-		if c.cb.MarkAndClassify(c, ref, ptr, hdr) {
-			return
-		}
-		obj := (*WorkHeader)(ptr)
-		obj.SetGray()
-		obj.link, c.gray = c.gray, ref
-		return
-	}
-	if c.cb.AuxBytes != nil {
-		if aux := c.cb.AuxBytes(c.arena, ref); aux > 0 {
-			c.gcMarked += aux
-		}
-	}
-	if c.cb.MarkLeaf != nil && c.cb.MarkLeaf(c, ref) {
-		if c.cb.IsOpenUpval != nil && c.cb.IsOpenUpval(ref) {
-			hdr.SetGray()
-		} else {
-			hdr.SetBlack()
-		}
+	if c.hooks != nil && c.hooks.MarkAndClassify(c, ref, ptr, hdr) {
 		return
 	}
 	obj := (*WorkHeader)(ptr)
@@ -857,8 +964,8 @@ func (c *Collector) correctAllGCPointers(removed, next ObjRef) {
 }
 
 func (c *Collector) freeObj(ref ObjRef) {
-	if c.cb.FreeObject != nil {
-		c.cb.FreeObject(c.arena, ref)
+	if c.hooks != nil {
+		c.hooks.FreeObject(c.arena, ref)
 		return
 	}
 	c.arena.Free(ref)
@@ -872,8 +979,8 @@ func (c *Collector) clearGrayLists() {
 func (c *Collector) restartCollection(markExtra func(*Collector)) {
 	c.clearGrayLists()
 	c.gcMarked = 0
-	if c.cb.MarkRoots != nil {
-		c.cb.MarkRoots(c)
+	if c.hooks != nil {
+		c.hooks.MarkRoots(c)
 	}
 	if markExtra != nil {
 		markExtra(c)
@@ -887,8 +994,8 @@ func (c *Collector) propagateOne() int64 {
 	c.gray = hdr.link
 	hdr.SetBlack()
 	var work int64 = 1
-	if c.cb.Traverse != nil {
-		if w := c.cb.Traverse(c, ref); w > 0 {
+	if c.hooks != nil {
+		if w := c.hooks.Traverse(c, ref); w > 0 {
 			work = w
 		}
 	}
@@ -912,7 +1019,7 @@ func (c *Collector) convergeEphemerons() {
 			obj := c.work(ref)
 			list = obj.link
 			obj.SetBlack()
-			marked := c.cb.TraverseEphemeron(c, ref, dir)
+			marked := c.hooks != nil && c.hooks.TraverseEphemeron(c, ref, dir)
 			c.finishTraversal(ref, obj)
 			if marked {
 				changed = true
@@ -976,12 +1083,21 @@ func (c *Collector) markBeingFnz() {
 	}
 }
 
-func (c *Collector) clearWeak(head, stop ObjRef, clearTable func(*Collector, ObjRef)) {
-	if clearTable == nil {
+func (c *Collector) clearWeakKeys(head, stop ObjRef) {
+	if c.hooks == nil {
 		return
 	}
 	for ref := head; ref != stop; ref = c.work(ref).link {
-		clearTable(c, ref)
+		c.hooks.ClearByKeys(c, ref)
+	}
+}
+
+func (c *Collector) clearWeakValues(head, stop ObjRef) {
+	if c.hooks == nil {
+		return
+	}
+	for ref := head; ref != stop; ref = c.work(ref).link {
+		c.hooks.ClearByValues(c, ref)
 	}
 }
 
@@ -989,23 +1105,23 @@ func (c *Collector) atomic(markExtra func(*Collector)) {
 	pending := c.grayAgain
 	c.grayAgain = NullRef
 	c.state = GCSAtomic
-	if c.cb.MarkRoots != nil {
-		c.cb.MarkRoots(c)
+	if c.hooks != nil {
+		c.hooks.MarkRoots(c)
 	}
 	if markExtra != nil {
 		markExtra(c)
 	}
 	c.propagateAll()
-	if c.cb.RemarkUpvalues != nil {
-		c.cb.RemarkUpvalues(c)
+	if c.hooks != nil {
+		c.hooks.RemarkUpvalues(c)
 		c.propagateAll()
 	}
 
 	c.gray = pending
 	c.propagateAll()
 	c.convergeEphemerons()
-	c.clearWeak(c.weak, NullRef, c.cb.ClearByValues)
-	c.clearWeak(c.allWeak, NullRef, c.cb.ClearByValues)
+	c.clearWeakValues(c.weak, NullRef)
+	c.clearWeakValues(c.allWeak, NullRef)
 
 	// Finalizers can resurrect objects and expose additional weak tables.
 	// Save the heads so the second pass stops at the original tables.
@@ -1014,12 +1130,12 @@ func (c *Collector) atomic(markExtra func(*Collector)) {
 	c.markBeingFnz()
 	c.propagateAll()
 	c.convergeEphemerons()
-	c.clearWeak(c.ephemeron, NullRef, c.cb.ClearByKeys)
-	c.clearWeak(c.allWeak, NullRef, c.cb.ClearByKeys)
-	c.clearWeak(c.weak, origWeak, c.cb.ClearByValues)
-	c.clearWeak(c.allWeak, origAll, c.cb.ClearByValues)
-	if c.cb.PreSweep != nil {
-		c.cb.PreSweep(c)
+	c.clearWeakKeys(c.ephemeron, NullRef)
+	c.clearWeakKeys(c.allWeak, NullRef)
+	c.clearWeakValues(c.weak, origWeak)
+	c.clearWeakValues(c.allWeak, origAll)
+	if c.hooks != nil {
+		c.hooks.PreSweep(c)
 	}
 
 	// Flip current white for the upcoming sweep phase.
@@ -1056,7 +1172,7 @@ func (c *Collector) sweepListStep(listID uint8, prev ObjRef, count int) (ObjRef,
 		return NullRef, true
 	}
 	pagePtrs := a.pagePtrs
-	freeFast := c.cb.FreeObjectFast
+	hooks := c.hooks
 	l := a.ledger
 	var batchLive int64
 	deadRun := false
@@ -1072,8 +1188,8 @@ func (c *Collector) sweepListStep(listID uint8, prev ObjRef, count int) (ObjRef,
 		if hdr.IsDead(ow) {
 			next := hdr.Next
 			deadRun = true
-			if freeFast != nil {
-				if freed, batched := freeFast(a, cur, curPtr, hdr); batched {
+			if hooks != nil {
+				if freed, batched := hooks.FreeObjectFast(a, cur, curPtr, hdr); batched {
 					batchLive += freed
 					cur = next
 					count--
@@ -1177,13 +1293,13 @@ func (c *Collector) popFinalizer() ObjRef {
 
 func (c *Collector) runOneFinalizer() bool {
 	ref := c.popFinalizer()
-	if c.cb.RunFinalizer != nil {
+	if c.hooks != nil {
 		savedInGC := c.inGC
 		savedGCStop := c.gcStoppedByGC
 		c.inGC = false
 		c.gcStoppedByGC = true
 		c.finDepth++
-		aborted := c.cb.RunFinalizer(c, ref)
+		aborted := c.hooks.RunFinalizer(c, ref)
 		c.finDepth--
 		c.inGC = savedInGC
 		if !aborted {
@@ -1225,9 +1341,9 @@ func (c *Collector) sweep2Old(head *ObjRef) {
 			continue
 		}
 		hdr.SetAge(AgeOld)
-		if c.cb.IsThread != nil && c.cb.IsThread(cur) {
+		if c.hooks != nil && c.hooks.IsThread(cur) {
 			c.link(cur, &c.grayAgain)
-		} else if c.cb.IsOpenUpval != nil && c.cb.IsOpenUpval(cur) {
+		} else if c.hooks != nil && c.hooks.IsOpenUpval(cur) {
 			hdr.SetGray()
 		} else {
 			hdr.SetBlack()
@@ -1246,7 +1362,7 @@ func (c *Collector) sweepGen(head *ObjRef, startPrev ObjRef, limit ObjRef, first
 		head = &a.HeaderFast(prev).Next
 	}
 	pagePtrs := a.pagePtrs
-	freeFast := c.cb.FreeObjectFast
+	hooks := c.hooks
 	l := a.ledger
 	var batchLive int64
 	for *head != limit && *head != NullRef {
@@ -1260,8 +1376,8 @@ func (c *Collector) sweepGen(head *ObjRef, startPrev ObjRef, limit ObjRef, first
 		hdr := (*GCHeader)(curPtr)
 		if hdr.IsWhite() {
 			*head = hdr.Next
-			if freeFast != nil {
-				if freed, batched := freeFast(a, cur, curPtr, hdr); batched {
+			if hooks != nil {
+				if freed, batched := hooks.FreeObjectFast(a, cur, curPtr, hdr); batched {
 					batchLive += freed
 					continue
 				}
@@ -1282,8 +1398,8 @@ func (c *Collector) sweepGen(head *ObjRef, startPrev ObjRef, limit ObjRef, first
 			hdr.SetAge(nextAge)
 			if nextAge == AgeOld1 {
 				*addedOld += a.slotSizeFromClass(cur, hdr.Class)
-				if c.cb.AuxBytes != nil {
-					if aux := c.cb.AuxBytes(a, cur); aux > 0 {
+				if hooks != nil {
+					if aux := hooks.AuxBytes(a, cur); aux > 0 {
 						*addedOld += aux
 					}
 				}
@@ -1322,7 +1438,7 @@ func (c *Collector) correctGrayLists() {
 				obj.SetBlack()
 				obj.SetAge(AgeTouched2)
 				*tail, tail = ref, &obj.link
-			case c.cb.IsThread != nil && c.cb.IsThread(ref):
+			case c.hooks != nil && c.hooks.IsThread(ref):
 				*tail, tail = ref, &obj.link
 			default:
 				if obj.Age() == AgeTouched2 {
@@ -1353,13 +1469,13 @@ func (c *Collector) markOld(from, to ObjRef) {
 }
 
 func (c *Collector) canRunFinalizer() bool {
-	return c.cb.CanRunFinalizer == nil || c.cb.CanRunFinalizer(c)
+	return c.hooks == nil || c.hooks.CanRunFinalizer(c)
 }
 
 func (c *Collector) finishGenCycle() bool {
 	c.correctGrayLists()
-	if !c.emergency && c.cb.CheckSizes != nil {
-		c.cb.CheckSizes(c)
+	if !c.emergency && c.hooks != nil {
+		c.hooks.CheckSizes(c)
 	}
 	c.state = GCSPropagate
 	if c.tobefnz != NullRef && !c.emergency && c.canRunFinalizer() {
@@ -1518,8 +1634,8 @@ func (c *Collector) singleStep(fast bool, markExtra func(*Collector)) int64 {
 		c.sweepStep(GCSSwpEnd, sweepListNone, fast)
 		res = gcSweepMax
 	case GCSSwpEnd:
-		if !c.emergency && c.cb.CheckSizes != nil {
-			c.cb.CheckSizes(c)
+		if !c.emergency && c.hooks != nil {
+			c.hooks.CheckSizes(c)
 		}
 		c.state = GCSCallFin
 		res = gcSweepMax
