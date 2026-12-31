@@ -284,6 +284,51 @@ end
 return tostring(v) .. ":" .. string.format("%.1f", acc)
 `,
 		},
+		{
+			name: "audit_cond_assigned_loopvar_non_arr_init_and_2elem_diamond",
+			src: `
+-- 1. Conditionally assigned LoopVar initialized from a non-array object with a different shape/method.
+local C1, C2 = {}, {}
+C1.__index = C1
+C2.__index = C2
+function C1:get() return self.x end
+function C2:get() return self.x * 10 + 3 end
+local arr = {}
+for k = 1, 16 do arr[k] = setmetatable({x = k}, C1) end
+local other = setmetatable({x = 9}, C2)
+local function runCond(cond)
+  local obj = other
+  local s = 0
+  for i = 1, 3000 do
+    if cond and i > 1500 then
+      obj = arr[(i % 16) + 1]
+    end
+    s = s + obj:get()
+  end
+  return s
+end
+local r1 = runCond(true)
+local r2 = runCond(false)
+
+-- 2. Two-element load diamond: two distinct elements loaded from the same 2-shape array in one iteration.
+local m1, m2 = {}, {}
+function m1:apply(v) return (v + self.a) % 7919 end
+function m2:apply(v) return (v * self.b + 1) % 7919 end
+local entries = {}
+for k = 1, 32 do
+  local m = (k % 2 == 1) and m1 or m2
+  entries[k] = setmetatable({a = k, b = k + 1}, {__index = m})
+end
+local v = 0
+for i = 1, 4000 do
+  local t1 = entries[(i % 32) + 1]
+  local t2 = entries[((i + 1) % 32) + 1]
+  v = t1:apply(v)
+  v = t2:apply(v)
+end
+return tostring(r1) .. ":" .. tostring(r2) .. ":" .. tostring(v)
+`,
+		},
 	}
 
 	luaBin := `D:\moeluajitlab\work35\lua55.exe`

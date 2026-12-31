@@ -247,23 +247,74 @@ func runUniformDynShapeBCE(reg *LoopRegion) {
 		if !loadsOK || len(loads) == 0 {
 			continue
 		}
+		// Determine which TTable LoopVars are unconditionally initialized in block 0 before any read
+		// (or are Synthetic+ZeroInit temps), and check that EVERY write across all blocks comes from tblFromArr.
+		defBeforeReadBlk0 := make([]bool, len(reg.Vars))
+		if len(reg.Blocks) > 0 && reg.Blocks[0] != nil {
+			readSeen := make([]bool, len(reg.Vars))
+			for i := range reg.Blocks[0].Insts {
+				in := &reg.Blocks[0].Insts[i]
+				if in.Dead {
+					continue
+				}
+				if in.Op == OpGetVar {
+					vi := int(in.AuxIdx)
+					if vi >= 0 && vi < len(reg.Vars) && !defBeforeReadBlk0[vi] {
+						readSeen[vi] = true
+					}
+				} else if in.Op == OpSetVar {
+					vi := int(in.AuxIdx)
+					if vi >= 0 && vi < len(reg.Vars) && !readSeen[vi] {
+						defBeforeReadBlk0[vi] = true
+					}
+				}
+			}
+		}
 		for pass := 0; pass < 3; pass++ {
 			changed := false
+			hasWrite := make([]bool, len(reg.Vars))
+			allFromArr := make([]bool, len(reg.Vars))
+			for vi := range allFromArr {
+				allFromArr[vi] = true
+			}
 			for _, blk := range reg.Blocks {
 				if blk == nil {
 					continue
 				}
 				for i := range blk.Insts {
 					in := &blk.Insts[i]
-					if in.Dead {
+					if in.Dead || in.Op != OpSetVar {
 						continue
 					}
-					if in.Op == OpSetVar && tblFromArr[in.Args[0]] && int(in.AuxIdx) >= 0 && int(in.AuxIdx) < len(reg.Vars) && reg.Vars[in.AuxIdx].Type == TTable {
-						if !varFromArr[int(in.AuxIdx)] {
-							varFromArr[int(in.AuxIdx)] = true
-							changed = true
-						}
-					} else if in.Op == OpGetVar && varFromArr[int(in.AuxIdx)] {
+					vi := int(in.AuxIdx)
+					if vi < 0 || vi >= len(reg.Vars) || reg.Vars[vi].Type != TTable {
+						continue
+					}
+					hasWrite[vi] = true
+					if !tblFromArr[in.Args[0]] {
+						allFromArr[vi] = false
+					}
+				}
+			}
+			for vi := range reg.Vars {
+				if reg.Vars[vi].Type != TTable || !hasWrite[vi] || !allFromArr[vi] {
+					continue
+				}
+				if !defBeforeReadBlk0[vi] && !(reg.Vars[vi].Synthetic && reg.Vars[vi].ZeroInit) {
+					continue
+				}
+				if !varFromArr[vi] {
+					varFromArr[vi] = true
+					changed = true
+				}
+			}
+			for _, blk := range reg.Blocks {
+				if blk == nil {
+					continue
+				}
+				for i := range blk.Insts {
+					in := &blk.Insts[i]
+					if !in.Dead && in.Op == OpGetVar && varFromArr[int(in.AuxIdx)] {
 						if !tblFromArr[in.ID] {
 							tblFromArr[in.ID] = true
 							changed = true
@@ -277,7 +328,6 @@ func runUniformDynShapeBCE(reg *LoopRegion) {
 		}
 		var shapes []ValID
 		var guards []*Inst
-		var guardBlkIDs []int
 		var cmps []*Inst
 		var cmpBlk *Block
 		needNoMeta := false
@@ -316,7 +366,6 @@ func runUniformDynShapeBCE(reg *LoopRegion) {
 						needNoMeta = true
 					}
 					guards = append(guards, in)
-					guardBlkIDs = append(guardBlkIDs, blk.ID)
 				case OpCmpShapeDyn:
 					if addShape(in.Args[1]) < 0 {
 						guardsOK = false
@@ -355,19 +404,75 @@ func runUniformDynShapeBCE(reg *LoopRegion) {
 				sFalse = shapes[1]
 			}
 			shapes[0], shapes[1] = sTrue, sFalse
-			diamondOK := true
-			for gi, g := range guards {
-				bid := guardBlkIDs[gi]
-				if bid == b1 && g.Args[1] == sTrue {
+			// Track which ValIDs/LoopVars carry the exact table tested by cmps[0].Args[0]
+			// into b1/b2 with no intervening overwrite.
+			cmpTbl := cmps[0].Args[0]
+			holdsCmpTbl := make(map[int]bool, 2)
+			seenCmp := false
+			for i := range cmpBlk.Insts {
+				in := &cmpBlk.Insts[i]
+				if in.Dead {
 					continue
 				}
-				if bid == b2 && g.Args[1] == sFalse {
-					continue
+				if in.ID == cmpTbl && in.Op == OpGetVar && varFromArr[int(in.AuxIdx)] {
+					holdsCmpTbl[int(in.AuxIdx)] = true
 				}
-				diamondOK = false
-				break
+				if in.Op == OpSetVar {
+					vi := int(in.AuxIdx)
+					if varFromArr[vi] {
+						if !seenCmp && in.Args[0] == cmpTbl {
+							holdsCmpTbl[vi] = true
+						} else {
+							delete(holdsCmpTbl, vi)
+						}
+					}
+				}
+				if in.ID == cmps[0].ID {
+					seenCmp = true
+				}
 			}
-			if !diamondOK {
+			guardSet := make(map[*Inst]bool, len(guards))
+			for _, g := range guards {
+				guardSet[g] = true
+			}
+			matchedGuards := 0
+			diamondOK := true
+			checkBranch := func(bid int, wantShape ValID) {
+				tb := reg.Blocks[bid]
+				if tb == nil {
+					diamondOK = false
+					return
+				}
+				clobbered := make(map[int]bool, 2)
+				sameAsCmp := make(map[ValID]bool, 4)
+				sameAsCmp[cmpTbl] = true
+				for i := range tb.Insts {
+					in := &tb.Insts[i]
+					if in.Dead {
+						continue
+					}
+					if in.Op == OpSetVar {
+						clobbered[int(in.AuxIdx)] = true
+					} else if in.Op == OpGetVar {
+						vi := int(in.AuxIdx)
+						if holdsCmpTbl[vi] && !clobbered[vi] {
+							sameAsCmp[in.ID] = true
+						}
+					}
+					if guardSet[in] {
+						if in.Args[1] != wantShape || !sameAsCmp[in.Args[0]] {
+							diamondOK = false
+							return
+						}
+						matchedGuards++
+					}
+				}
+			}
+			checkBranch(b1, sTrue)
+			if diamondOK {
+				checkBranch(b2, sFalse)
+			}
+			if !diamondOK || matchedGuards != len(guards) {
 				continue
 			}
 		}
