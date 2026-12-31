@@ -3,12 +3,11 @@ package vm
 import (
 	"bufio"
 	"bytes"
-	"crypto/rand"
-	"encoding/binary"
 	"fmt"
 	"io"
 	"math"
 	"math/bits"
+	"math/rand/v2"
 	"os"
 	"slices"
 	"strings"
@@ -958,12 +957,7 @@ func nativeMathRandom(s *State, args []Value) ([]Value, error) {
 var globalRandSalt uint64
 
 func init() {
-	var b [8]byte
-	if _, err := rand.Read(b[:]); err == nil {
-		globalRandSalt = binary.LittleEndian.Uint64(b[:])
-	} else {
-		globalRandSalt = uint64(time.Now().UnixNano()) ^ 0x9e3779b97f4a7c15
-	}
+	globalRandSalt = rand.Uint64()
 }
 
 func makeRandomSeed(s *State) uint64 {
