@@ -748,7 +748,7 @@ reloadFrame:
 				if wNext.Op() == bytecode.OP_CALL && !wNext.K() &&
 					wNext.B() == 0 && wNext.C() == 2 && wNext.A() == w.A()-1 &&
 					regs[wNext.A()] == staticNativeValue(uint32(s.natives.strCharIdx)) &&
-					s.tryFastStringCharUnpack(th, w, regs) {
+					s.tryFastStringCharUnpack(th, &ev, w, regs) {
 					pagesPtr := uintptr(unsafe.Pointer(unsafe.SliceData(s.arena.PagePtrs())))
 					ctx.pagePtrs = pagesPtr
 					ctx.pageMeta = s.arena.PageMetaPtr()
@@ -1022,6 +1022,8 @@ func (s *State) tryFastStringSub(th *Thread, ev *frameEnv, w bytecode.Instructio
 	regs[a] = out
 	if w.C() == 0 {
 		th.top = ev.base + a + 1
+	} else {
+		th.top = ev.base + int(ev.bp.maxStack)
 	}
 	return true
 }
@@ -1080,10 +1082,11 @@ func (s *State) tryFastStringCharOpen(th *Thread, ev *frameEnv, w bytecode.Instr
 		s.jit.singleByteRefs[buf[0]] = ls.self
 	}
 	regs[a] = StringValue(ls)
+	th.top = ev.base + int(ev.bp.maxStack)
 	return true
 }
 
-func (s *State) tryFastStringCharUnpack(th *Thread, w bytecode.Instruction, regs *[256]Value) bool {
+func (s *State) tryFastStringCharUnpack(th *Thread, ev *frameEnv, w bytecode.Instruction, regs *[256]Value) bool {
 	a := w.A()
 	b := w.B()
 	if a+b-1 >= len(regs) {
@@ -1119,6 +1122,7 @@ func (s *State) tryFastStringCharUnpack(th *Thread, w bytecode.Instruction, regs
 			return false
 		}
 		regs[a-1] = StringValue(ls)
+		th.top = ev.base + int(ev.bp.maxStack)
 		return true
 	}
 	un := uint64(j) - uint64(i)
@@ -1165,6 +1169,7 @@ func (s *State) tryFastStringCharUnpack(th *Thread, w bytecode.Instruction, regs
 		s.jit.singleByteRefs[buf[0]] = ls.self
 	}
 	regs[a-1] = StringValue(ls)
+	th.top = ev.base + int(ev.bp.maxStack)
 	return true
 }
 
@@ -1230,6 +1235,7 @@ func (s *State) tryFastTableUnpack(th *Thread, ev *frameEnv, w bytecode.Instruct
 		return false
 	}
 	th.top = dstStart + n
+	th.noteStack(dstStart + n)
 	return true
 }
 
