@@ -3330,7 +3330,7 @@ func (e *x64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 			for _, r := range x64OptGPRs {
 				e.a.PUSHQ(r)
 			}
-			e.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxHelperNewTblSmall))
+			e.c.loadExtraHelper(amd64.RCX, jitCtxHelperNewTblSmall)
 			e.a.CALLReg(amd64.RCX)
 			for i := len(x64OptGPRs) - 1; i >= 0; i-- {
 				e.a.POPQ(x64OptGPRs[i])
@@ -3388,7 +3388,7 @@ func (e *x64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 			}
 			e.a.MOVQ(amd64.RSI, amd64.RAX)
 			e.a.MOVImm32(amd64.RDI, jitDictOpBarrierBack)
-			e.a.MOVQLoad(amd64.R11, amd64.BaseDisp(x64Ctx, jitCtxHelperGetFieldDict))
+			e.c.loadExtraHelper(amd64.R11, jitCtxHelperGetFieldDict)
 			e.a.CALLReg(amd64.R11)
 			for i := len(x64OptGPRs) - 1; i >= 0; i-- {
 				e.a.POPQ(x64OptGPRs[i])

@@ -46,6 +46,11 @@ var (
 	a64TrampEpilogue uintptr
 	a64TrampHelpers  jitTrampHelpers
 	a64TrampOK       bool
+
+	a64ExtraHelpersOnce   sync.Once
+	a64ExtraHelpersRegion *execmem.Region
+	a64ExtraHelpers       jitTrampHelpers
+	a64ExtraHelpersOK     bool
 )
 
 func getJITHelpers() jitTrampHelpers {
@@ -55,7 +60,7 @@ func getJITHelpers() jitTrampHelpers {
 
 func getJITTrampoline() (entry, epilogue uintptr, ok bool) {
 	a64TrampOnce.Do(func() {
-		a := arm64.New(1024)
+		a := arm64.New(512)
 		fl := arm64.ComputeFrameLayout(0, []arm64.Reg{
 			a64Ctx, a64Regs, a64Consts, a64PagePtrs, a64Stack,
 			a64Poll, a64Epilogue, a64IC, a64ClUpvals,
@@ -94,13 +99,50 @@ func getJITTrampoline() (entry, epilogue uintptr, ok bool) {
 			isTramp:     true,
 			trampReload: trampReload,
 			retRestore:  a.NewLabel(),
-			tblSetOOB:   a.NewLabel(),
-			metaIdxLbl:  a.NewLabel(),
-			metaNewLbl:  a.NewLabel(),
 		}
 
 		retRestOff := a.Len()
 		tc.emitReturnRestoreCallerBody()
+
+		code, err := a.Finish()
+		if err != nil {
+			return
+		}
+		reg, err := execmem.Publish(code)
+		if err != nil {
+			return
+		}
+		base := reg.Addr()
+		a64TrampRegion = reg
+		a64TrampEntry = base
+		a64TrampEpilogue = base + uintptr(epOff)
+		a64TrampHelpers = jitTrampHelpers{
+			retRestore: base + uintptr(retRestOff),
+		}
+		a64TrampOK = true
+	})
+	return a64TrampEntry, a64TrampEpilogue, a64TrampOK
+}
+
+// getJITExtraHelpers lazily compiles the 7 shared table/metatable/dict helpers on first
+// compilation of a function that references any of them.
+func getJITExtraHelpers() (jitTrampHelpers, bool) {
+	a64ExtraHelpersOnce.Do(func() {
+		a := arm64.New(18432)
+		trampReload := a.NewLabel()
+		a.Bind(trampReload)
+		a.MOVImm64(arm64.X0, jitExitReload)
+		a.BR(a64Epilogue)
+
+		tc := &a64Baseline{
+			a:           a,
+			isTramp:     true,
+			trampReload: trampReload,
+			retRestore:  a.NewLabel(),
+			tblSetOOB:   a.NewLabel(),
+			metaIdxLbl:  a.NewLabel(),
+			metaNewLbl:  a.NewLabel(),
+		}
 
 		tblSetOOBOff := a.Len()
 		tc.emitTblSetOOBHelper()
@@ -132,22 +174,19 @@ func getJITTrampoline() (entry, epilogue uintptr, ok bool) {
 			return
 		}
 		base := reg.Addr()
-		a64TrampRegion = reg
-		a64TrampEntry = base
-		a64TrampEpilogue = base + uintptr(epOff)
-		a64TrampHelpers = jitTrampHelpers{
-			retRestore:  base + uintptr(retRestOff),
-			tblSetOOB:   base + uintptr(tblSetOOBOff),
-			metaIdx:     base + uintptr(metaIdxOff),
-			metaNew:     base + uintptr(metaNewOff),
-			newTblSmall: base + uintptr(newTblSmallOff),
-			newTblBuf:   base + uintptr(newTblBufOff),
-			callSetMeta: base + uintptr(callSetMetaOff),
+		a64ExtraHelpersRegion = reg
+		a64ExtraHelpers = jitTrampHelpers{
+			tblSetOOB:    base + uintptr(tblSetOOBOff),
+			metaIdx:      base + uintptr(metaIdxOff),
+			metaNew:      base + uintptr(metaNewOff),
+			newTblSmall:  base + uintptr(newTblSmallOff),
+			newTblBuf:    base + uintptr(newTblBufOff),
+			callSetMeta:  base + uintptr(callSetMetaOff),
 			getFieldDict: base + uintptr(getFieldDictOff),
 		}
-		a64TrampOK = true
+		a64ExtraHelpersOK = true
 	})
-	return a64TrampEntry, a64TrampEpilogue, a64TrampOK
+	return a64ExtraHelpers, a64ExtraHelpersOK
 }
 
 type a64Stub struct {
@@ -164,9 +203,10 @@ type a64TblSetSite struct {
 }
 
 type a64Baseline struct {
-	assertCalls  map[int]bool
-	baseCallSelf map[int]*ir.SelfCall
-	callHints    staticCallHints
+	assertCalls      map[int]bool
+	baseCallSelf     map[int]*ir.SelfCall
+	callHints        staticCallHints
+	usesExtraHelpers bool
 	isTramp      bool
 	trampReload arm64.Label
 	a           *arm64.Assembler
@@ -311,17 +351,17 @@ func compileBaselineNativeWithBudget(bp *boundProto, fb *ir.Feedback, canPublish
 	}
 	if c.needMetaIdx {
 		c.a.Bind(c.metaIdxLbl)
-		c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperMetaIdx)
+		c.loadExtraHelper(arm64.X16, jitCtxHelperMetaIdx)
 		c.a.BR(arm64.X16)
 	}
 	if c.needMetaNew {
 		c.a.Bind(c.metaNewLbl)
-		c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperMetaNew)
+		c.loadExtraHelper(arm64.X16, jitCtxHelperMetaNew)
 		c.a.BR(arm64.X16)
 	}
 	for _, st := range c.tblSetOOBSites {
 		c.a.Bind(st.oobLbl)
-		c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperTblSetOOB)
+		c.loadExtraHelper(arm64.X16, jitCtxHelperTblSetOOB)
 		c.a.BLR(arm64.X16)
 		c.a.CBZ(arm64.X4, st.doneLbl)
 		c.a.CMPImm(arm64.X4, 1)
@@ -362,9 +402,11 @@ func compileBaselineNativeWithBudget(bp *boundProto, fb *ir.Feedback, canPublish
 	for i, off := range c.pcOffsets {
 		entries[i] = base + uintptr(off)
 	}
+	jc := newJITCode(reg, entries)
+	jc.usesExtraHelpers = c.usesExtraHelpers
 	return &jitFunc{
 		proto:     bp.proto,
-		code:      newJITCode(reg, entries),
+		code:      jc,
 		pcEntries: entries,
 	}, nil
 }
@@ -377,6 +419,11 @@ func (c *a64Baseline) cold(ipc int) arm64.Label {
 	c.coldMap[ipc] = l
 	c.stubs = append(c.stubs, a64Stub{label: l, pc: ipc, code: jitExitCold})
 	return l
+}
+
+func (c *a64Baseline) loadExtraHelper(dst arm64.Reg, off int32) {
+	c.usesExtraHelpers = true
+	c.a.LDR(dst, a64Ctx, off)
 }
 
 func (c *a64Baseline) poll(targetPC int) arm64.Label {
@@ -1942,7 +1989,7 @@ func (c *a64Baseline) emitTableGetIdx(ipc, a int, tblReg, idxReg arm64.Reg) {
 		c.a.BCond(arm64.LO, lOOBNil)
 		c.a.ADDImm(arm64.X0, idxReg, 1)
 		c.a.MOVImm32(arm64.X3, jitDictOpGetTblHashInt)
-		c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperGetFieldDict)
+		c.loadExtraHelper(arm64.X16, jitCtxHelperGetFieldDict)
 		c.a.BLR(arm64.X16)
 		c.a.CBZ(arm64.X9, c.cold(ipc))
 		c.storeReg(a, arm64.X0, arm64.X1)
@@ -2101,7 +2148,7 @@ func (c *a64Baseline) emitTableSetInBounds(ipc int) {
 		c.a.Bind(lDoBar)
 		c.a.STR(arm64.X5, a64Ctx, jitCtxOptSpill+56)
 		c.a.MOVImm32(arm64.X3, jitDictOpBarrierBack)
-		c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperGetFieldDict)
+		c.loadExtraHelper(arm64.X16, jitCtxHelperGetFieldDict)
 		c.a.BLR(arm64.X16)
 		c.a.LDR(arm64.X5, a64Ctx, jitCtxOptSpill+56)
 		c.a.B(lBarrierOK)
@@ -2562,7 +2609,7 @@ func (c *a64Baseline) emitTblSetOOBHelper() {
 	c.a.STR(arm64.X4, a64Ctx, jitCtxOptSpill+64)
 	c.a.STR(arm64.X30, a64Ctx, jitCtxOptSpill+80)
 	c.a.MOVImm32(arm64.X3, jitDictOpBarrierBack)
-	c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperGetFieldDict)
+	c.loadExtraHelper(arm64.X16, jitCtxHelperGetFieldDict)
 	c.a.BLR(arm64.X16)
 	c.a.LDR(arm64.X3, a64Ctx, jitCtxOptSpill+56)
 	c.a.LDR(arm64.X4, a64Ctx, jitCtxOptSpill+64)
@@ -2574,7 +2621,7 @@ func (c *a64Baseline) emitTblSetOOBHelper() {
 	c.a.STR(arm64.X4, a64Ctx, jitCtxOptSpill+64)
 	c.a.STR(arm64.X30, a64Ctx, jitCtxOptSpill+80)
 	c.a.MOVImm32(arm64.X3, jitDictOpBarrierBack)
-	c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperGetFieldDict)
+	c.loadExtraHelper(arm64.X16, jitCtxHelperGetFieldDict)
 	c.a.BLR(arm64.X16)
 	c.a.LDR(arm64.X3, a64Ctx, jitCtxOptSpill+56)
 	c.a.LDR(arm64.X4, a64Ctx, jitCtxOptSpill+64)
@@ -2586,7 +2633,7 @@ func (c *a64Baseline) emitTblSetOOBHelper() {
 	c.a.STR(arm64.X4, a64Ctx, jitCtxOptSpill+64)
 	c.a.STR(arm64.X30, a64Ctx, jitCtxOptSpill+80)
 	c.a.MOVImm32(arm64.X3, jitDictOpBarrierBack)
-	c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperGetFieldDict)
+	c.loadExtraHelper(arm64.X16, jitCtxHelperGetFieldDict)
 	c.a.BLR(arm64.X16)
 	c.a.LDR(arm64.X3, a64Ctx, jitCtxOptSpill+56)
 	c.a.LDR(arm64.X4, a64Ctx, jitCtxOptSpill+64)
@@ -2600,7 +2647,7 @@ func (c *a64Baseline) emitTblSetOOBHelper() {
 	c.a.STR(arm64.X30, a64Ctx, jitCtxOptSpill+80)
 	c.a.STR(arm64.X8, a64Ctx, jitCtxOptSpill+88)
 	c.a.MOVImm32(arm64.X3, jitDictOpBarrierBack)
-	c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperGetFieldDict)
+	c.loadExtraHelper(arm64.X16, jitCtxHelperGetFieldDict)
 	c.a.BLR(arm64.X16)
 	c.a.LDR(arm64.X3, a64Ctx, jitCtxOptSpill+56)
 	c.a.LDR(arm64.X4, a64Ctx, jitCtxOptSpill+64)
@@ -2806,7 +2853,7 @@ func (c *a64Baseline) emitTblSetOOBHelper() {
 	c.a.TBZ(arm64.X9, jitMarkBlackBit, lRetDone)
 	c.a.STR(arm64.X30, a64Ctx, jitCtxOptSpill+80)
 	c.a.MOVImm32(arm64.X3, jitDictOpBarrierBack)
-	c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperGetFieldDict)
+	c.loadExtraHelper(arm64.X16, jitCtxHelperGetFieldDict)
 	c.a.BLR(arm64.X16)
 	c.a.LDR(arm64.X30, a64Ctx, jitCtxOptSpill+80)
 	c.a.B(lRetDone)
@@ -3267,7 +3314,7 @@ func (c *a64Baseline) emitNewTable(ipc int, w bytecode.Instruction) {
 			c.emitPreShapedNewTable(ipc, w.A(), 0, nFields, icSlots, ops, lNormal)
 			c.a.Bind(lNormal)
 		}
-		c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperNewTblSmall)
+		c.loadExtraHelper(arm64.X16, jitCtxHelperNewTblSmall)
 		c.a.BLR(arm64.X16)
 		c.a.CBZ(arm64.X0, c.cold(ipc))
 		c.a.MOVZ(arm64.X1, uint16(tagTable), 0)
@@ -3293,7 +3340,7 @@ func (c *a64Baseline) emitNewTable(ipc int, w bytecode.Instruction) {
 	c.a.MOVImm64(arm64.X0, packed)
 	c.a.MOVImm32(arm64.X1, uint32(bufNeed))
 	c.a.MOVImm32(arm64.X2, bufWordsInv)
-	c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperNewTblBuf)
+	c.loadExtraHelper(arm64.X16, jitCtxHelperNewTblBuf)
 	c.a.BLR(arm64.X16)
 	c.a.CBZ(arm64.X0, c.cold(ipc))
 	c.a.MOVZ(arm64.X1, uint16(tagTable), 0)
@@ -3339,7 +3386,7 @@ func (c *a64Baseline) emitPreShapedNewTable(ipc, dstReg, bufElems, nFields int, 
 	}
 	c.a.STRW(arm64.X9, a64Ctx, jitCtxOptSpill+40)
 	if bufElems == 0 {
-		c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperNewTblSmall)
+		c.loadExtraHelper(arm64.X16, jitCtxHelperNewTblSmall)
 		c.a.BLR(arm64.X16)
 		c.a.CBZ(arm64.X0, c.cold(ipc))
 	} else {
@@ -3348,7 +3395,7 @@ func (c *a64Baseline) emitPreShapedNewTable(ipc, dstReg, bufElems, nFields int, 
 		c.a.MOVImm64(arm64.X0, packed)
 		c.a.MOVImm32(arm64.X1, uint32(bufNeed))
 		c.a.MOVImm32(arm64.X2, bufWordsInv)
-		c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperNewTblBuf)
+		c.loadExtraHelper(arm64.X16, jitCtxHelperNewTblBuf)
 		c.a.BLR(arm64.X16)
 		c.a.CBZ(arm64.X0, c.cold(ipc))
 	}
@@ -4031,7 +4078,7 @@ func (c *a64Baseline) emitGetField(ipc int, w bytecode.Instruction, isSelf bool)
 	c.deferred = append(c.deferred, func() {
 		c.a.Bind(lDict)
 		c.a.MOVImm32(arm64.X3, uint32(w.C()))
-		c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperGetFieldDict)
+		c.loadExtraHelper(arm64.X16, jitCtxHelperGetFieldDict)
 		c.a.BLR(arm64.X16)
 		c.a.CBNZ(arm64.X9, lStoreNoReuse)
 		c.a.B(c.cold(ipc))
@@ -4077,7 +4124,7 @@ func (c *a64Baseline) emitGetField(ipc int, w bytecode.Instruction, isSelf bool)
 	c.deferred = append(c.deferred, func() {
 		c.a.Bind(lGetWalk)
 		c.a.MOVImm32(arm64.X3, uint32(w.C()))
-		c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperGetFieldDict)
+		c.loadExtraHelper(arm64.X16, jitCtxHelperGetFieldDict)
 		c.a.BLR(arm64.X16)
 		c.a.CBNZ(arm64.X9, lStoreNoReuse)
 		c.a.B(c.cold(ipc))
@@ -4272,7 +4319,7 @@ func (c *a64Baseline) emitSetField(ipc int, w bytecode.Instruction) {
 	c.deferred = append(c.deferred, func() {
 		c.a.Bind(lOwnDoBar)
 		c.a.MOVImm32(arm64.X3, jitDictOpBarrierBack)
-		c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperGetFieldDict)
+		c.loadExtraHelper(arm64.X16, jitCtxHelperGetFieldDict)
 		c.a.BLR(arm64.X16)
 		c.a.B(lOwnBarrierOK)
 	})
@@ -4321,7 +4368,7 @@ func (c *a64Baseline) emitSetField(ipc int, w bytecode.Instruction) {
 		c.a.STR(arm64.X6, a64Ctx, jitCtxOptSpill+56)
 		c.a.STR(arm64.X9, a64Ctx, jitCtxOptSpill+64)
 		c.a.MOVImm32(arm64.X3, jitDictOpBarrierBack)
-		c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperGetFieldDict)
+		c.loadExtraHelper(arm64.X16, jitCtxHelperGetFieldDict)
 		c.a.BLR(arm64.X16)
 		c.a.LDR(arm64.X6, a64Ctx, jitCtxOptSpill+56)
 		c.a.LDR(arm64.X9, a64Ctx, jitCtxOptSpill+64)
@@ -4350,7 +4397,7 @@ func (c *a64Baseline) emitSetField(ipc int, w bytecode.Instruction) {
 		c.a.CMPImm(arm64.X1, uint32(tagNil))
 		c.a.BCond(arm64.NE, c.cold(ipc))
 		c.a.MOVImm32(arm64.X3, uint32(w.B())|jitDictOpSetFieldWalk)
-		c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperGetFieldDict)
+		c.loadExtraHelper(arm64.X16, jitCtxHelperGetFieldDict)
 		c.a.BLR(arm64.X16)
 		c.a.CBNZ(arm64.X9, doneNoReuse)
 		c.a.B(c.cold(ipc))
@@ -4359,14 +4406,14 @@ func (c *a64Baseline) emitSetField(ipc int, w bytecode.Instruction) {
 		c.a.CBZ(arm64.X3, c.cold(ipc))
 		c.loadRegOrConst(w.K(), w.C(), arm64.X0, arm64.X1)
 		c.a.MOVImm32(arm64.X3, uint32(w.B())|jitDictOpSetFieldWalk)
-		c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperGetFieldDict)
+		c.loadExtraHelper(arm64.X16, jitCtxHelperGetFieldDict)
 		c.a.BLR(arm64.X16)
 		c.a.CBNZ(arm64.X9, doneNoReuse)
 		c.a.B(c.cold(ipc))
 
 		c.a.Bind(lGrowSlots)
 		c.a.MOVImm32(arm64.X3, jitDictOpGrowSlots2To4)
-		c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperGetFieldDict)
+		c.loadExtraHelper(arm64.X16, jitCtxHelperGetFieldDict)
 		c.a.BLR(arm64.X16)
 		c.a.CBNZ(arm64.X9, doneNoReuse)
 		c.a.B(c.cold(ipc))
@@ -5963,7 +6010,7 @@ func (c *a64Baseline) emitCallSetMeta(ipc, a, cArg int, lDone arm64.Label) {
 	c.a.BCond(arm64.EQ, c.cold(ipc))
 
 	c.a.MOVImm32(arm64.X13, (uint32(c.bp.maxStack)<<16)|uint32(a+3))
-	c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperCallSetMeta)
+	c.loadExtraHelper(arm64.X16, jitCtxHelperCallSetMeta)
 	c.a.BLR(arm64.X16)
 	c.a.CBZ(arm64.X11, lHit)
 	c.a.CMPImm(arm64.X11, 2)
@@ -6097,7 +6144,7 @@ func (c *a64Baseline) emitCallSetMetaHelper() {
 	c.a.MOV(arm64.X12, arm64.X5)
 	c.a.MOV(arm64.X15, arm64.X30)
 	c.a.MOVImm32(arm64.X3, jitDictOpBarrierBack)
-	c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperGetFieldDict)
+	c.loadExtraHelper(arm64.X16, jitCtxHelperGetFieldDict)
 	c.a.BLR(arm64.X16)
 	c.a.MOV(arm64.X5, arm64.X12)
 	c.a.MOV(arm64.X30, arm64.X15)
@@ -7336,7 +7383,7 @@ func (c *a64Baseline) emitTailCall(ipc int, w bytecode.Instruction) {
 		c.a.TBZ(arm64.X11, jitMarkBlackBit, lTMSkipBB)
 		c.a.MOV(arm64.X12, arm64.X5)
 		c.a.MOVImm32(arm64.X3, jitDictOpBarrierBack)
-		c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperGetFieldDict)
+		c.loadExtraHelper(arm64.X16, jitCtxHelperGetFieldDict)
 		c.a.BLR(arm64.X16)
 		c.a.MOV(arm64.X5, arm64.X12)
 		c.a.LDR(arm64.X8, a64Ctx, jitCtxTh)

@@ -70,9 +70,10 @@ func JITSupported() bool {
 // shared code cache; Tier-2 code holds State-specific feedback (ShapeRefs/ProtoIdxs) and
 // is owned exclusively by one State (refs == 1).
 type jitCode struct {
-	region    *execmem.Region
-	pcEntries []uintptr
-	refs      atomic.Int32
+	region           *execmem.Region
+	pcEntries        []uintptr
+	refs             atomic.Int32
+	usesExtraHelpers bool // true if machine code calls any lazy table/meta helper
 }
 
 func newJITCode(reg *execmem.Region, entries []uintptr) *jitCode {
@@ -222,6 +223,7 @@ func (f *jitFunc) free() {
 type jitState struct {
 	enabled         bool
 	disableSIMD     bool                // optional toggle for scalar-vs-SIMD A/B benchmarking
+	hasExtraHelpers bool                // true once any compiled proto in this State requires lazy table/meta helpers
 	algFlagsSet     bool                // true after env or SetJITAlgFlags initialized algFlags
 	algFlags        ir.AlgFlags         // SSA algorithmic optimizer master + per-rule flags
 	algReport       ir.AlgReport        // compile-time & merged runtime telemetry

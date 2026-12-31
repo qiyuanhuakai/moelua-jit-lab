@@ -68,6 +68,14 @@ func (j *jitState) getOrCompileJIT(s *State, bp *boundProto) *jitFunc {
 		f.free()
 		return nil
 	}
+	if f.code != nil && f.code.usesExtraHelpers {
+		if _, ok := getJITExtraHelpers(); !ok {
+			f.free()
+			j.entries[idx] = jitEntrySkip
+			return nil
+		}
+		j.hasExtraHelpers = true
+	}
 	j.funcs[idx] = f
 	j.entries[idx] = f.pcEntries[0]
 	j.pcTables[idx] = uintptr(unsafe.Pointer(&f.pcEntries[0]))
@@ -313,6 +321,18 @@ func (s *State) maybeUpgradeTier2(cl *Closure, bp *boundProto, regs *[256]Value)
 		}
 		return old
 	}
+	if f2.code != nil && f2.code.usesExtraHelpers {
+		if _, ok := getJITExtraHelpers(); !ok {
+			f2.free()
+			if isRecompile {
+				old.tier2Recompiles = 2
+			} else {
+				old.hasFeedbackQ = false
+			}
+			return old
+		}
+		j.hasExtraHelpers = true
+	}
 	if old.hasDeps() && j.tier2DepCount > 0 {
 		j.tier2DepCount--
 	}
@@ -325,6 +345,21 @@ func (s *State) maybeUpgradeTier2(cl *Closure, bp *boundProto, regs *[256]Value)
 	j.adjustMeta(s, netDelta)
 	old.free()
 	return f2
+}
+
+func (j *jitState) syncExtraHelpers(ctx *jitExecCtx) {
+	if j == nil || !j.hasExtraHelpers || ctx.helperTblSetOOB != 0 {
+		return
+	}
+	if eh, ok := getJITExtraHelpers(); ok {
+		ctx.helperTblSetOOB = eh.tblSetOOB
+		ctx.helperMetaIdx = eh.metaIdx
+		ctx.helperMetaNew = eh.metaNew
+		ctx.helperNewTblSmall = eh.newTblSmall
+		ctx.helperNewTblBuf = eh.newTblBuf
+		ctx.helperCallSetMeta = eh.callSetMeta
+		ctx.helperGetFieldDict = eh.getFieldDict
+	}
 }
 
 // runJIT executes Lua frames using the native baseline JIT for hot/looping functions,
@@ -348,13 +383,7 @@ func (s *State) runJIT(th *Thread, entryDepth int) error {
 	ctx.thSelf = uint32(th.self)
 	ctx.epilogue = trampEpilogue
 	ctx.helperRetRestore = thp.retRestore
-	ctx.helperTblSetOOB = thp.tblSetOOB
-	ctx.helperMetaIdx = thp.metaIdx
-	ctx.helperMetaNew = thp.metaNew
-	ctx.helperNewTblSmall = thp.newTblSmall
-	ctx.helperNewTblBuf = thp.newTblBuf
-	ctx.helperCallSetMeta = thp.callSetMeta
-	ctx.helperGetFieldDict = thp.getFieldDict
+	s.jit.syncExtraHelpers(&ctx)
 	ctx.sqrtIdx = uint32(s.natives.sqrtIdx)
 	ctx.absIdx = uint32(s.natives.absIdx)
 	ctx.floorIdx = uint32(s.natives.floorIdx)
@@ -511,6 +540,7 @@ reloadFrame:
 		ctx.curCF = uintptr(unsafe.Pointer(&ev.frames[ev.ci]))
 		ctx.curClRef = uint32(ev.cl.self)
 		ctx.curPCTable = uintptr(unsafe.Pointer(unsafe.SliceData(jf.pcEntries)))
+		s.jit.syncExtraHelpers(&ctx)
 		ctx.jitEntries = uintptr(unsafe.Pointer(unsafe.SliceData(s.jit.entries)))
 		ctx.jitPCTables = uintptr(unsafe.Pointer(unsafe.SliceData(s.jit.pcTables)))
 		ctx.jitProtoCap = int64(len(s.jit.entries))
@@ -638,6 +668,7 @@ reloadFrame:
 			ctx.curCF = uintptr(unsafe.Pointer(&ev.frames[ev.ci]))
 			ctx.curClRef = uint32(ev.cl.self)
 			ctx.curPCTable = uintptr(unsafe.Pointer(unsafe.SliceData(jf.pcEntries)))
+			s.jit.syncExtraHelpers(&ctx)
 			ctx.entryPC = jf.pcEntries[pc]
 			goto reenter
 		}
@@ -684,6 +715,7 @@ reloadFrame:
 						if f2 := s.maybeUpgradeTier2(ev.cl, ev.bp, regs); f2 != jf && f2 != nil && ipc < len(f2.pcEntries) {
 							jf = f2
 							ctx.curPCTable = uintptr(unsafe.Pointer(unsafe.SliceData(jf.pcEntries)))
+							s.jit.syncExtraHelpers(&ctx)
 							ctx.entryPC = jf.pcEntries[ipc]
 							goto reenter
 						}
@@ -1410,13 +1442,7 @@ func (s *State) callSortCompJIT(th *Thread, c *sortJITCache, fn, a, b Value) (bo
 		c.ctx.epilogue = trampEpi
 		thp := getJITHelpers()
 		c.ctx.helperRetRestore = thp.retRestore
-		c.ctx.helperTblSetOOB = thp.tblSetOOB
-		c.ctx.helperMetaIdx = thp.metaIdx
-		c.ctx.helperMetaNew = thp.metaNew
-		c.ctx.helperNewTblSmall = thp.newTblSmall
-		c.ctx.helperNewTblBuf = thp.newTblBuf
-		c.ctx.helperCallSetMeta = thp.callSetMeta
-		c.ctx.helperGetFieldDict = thp.getFieldDict
+		s.jit.syncExtraHelpers(&c.ctx)
 		c.ctx.sqrtIdx = uint32(s.natives.sqrtIdx)
 		c.ctx.absIdx = uint32(s.natives.absIdx)
 		c.ctx.maxIdx = uint32(s.natives.maxIdx)
@@ -1542,6 +1568,7 @@ func (s *State) callSortCompJIT(th *Thread, c *sortJITCache, fn, a, b Value) (bo
 	c.ctx.curCF = uintptr(unsafe.Pointer(nf))
 	c.ctx.curClRef = uint32(cl.self)
 	c.ctx.curPCTable = uintptr(unsafe.Pointer(unsafe.SliceData(c.jf.pcEntries)))
+	s.jit.syncExtraHelpers(&c.ctx)
 	c.ctx.entryDepth = int64(entryDepth)
 	c.ctx.ci = int64(entryDepth)
 	c.ctx.base = int64(argBase)

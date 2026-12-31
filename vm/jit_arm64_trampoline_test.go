@@ -504,11 +504,15 @@ func TestARM64TrampolineHelpersAssemble(t *testing.T) {
 		t.Fatalf("expected STR X30 (%d) < BLR X16 (%d) < LDR X30 (%d) in assembled code", strIdx, blrIdx, ldrIdx)
 	}
 
-	// Exercise the host architecture's real shared trampoline (on ARM64, this runs every
-	// a64Baseline shared helper and verifies a.Finish() == nil).
+	// Exercise the host architecture's real shared trampoline and lazy extra helpers
+	// (on ARM64, this runs every a64Baseline shared helper and verifies a.Finish() == nil).
 	entry, epilogue, ok := getJITTrampoline()
 	if !ok || entry == 0 || epilogue == 0 {
 		t.Fatalf("getJITTrampoline() failed on %s: entry=%#x epilogue=%#x ok=%v", runtime.GOARCH, entry, epilogue, ok)
+	}
+	eh, ok := getJITExtraHelpers()
+	if !ok || eh.tblSetOOB == 0 || eh.metaIdx == 0 || eh.metaNew == 0 || eh.newTblSmall == 0 || eh.newTblBuf == 0 || eh.callSetMeta == 0 || eh.getFieldDict == 0 {
+		t.Fatalf("getJITExtraHelpers() failed on %s: eh=%+v ok=%v", runtime.GOARCH, eh, ok)
 	}
 }
 

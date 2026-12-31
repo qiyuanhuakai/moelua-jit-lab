@@ -3085,7 +3085,7 @@ func (e *a64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 			for i := 0; i < 12; i += 2 {
 				e.a.STP(a64OptGPRs[i], a64OptGPRs[i+1], arm64.SP, int32(i*8))
 			}
-			e.a.LDR(arm64.X16, a64Ctx, jitCtxHelperNewTblSmall)
+			e.c.loadExtraHelper(arm64.X16, jitCtxHelperNewTblSmall)
 			e.a.BLR(arm64.X16)
 			e.a.MOV(arm64.X15, arm64.X0) // tblRef in scratch X15
 			for i := 0; i < 12; i += 2 {
@@ -3144,7 +3144,7 @@ func (e *a64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 			}
 			e.a.MOV(arm64.X2, arm64.X12)
 			e.a.MOVImm32(arm64.X3, jitDictOpBarrierBack)
-			e.a.LDR(arm64.X16, a64Ctx, jitCtxHelperGetFieldDict)
+			e.c.loadExtraHelper(arm64.X16, jitCtxHelperGetFieldDict)
 			e.a.BLR(arm64.X16)
 			for i := 0; i < 12; i += 2 {
 				e.a.LDP(a64OptGPRs[i], a64OptGPRs[i+1], arm64.SP, int32(i*8))
