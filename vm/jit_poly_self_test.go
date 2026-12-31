@@ -329,6 +329,30 @@ end
 return tostring(r1) .. ":" .. tostring(r2) .. ":" .. tostring(v)
 `,
 		},
+		{
+			name: "periodic_str_byte_int64_wraparound_parity",
+			src: `
+local t = "a7Z1VqkKdhxyURQ98"
+local byte = string.byte
+local function runWrap(n, off, p)
+  local s = 0
+  for i = math.maxinteger - n, math.maxinteger do
+    local k = (i + off) % p + 1
+    s = s + byte(t, k)
+  end
+  return s
+end
+local function runNegWrap(n, off, p)
+  local s = 0
+  for i = math.mininteger, math.mininteger + n do
+    local k = (i - off) % p + 1
+    s = s + byte(t, k)
+  end
+  return s
+end
+return runWrap(20000, 1200, 7) .. ":" .. runWrap(20000, 2500, 13) .. ":" .. runNegWrap(20000, 1200, 7)
+`,
+		},
 	}
 
 	luaBin := `D:\moeluajitlab\work35\lua55.exe`

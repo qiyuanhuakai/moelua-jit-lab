@@ -8308,6 +8308,21 @@ func (e *x64OptEmit) emitPeriodicStrByte(ps *ir.PeriodicStrBytePlan, lScalarLoop
 	}
 	e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+30*8), amd64.RAX) // nFull
 	e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+31*8), amd64.RDX) // rem
+	if ps.OffDelta != 0 && (ps.Period&(ps.Period-1)) != 0 {
+		// Non-power-of-two period requires idx + OffDelta .. idx + nFull*Period - 1 + OffDelta
+		// not to wrap across signed int64 overflow (2^64 % Period != 0).
+		idxR := e.loadG(e.alloc.VarLoc[ps.IdxVar], amd64.RDX)
+		if idxR != amd64.RDX {
+			e.a.MOVQ(amd64.RDX, idxR)
+		}
+		e.a.MOVImm64(amd64.RCX, uint64(ps.OffDelta))
+		e.a.ADDQ(amd64.RDX, amd64.RCX) // RDX = x0 = idx + OffDelta
+		e.a.JCC(amd64.O, lSkip)
+		e.a.IMULQImm(amd64.RAX, amd64.RAX, int32(ps.Period)) // RAX = nFull * Period
+		e.a.SUBQImm(amd64.RAX, 1)                            // RAX = span >= 0
+		e.a.ADDQ(amd64.RDX, amd64.RAX)                       // RDX = x0 + span
+		e.a.JCC(amd64.O, lSkip)
+	}
 
 	// Sum bytes [0 .. Period-1] into RAX (uint64, exact).
 	e.a.XORL(amd64.RAX, amd64.RAX)

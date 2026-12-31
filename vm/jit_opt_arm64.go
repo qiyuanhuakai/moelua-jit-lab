@@ -7403,6 +7403,18 @@ func (e *a64OptEmit) emitPeriodicStrByte(ps *ir.PeriodicStrBytePlan, lScalarLoop
 		e.a.CMP(arm64.X14, arm64.X16)
 		e.a.BCond(arm64.HI, lSkip)
 	}
+	if ps.OffDelta != 0 && (ps.Period&(ps.Period-1)) != 0 {
+		// Non-power-of-two period requires idx + OffDelta .. idx + nFull*Period - 1 + OffDelta
+		// not to wrap across signed int64 overflow (2^64 % Period != 0).
+		idxR := e.loadG(e.alloc.VarLoc[ps.IdxVar], arm64.X12)
+		e.a.MOVImm64(arm64.X16, uint64(ps.OffDelta))
+		e.a.ADDS(arm64.X12, idxR, arm64.X16) // X12 = x0 = idx + OffDelta
+		e.a.BCond(arm64.VS, lSkip)
+		e.a.MUL(arm64.X16, arm64.X14, arm64.X13) // X16 = nFull * Period
+		e.a.SUBImm(arm64.X16, arm64.X16, 1)      // X16 = span >= 0
+		e.a.ADDS(arm64.X12, arm64.X12, arm64.X16) // X12 = x0 + span
+		e.a.BCond(arm64.VS, lSkip)
+	}
 
 	// Sum bytes [0 .. Period-1] into X16.
 	e.a.ADDImm(arm64.X12, strR, uint32(jitStrHeaderSize))
