@@ -1455,40 +1455,56 @@ func MatchPeriodicAddFArr(reg *LoopRegion) (PeriodicAddFArr, bool) {
 	}, true
 }
 
-// markWrittenShapes tags any OpGuardShape whose result is written by OpStoreSlot*
-// with ImmI = 1 when at least one written slot on that shape object is NOT already
-// proven non-nil (via OpLoadSlot* or OpGuardSlotTag) in block 0 before the first
-// state mutation. Overwriting an existing non-nil own slot on a non-proto table
+// markWrittenShapes tags any OpGuardShape / OpGuardShapeDyn whose result is written by
+// OpStoreSlot* with ImmI = 1 when at least one written slot on that shape object is NOT
+// already proven non-nil (via OpLoadSlot* or OpGuardSlotTag) either in preheader / block 0
+// before the first observable state mutation (which dominates all blocks) or earlier in the
+// same block before the store. Overwriting an existing non-nil own slot on a non-proto table
 // never invokes __newindex in Lua 5.5 even when the table has a metatable.
 func markWrittenShapes(reg *LoopRegion) {
-	nonNil := make(map[[2]int32]bool, 8)
-	for bi, blk := range reg.Blocks {
-		if blk == nil {
+	block0NonNil := make(map[[2]int32]bool, 8)
+	for i := range reg.Preheader {
+		in := &reg.Preheader[i]
+		if in.Dead {
 			continue
 		}
-		for i := range blk.Insts {
-			in := &blk.Insts[i]
+		switch in.Op {
+		case OpLoadSlotFloat, OpLoadSlotNumFloat, OpLoadSlotInt, OpLoadSlotTable, OpGuardSlotTag:
+			block0NonNil[[2]int32{int32(in.Args[0]), in.AuxIdx}] = true
+		}
+	}
+	if len(reg.Blocks) > 0 && reg.Blocks[0] != nil {
+		for i := range reg.Blocks[0].Insts {
+			in := &reg.Blocks[0].Insts[i]
 			if in.Dead {
 				continue
 			}
-			if bi == 0 && mutatesObservableState(reg, in) {
-				break
-			}
-			if bi > 0 && (in.Op == OpStoreSlotFloat || in.Op == OpStoreSlotInt) {
+			if mutatesObservableState(reg, in) {
 				break
 			}
 			switch in.Op {
 			case OpLoadSlotFloat, OpLoadSlotNumFloat, OpLoadSlotInt, OpLoadSlotTable, OpGuardSlotTag:
-				nonNil[[2]int32{int32(in.Args[0]), in.AuxIdx}] = true
+				block0NonNil[[2]int32{int32(in.Args[0]), in.AuxIdx}] = true
 			}
 		}
 	}
 	needsNoMeta := make(map[ValID]bool, 4)
 	for _, blk := range reg.Blocks {
+		if blk == nil {
+			continue
+		}
+		seenNonNil := make(map[[2]int32]bool, 4)
 		for i := range blk.Insts {
 			in := &blk.Insts[i]
-			if !in.Dead && (in.Op == OpStoreSlotFloat || in.Op == OpStoreSlotInt) {
-				if !nonNil[[2]int32{int32(in.Args[0]), in.AuxIdx}] {
+			if in.Dead {
+				continue
+			}
+			switch in.Op {
+			case OpLoadSlotFloat, OpLoadSlotNumFloat, OpLoadSlotInt, OpLoadSlotTable, OpGuardSlotTag:
+				seenNonNil[[2]int32{int32(in.Args[0]), in.AuxIdx}] = true
+			case OpStoreSlotFloat, OpStoreSlotInt:
+				k := [2]int32{int32(in.Args[0]), in.AuxIdx}
+				if !block0NonNil[k] && !seenNonNil[k] {
 					needsNoMeta[in.Args[0]] = true
 				}
 			}
@@ -1497,7 +1513,16 @@ func markWrittenShapes(reg *LoopRegion) {
 	if len(needsNoMeta) == 0 {
 		return
 	}
+	for i := range reg.Preheader {
+		in := &reg.Preheader[i]
+		if !in.Dead && (in.Op == OpGuardShape || in.Op == OpGuardShapeDyn) && needsNoMeta[in.ID] {
+			in.ImmI = 1
+		}
+	}
 	for _, blk := range reg.Blocks {
+		if blk == nil {
+			continue
+		}
 		for i := range blk.Insts {
 			in := &blk.Insts[i]
 			if !in.Dead && (in.Op == OpGuardShape || in.Op == OpGuardShapeDyn) && needsNoMeta[in.ID] {

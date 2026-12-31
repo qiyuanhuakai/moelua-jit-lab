@@ -173,6 +173,60 @@ local r2 = work(2000)
 return tostring(r1) .. ":" .. tostring(r2) .. ":" .. tostring(niHits)
 `,
 		},
+		{
+			name: "branch_store_non_dominated_nil_newindex",
+			src: `
+local niHits = 0
+local mt = {
+  __newindex = function(t, k, v)
+    niHits = niHits + 1
+    rawset(t, k, v)
+  end,
+}
+local function work(o, n, onlyStore)
+  local s = 0
+  for i = 1, n do
+    if not onlyStore and i % 2 == 0 then
+      s = s + o.x
+    else
+      o.x = 5
+    end
+  end
+  return s
+end
+local o = setmetatable({x = 1}, mt)
+local r1 = work(o, 2000, false)
+o.x = nil
+local r2 = work(o, 200, true)
+return tostring(r1) .. ":" .. tostring(r2) .. ":" .. tostring(o.x) .. ":" .. tostring(niHits)
+`,
+		},
+		{
+			name: "uniform_closure_uv_preheader_oob_fallback",
+			src: `
+local hs = {}
+for j = 1, 6 do
+  local k = j * 3
+  local t = j * 7
+  hs[j] = function(x) return (x * k + t) % 1009 end
+end
+local function run(idx, n)
+  local s = 0
+  for i = 1, n do
+    local f = hs[idx]
+    if f then
+      s = s + f(i)
+    else
+      s = s + 1
+    end
+  end
+  return s
+end
+local r1 = run(2, 2000)
+local r2 = run(99, 200)
+return tostring(r1) .. ":" .. tostring(r2)
+`,
+		},
 	}
 
 	luaBin := `D:\moeluajitlab\work35\lua55.exe`

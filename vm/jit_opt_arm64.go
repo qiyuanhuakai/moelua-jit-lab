@@ -1659,7 +1659,7 @@ func (e *a64OptEmit) emitPreheader(defaultFail arm64.Label) {
 			if !in.BCE {
 				lenR := e.loadG(e.alloc.LenLoc[in.Args[0]], arm64.X15)
 				e.a.CMP(arm64.X14, lenR)
-				e.a.BCond(arm64.HS, e.deopt)
+				e.a.BCond(arm64.HS, fail)
 			}
 			cacheOff := jitCtxOptUVCache0
 			if in.AuxIdx == 1 {

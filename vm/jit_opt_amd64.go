@@ -1695,7 +1695,7 @@ func (e *x64OptEmit) emitPreheader(defaultFail amd64.Label) {
 			if !in.BCE {
 				lenR := e.loadG(e.alloc.LenLoc[in.Args[0]], amd64.RDX)
 				e.a.CMPQ(amd64.RCX, lenR)
-				e.a.JCC(amd64.AE, e.deopt)
+				e.a.JCC(amd64.AE, fail)
 			}
 			cacheOff := jitCtxOptUVCache0
 			if in.AuxIdx == 1 {
