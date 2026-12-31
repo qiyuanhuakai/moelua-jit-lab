@@ -101,9 +101,13 @@ type loopBuilder struct {
 	escSmall      *escSmallState // guarded loop-local small record alloc plan (nil if none)
 
 	// Per-block current SSA map & shape CSE cache
-	curSlot      map[uint8]ValID
-	curShapes    map[ValID]shapeCacheEntry
+	curSlot         map[uint8]ValID
+	curShapes       map[ValID]shapeCacheEntry
+	curShapesDyn    map[dynShapeKey]ValID
 	curSelf         map[uint8]*SelfCall
+	curSelfShape    map[uint8]ValID
+	curSelfAltShape map[uint8]ValID
+	selfShapePre    map[selfShapePreKey]ValID
 	curStrSub       map[uint8]strSubPending
 	strUnboxSlot    map[uint8]ValID
 	condErrCur      map[uint8]condErrSlotState
@@ -116,6 +120,18 @@ type loopBuilder struct {
 type shapeCacheEntry struct {
 	shapeRef uint32
 	objVal   ValID
+}
+
+type dynShapeKey struct {
+	tbl   ValID
+	shape ValID
+}
+
+type selfShapePreKey struct {
+	icSlot   int32
+	protoIdx uint32
+	immI     int64
+	immU     uint64
 }
 
 func (b *loopBuilder) build() *LoopRegion {
@@ -1266,6 +1282,16 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 					}
 					if sc := b.findSelfCallForCall(pc, a); sc != nil {
 						rt := inferLeafReturnTypeWithICs(sc.MethodProto, sc.CalleeFieldICs)
+						if sc.Alt != nil {
+							rt2 := inferLeafReturnTypeWithICs(sc.Alt.MethodProto, sc.Alt.CalleeFieldICs)
+							if rt == TUnknown {
+								rt = rt2
+							} else if rt2 != TUnknown && rt2 != rt {
+								if (rt == TInt && rt2 == TFloat) || (rt == TFloat && rt2 == TInt) {
+									rt = TFloat
+								}
+							}
+						}
 						if rt == TUnknown && b.protoFloat {
 							rt = TFloat
 						}
@@ -1595,6 +1621,19 @@ func (b *loopBuilder) isSupportedCall(pc int, a uint8, bArg int) bool {
 	}
 	if b.fb != nil {
 		if sc := b.findSelfCallForCall(pc, a); sc != nil && canInlineLeafProtoWithICs(sc.MethodProto, sc.CalleeFieldICs, sc.HasAbsUpval, int(sc.AbsUpvalIdx)) {
+			if sc.Alt != nil {
+				if !sc.IsProtoVal || !sc.Alt.IsProtoVal || sc.HasAbsUpval || sc.Alt.HasAbsUpval ||
+					sc.NumParams != sc.Alt.NumParams ||
+					!canInlineLeafProtoWithICs(sc.Alt.MethodProto, sc.Alt.CalleeFieldICs, false, -1) {
+					return false
+				}
+				if _, _, ok1 := packSelfFieldChecks(sc); !ok1 {
+					return false
+				}
+				if _, _, ok2 := packSelfFieldChecks(sc.Alt); !ok2 {
+					return false
+				}
+			}
 			return bArg-1 == sc.NumParams
 		}
 		if tgt, ok := b.fb.InlineCalls[pc]; ok && tgt != nil {
@@ -2827,7 +2866,10 @@ func (b *loopBuilder) validateWidenedNestedFloats(innerBlk *Block) bool {
 func (b *loopBuilder) lowerBlock(blk *Block, startPC, endPC int, pcToBlock map[int]int) bool {
 	b.curSlot = make(map[uint8]ValID, 16)
 	b.curShapes = make(map[ValID]shapeCacheEntry, 4)
+	b.curShapesDyn = make(map[dynShapeKey]ValID, 4)
 	b.curSelf = make(map[uint8]*SelfCall, 4)
+	b.curSelfShape = make(map[uint8]ValID, 4)
+	b.curSelfAltShape = make(map[uint8]ValID, 4)
 	b.curStrSub = make(map[uint8]strSubPending, 2)
 	b.restoreVirtEntry(startPC)
 	b.restoreCondErrEntry(blk.ID)
@@ -3190,6 +3232,14 @@ func (b *loopBuilder) lowerBlock(blk *Block, startPC, endPC int, pcToBlock map[i
 			}
 
 		case bytecode.OP_CALL:
+			if sc, okS := b.curSelf[a]; okS && sc != nil && sc.Alt != nil && w.C() != 1 {
+				nextBlk, okP := b.lowerPolySelfCall(blk, a, pc, endPC, sc)
+				if !okP {
+					return false
+				}
+				blk = nextBlk
+				break
+			}
 			if !b.lowerCall(blk, a, w.B(), pc) {
 				return false
 			}
@@ -3897,6 +3947,127 @@ func (b *loopBuilder) guardShapeObj(blk *Block, tblVal ValID, shapeRef uint32, p
 	return objV
 }
 
+func (b *loopBuilder) guardShapeObjDyn(blk *Block, tblVal, shapeVal ValID, pc int) ValID {
+	k := dynShapeKey{tbl: tblVal, shape: shapeVal}
+	if objV, ok := b.curShapesDyn[k]; ok {
+		return objV
+	}
+	objV := b.emitBody(blk, Inst{
+		Op:      OpGuardShapeDyn,
+		Type:    TShapeObj,
+		Args:    [3]ValID{tblVal, shapeVal, NoVal},
+		NumArgs: 2,
+		DeoptPC: pc,
+	})
+	b.curShapesDyn[k] = objV
+	return objV
+}
+
+// UsesDynamicSelfShape reports whether sc lowers via dynamic OpGuardSelfShape/OpGuardShapeDyn
+// without embedding any static ShapeRef literals in machine code.
+func UsesDynamicSelfShape(sc *SelfCall) bool {
+	if sc == nil || !sc.IsProtoVal || sc.HasAbsUpval {
+		return false
+	}
+	if _, _, ok := packSelfFieldChecks(sc); !ok {
+		return false
+	}
+	if sc.MethodProto != nil {
+		for pc, w := range sc.MethodProto.Code {
+			if _, ok := sc.CalleeFieldICs[pc]; !ok {
+				continue
+			}
+			switch w.Op() {
+			case bytecode.OP_GETFIELD:
+				if w.B() != 0 {
+					return false
+				}
+			case bytecode.OP_SETFIELD:
+				if w.A() != 0 {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+func packSelfFieldChecks(sc *SelfCall) (immI int64, immU uint64, ok bool) {
+	if sc == nil {
+		return 0, 0, false
+	}
+	type pair struct {
+		constIdxPlus1 uint16
+		slot          uint8
+	}
+	var pairs []pair
+	seen := make(map[uint32]bool, 4)
+	for _, ff := range sc.CalleeFieldICs {
+		if ff.ConstIdxPlus1 == 0 || ff.Slot >= 128 {
+			return 0, 0, false
+		}
+		key := uint32(ff.ConstIdxPlus1)<<8 | uint32(ff.Slot)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		pairs = append(pairs, pair{constIdxPlus1: ff.ConstIdxPlus1, slot: uint8(ff.Slot)})
+	}
+	if len(pairs) > 4 {
+		return 0, 0, false
+	}
+	for i := 1; i < len(pairs); i++ {
+		cur := pairs[i]
+		j := i - 1
+		for j >= 0 && (pairs[j].slot > cur.slot || (pairs[j].slot == cur.slot && pairs[j].constIdxPlus1 > cur.constIdxPlus1)) {
+			pairs[j+1] = pairs[j]
+			j--
+		}
+		pairs[j+1] = cur
+	}
+	var w0, w1 uint64
+	for i, pr := range pairs {
+		enc := uint64(pr.constIdxPlus1) | uint64(pr.slot)<<16
+		switch i {
+		case 0:
+			w0 |= enc
+		case 1:
+			w0 |= enc << 24
+		case 2:
+			w1 |= enc
+		case 3:
+			w1 |= enc << 24
+		}
+	}
+	return int64(w0), w1, true
+}
+
+func (b *loopBuilder) emitSelfShapeGuard(sc *SelfCall, pc int) (ValID, bool) {
+	immI, immU, ok := packSelfFieldChecks(sc)
+	if !ok {
+		return NoVal, false
+	}
+	k := selfShapePreKey{icSlot: sc.ICSlot, protoIdx: sc.MethodProtoIdx, immI: immI, immU: immU}
+	if b.selfShapePre == nil {
+		b.selfShapePre = make(map[selfShapePreKey]ValID, 4)
+	}
+	if v, exists := b.selfShapePre[k]; exists {
+		return v, true
+	}
+	v := b.emitPreRaw(Inst{
+		Op:       OpGuardSelfShape,
+		Type:     TInt,
+		UpvalIdx: -1,
+		AuxIdx:   sc.ICSlot,
+		AuxU32:   sc.MethodProtoIdx,
+		ImmI:     immI,
+		ImmU:     immU,
+		DeoptPC:  pc,
+	})
+	b.selfShapePre[k] = v
+	return v, true
+}
+
 // fieldReceiver accepts an already materialized table or a register that
 // cannot change in the loop. Keep shape and slot guards in the body so
 // aliased writes remain visible and deopt safety is checked as usual.
@@ -4326,6 +4497,30 @@ func (b *loopBuilder) lowerSelf(blk *Block, a, tblSlot uint8, pc int) bool {
 	if !ok {
 		return false
 	}
+	if sc.Alt != nil {
+		if !sc.IsProtoVal || !sc.Alt.IsProtoVal || sc.HasAbsUpval || sc.Alt.HasAbsUpval {
+			return false
+		}
+		s1V, ok1 := b.emitSelfShapeGuard(sc, pc)
+		s2V, ok2 := b.emitSelfShapeGuard(sc.Alt, pc)
+		if !ok1 || !ok2 {
+			return false
+		}
+		b.curSlot[a+1] = tblV
+		b.curSelf[a] = sc
+		b.curSelfShape[a] = s1V
+		b.curSelfAltShape[a] = s2V
+		return true
+	}
+	if sc.IsProtoVal && !sc.HasAbsUpval {
+		if s1V, okD := b.emitSelfShapeGuard(sc, pc); okD {
+			b.guardShapeObjDyn(blk, tblV, s1V, pc)
+			b.curSlot[a+1] = tblV
+			b.curSelf[a] = sc
+			b.curSelfShape[a] = s1V
+			return true
+		}
+	}
 	if sc.IsProtoVal && !sc.NoMeta {
 		b.emitPreRaw(Inst{
 			Op:       OpGuardProtoEpoch,
@@ -4349,7 +4544,151 @@ func (b *loopBuilder) lowerSelf(blk *Block, a, tblSlot uint8, pc int) bool {
 	}
 	b.curSlot[a+1] = tblV
 	b.curSelf[a] = sc
+	b.curSelfShape[a] = NoVal
 	return true
+}
+
+func (b *loopBuilder) allocSynthTempVar(t Type) int {
+	var initV ValID
+	switch t {
+	case TInt, TTable:
+		initV = b.emitPre(Inst{Op: OpConstInt, Type: TInt, ImmI: 0})
+	case TFloat:
+		initV = b.emitPre(Inst{Op: OpConstFloat, Type: TFloat, ImmU: 0})
+	case TBool:
+		initV = b.emitPre(Inst{Op: OpConstBool, Type: TBool, ImmI: 0})
+	default:
+		return -1
+	}
+	vi := len(b.reg.Vars)
+	b.reg.Vars = append(b.reg.Vars, LoopVar{
+		Type:      t,
+		InitVal:   initV,
+		LiveOut:   false,
+		Written:   true,
+		ZeroInit:  true,
+		Synthetic: true,
+	})
+	return vi
+}
+
+func (b *loopBuilder) lowerPolySelfCall(blk *Block, a uint8, pc, endPC int, sc *SelfCall) (*Block, bool) {
+	s1V := b.curSelfShape[a]
+	s2V := b.curSelfAltShape[a]
+	delete(b.curSelf, a)
+	delete(b.curSelfShape, a)
+	delete(b.curSelfAltShape, a)
+	if s1V == NoVal || s2V == NoVal || sc.Alt == nil {
+		return nil, false
+	}
+	args := make([]ValID, sc.NumParams)
+	for i := 0; i < sc.NumParams; i++ {
+		av, rok := b.readSlot(blk, a+1+uint8(i), TUnknown, pc)
+		if !rok {
+			return nil, false
+		}
+		args[i] = av
+	}
+	if len(args) == 0 || b.valType(args[0]) != TTable {
+		return nil, false
+	}
+	for slot, vid := range b.curSlot {
+		if slot == a || (slot >= a+1 && slot < a+1+uint8(sc.NumParams)) {
+			continue
+		}
+		if _, isVar := b.varIdx[slot]; isVar || b.instOp(vid) != OpNop {
+			continue
+		}
+		for npc := pc + 1; npc < endPC; npc++ {
+			nw := b.code[npc]
+			if isMMBinOp(nw.Op()) {
+				continue
+			}
+			if b.instReadsSlot(nw, slot) {
+				return nil, false
+			}
+			if b.instWritesSlot(nw, slot) {
+				break
+			}
+		}
+	}
+	argVars := make([]int, len(args))
+	argTypes := make([]Type, len(args))
+	for i, av := range args {
+		argVars[i] = -1
+		argTypes[i] = b.valType(av)
+		if b.instOp(av) == OpNop {
+			vi := b.allocSynthTempVar(argTypes[i])
+			if vi < 0 {
+				return nil, false
+			}
+			argVars[i] = vi
+			b.emitBody(blk, Inst{Op: OpSetVar, Type: argTypes[i], Args: [3]ValID{av, NoVal, NoVal}, NumArgs: 1, AuxIdx: int32(vi), DeoptPC: pc})
+		}
+	}
+	resType := b.slotType[a]
+	if resType != TInt && resType != TFloat && resType != TBool {
+		rt := inferLeafReturnTypeWithICs(sc.MethodProto, sc.CalleeFieldICs)
+		if rt == TUnknown {
+			rt = inferLeafReturnTypeWithICs(sc.Alt.MethodProto, sc.Alt.CalleeFieldICs)
+		}
+		if rt != TInt && rt != TFloat && rt != TBool {
+			return nil, false
+		}
+		resType = rt
+	}
+	resVar := b.allocSynthTempVar(resType)
+	if resVar < 0 {
+		return nil, false
+	}
+
+	blk1 := &Block{ID: len(b.reg.Blocks), StartPC: pc}
+	b.reg.Blocks = append(b.reg.Blocks, blk1)
+	blk2 := &Block{ID: len(b.reg.Blocks), StartPC: pc}
+	b.reg.Blocks = append(b.reg.Blocks, blk2)
+	mergeBlk := &Block{ID: len(b.reg.Blocks), StartPC: pc + 1}
+	b.reg.Blocks = append(b.reg.Blocks, mergeBlk)
+
+	isM1 := b.emitBody(blk, Inst{Op: OpCmpShapeDyn, Type: TBool, Args: [3]ValID{args[0], s1V, NoVal}, NumArgs: 2, DeoptPC: pc})
+	blk.Term = Term{Kind: TermCondBr, CondVal: isM1, Succ: [2]int{blk1.ID, blk2.ID}, DeoptPC: pc}
+
+	emitBranch := func(tb *Block, target *SelfCall, shapeV ValID) bool {
+		b.curShapes = make(map[ValID]shapeCacheEntry, 4)
+		b.curShapesDyn = make(map[dynShapeKey]ValID, 4)
+		bArgs := make([]ValID, len(args))
+		for i, av := range args {
+			if argVars[i] >= 0 {
+				bArgs[i] = b.emitBody(tb, Inst{Op: OpGetVar, Type: argTypes[i], AuxIdx: int32(argVars[i]), DeoptPC: pc})
+			} else {
+				bArgs[i] = av
+			}
+		}
+		b.guardShapeObjDyn(tb, bArgs[0], shapeV, pc)
+		rv, ok := b.inlineLeafProtoWithICs(tb, target.MethodProto, target.CalleeFieldICs, target.HasAbsUpval, int(target.AbsUpvalIdx), shapeV, bArgs, pc)
+		if !ok {
+			return false
+		}
+		rv, ok = b.coerceVal(tb, rv, resType, pc)
+		if !ok {
+			return false
+		}
+		b.emitBody(tb, Inst{Op: OpSetVar, Type: resType, Args: [3]ValID{rv, NoVal, NoVal}, NumArgs: 1, AuxIdx: int32(resVar), DeoptPC: pc})
+		tb.Term = Term{Kind: TermJump, Succ: [2]int{mergeBlk.ID, -1}, DeoptPC: pc}
+		return true
+	}
+	if !emitBranch(blk1, sc, s1V) || !emitBranch(blk2, sc.Alt, s2V) {
+		return nil, false
+	}
+
+	b.curSlot = make(map[uint8]ValID, 16)
+	b.curShapes = make(map[ValID]shapeCacheEntry, 4)
+	b.curShapesDyn = make(map[dynShapeKey]ValID, 4)
+	b.curSelf = make(map[uint8]*SelfCall, 4)
+	b.curSelfShape = make(map[uint8]ValID, 4)
+	b.curSelfAltShape = make(map[uint8]ValID, 4)
+	res := b.emitBody(mergeBlk, Inst{Op: OpGetVar, Type: resType, AuxIdx: int32(resVar), DeoptPC: pc})
+	b.writeSlot(mergeBlk, a, res, pc)
+	return mergeBlk, true
 }
 
 func (b *loopBuilder) lowerPurePCallLeaf(blk *Block, a uint8, cArg, pc int, tgt *InlineTarget) bool {
@@ -4456,7 +4795,7 @@ func (b *loopBuilder) lowerPurePCallLeaf(blk *Block, a uint8, cArg, pc int, tgt 
 		}
 		args[i] = av
 	}
-	res, rok := b.inlineLeafProtoWithICs(blk, tgt.Proto, nil, false, -1, args, pc)
+	res, rok := b.inlineLeafProtoWithICs(blk, tgt.Proto, nil, false, -1, NoVal, args, pc)
 	if !rok {
 		return false
 	}
@@ -4545,7 +4884,10 @@ func (b *loopBuilder) lowerCall(blk *Block, a uint8, bArg, pc int) bool {
 	}
 	// Case 0: Monomorphic OP_SELF method call inline (e.g. `o:get()` or `ball:bounce()`).
 	if sc, ok := b.curSelf[a]; ok && sc != nil {
+		dynShape := b.curSelfShape[a]
 		delete(b.curSelf, a)
+		delete(b.curSelfShape, a)
+		delete(b.curSelfAltShape, a)
 		args := make([]ValID, sc.NumParams)
 		for i := 0; i < sc.NumParams; i++ {
 			av, rok := b.readSlot(blk, a+1+uint8(i), TUnknown, pc)
@@ -4554,7 +4896,7 @@ func (b *loopBuilder) lowerCall(blk *Block, a uint8, bArg, pc int) bool {
 			}
 			args[i] = av
 		}
-		res, rok := b.inlineLeafProtoWithICs(blk, sc.MethodProto, sc.CalleeFieldICs, sc.HasAbsUpval, int(sc.AbsUpvalIdx), args, pc)
+		res, rok := b.inlineLeafProtoWithICs(blk, sc.MethodProto, sc.CalleeFieldICs, sc.HasAbsUpval, int(sc.AbsUpvalIdx), dynShape, args, pc)
 		if !rok {
 			return false
 		}
@@ -5155,7 +5497,7 @@ func (b *loopBuilder) hoistCalleeUpval(calleeV ValID, uvIdx int, kind CalleeUpva
 
 func (b *loopBuilder) inlineLeafProtoTarget(blk *Block, tgt *InlineTarget, calleeV ValID, args []ValID, callPC int) (ValID, bool) {
 	if len(tgt.Proto.Upvalues) == 0 {
-		return b.inlineLeafProtoWithICs(blk, tgt.Proto, nil, false, -1, args, callPC)
+		return b.inlineLeafProtoWithICs(blk, tgt.Proto, nil, false, -1, NoVal, args, callPC)
 	}
 	lp := tgt.Proto
 	retIdx := leafReturnIndex(lp)
@@ -5759,7 +6101,7 @@ func inferLeafReturnTypeWithICs(p *bytecode.Proto, fieldICs map[int]FieldFeedbac
 	return TInt
 }
 
-func (b *loopBuilder) inlineLeafProtoWithICs(blk *Block, lp *bytecode.Proto, fieldICs map[int]FieldFeedback, hasAbsUpval bool, absUpvalIdx int, args []ValID, callPC int) (ValID, bool) {
+func (b *loopBuilder) inlineLeafProtoWithICs(blk *Block, lp *bytecode.Proto, fieldICs map[int]FieldFeedback, hasAbsUpval bool, absUpvalIdx int, dynSelfShape ValID, args []ValID, callPC int) (ValID, bool) {
 	retIdx := leafReturnIndex(lp)
 	if retIdx < 1 {
 		return NoVal, false
@@ -5858,7 +6200,12 @@ func (b *loopBuilder) inlineLeafProtoWithICs(blk *Block, lp *bytecode.Proto, fie
 			if !ok || b.valType(tblV) != TTable {
 				return false
 			}
-			objV := b.guardShapeObj(blk, tblV, fic.ShapeRef, callPC)
+			var objV ValID
+			if dynSelfShape != NoVal && w.B() == 0 {
+				objV = b.guardShapeObjDyn(blk, tblV, dynSelfShape, callPC)
+			} else {
+				objV = b.guardShapeObj(blk, tblV, fic.ShapeRef, callPC)
+			}
 			fk := fieldKey{obj: objV, slot: int32(fic.Slot)}
 			if cached, exists := curFields[fk]; exists {
 				curSlots[a] = cached
@@ -5886,7 +6233,12 @@ func (b *loopBuilder) inlineLeafProtoWithICs(blk *Block, lp *bytecode.Proto, fie
 			if !ok || b.valType(tblV) != TTable {
 				return false
 			}
-			objV := b.guardShapeObj(blk, tblV, fic.ShapeRef, callPC)
+			var objV ValID
+			if dynSelfShape != NoVal && a == 0 {
+				objV = b.guardShapeObjDyn(blk, tblV, dynSelfShape, callPC)
+			} else {
+				objV = b.guardShapeObj(blk, tblV, fic.ShapeRef, callPC)
+			}
 			fk := fieldKey{obj: objV, slot: int32(fic.Slot)}
 			// Require read-before-write so markWrittenShapes proves ImmI = 0 (safe on metatable objects).
 			if _, seen := fieldVals[fk]; !seen {

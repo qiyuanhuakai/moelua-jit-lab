@@ -102,7 +102,7 @@ func VectorizeRegion(reg *LoopRegion) {
 			})
 			hasMemOp = true
 		case OpLoadArrBool, OpStoreArrBool, OpLoadArrTable, OpLoadArrClosure, OpLoadUniformClosureUV, OpGuardCalleeClosedInt,
-			OpGuardShape, OpLoadSlotFloat, OpLoadSlotInt, OpStoreSlotFloat, OpStoreSlotInt:
+			OpGuardShape, OpGuardShapeDyn, OpCmpShapeDyn, OpLoadSlotFloat, OpLoadSlotInt, OpStoreSlotFloat, OpStoreSlotInt:
 			return
 		}
 	}

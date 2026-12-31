@@ -1462,13 +1462,19 @@ func MatchPeriodicAddFArr(reg *LoopRegion) (PeriodicAddFArr, bool) {
 // never invokes __newindex in Lua 5.5 even when the table has a metatable.
 func markWrittenShapes(reg *LoopRegion) {
 	nonNil := make(map[[2]int32]bool, 8)
-	if len(reg.Blocks) > 0 {
-		for i := range reg.Blocks[0].Insts {
-			in := &reg.Blocks[0].Insts[i]
+	for bi, blk := range reg.Blocks {
+		if blk == nil {
+			continue
+		}
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
 			if in.Dead {
 				continue
 			}
-			if mutatesState(in.Op) {
+			if bi == 0 && mutatesObservableState(reg, in) {
+				break
+			}
+			if bi > 0 && (in.Op == OpStoreSlotFloat || in.Op == OpStoreSlotInt) {
 				break
 			}
 			switch in.Op {
@@ -1494,7 +1500,7 @@ func markWrittenShapes(reg *LoopRegion) {
 	for _, blk := range reg.Blocks {
 		for i := range blk.Insts {
 			in := &blk.Insts[i]
-			if !in.Dead && in.Op == OpGuardShape && needsNoMeta[in.ID] {
+			if !in.Dead && (in.Op == OpGuardShape || in.Op == OpGuardShapeDyn) && needsNoMeta[in.ID] {
 				in.ImmI = 1
 			}
 		}
@@ -3085,7 +3091,7 @@ func canDeoptMidLoop(in *Inst) bool {
 	switch in.Op {
 	case OpLenTable, OpLoadSlotTable, OpGuardValArr, OpGuardSlotTag, OpGuardSlotCalleePro, OpGuardDynamicRange, OpGuardDynamicRangeLen, OpGuardNotAlias, OpUnboxStr, OpGuardStrLen, OpLoadStrByte, OpGuardMetaNewIndexInc, OpNewTableSmall, OpLoadArrClosure, OpGuardCalleeClosedInt:
 		return true
-	case OpLoadArrTable, OpGuardShape, OpLoadUniformClosureUV:
+	case OpLoadArrTable, OpGuardShape, OpGuardShapeDyn, OpLoadUniformClosureUV:
 		return !in.BCE
 	case OpGuardInnerPoll:
 		return in.ImmI != 0
@@ -3579,7 +3585,7 @@ func runBlockCSE(reg *LoopRegion) {
 			case OpConstInt, OpConstFloat, OpConstBool,
 				OpAddI, OpSubI, OpMulI, OpNegI, OpBNotI, OpAndI, OpOrI, OpXorI, OpShlI, OpShrI, OpSarI, OpAddIImm, OpIntToFloat,
 				OpAddF, OpSubF, OpMulF, OpDivF, OpNegF, OpSqrtF, OpAbsF, OpAbsI, OpLoadStrByte,
-				OpCmpI, OpCmpF, OpNotB, OpGuardShape:
+				OpCmpI, OpCmpF, OpNotB, OpGuardShape, OpGuardShapeDyn, OpCmpShapeDyn:
 				a0, a1 := in.Args[0], in.Args[1]
 				if isCommutative(in.Op) && a1 < a0 {
 					a0, a1 = a1, a0
@@ -4194,7 +4200,7 @@ func runLICM(reg *LoopRegion) {
 						in.Dead = true
 						changed = true
 					}
-				case OpLoadArrTable, OpGuardShape, OpLoadSlotTable, OpLoadSlotFloat, OpLoadSlotNumFloat, OpLoadSlotInt, OpGuardValArr,
+				case OpLoadArrTable, OpGuardShape, OpGuardShapeDyn, OpLoadSlotTable, OpLoadSlotFloat, OpLoadSlotNumFloat, OpLoadSlotInt, OpGuardValArr,
 					OpGuardSlotCalleePro, OpGuardSlotTag, OpGuardProtoEpoch, OpGuardICCalleeAbs, OpGuardMetaIndexLeaf, OpLoadProtoField:
 					if !hoistReadOnly {
 						continue
@@ -5969,7 +5975,7 @@ func hasSideEffect(in *Inst) bool {
 		OpStoreSlotFloat, OpStoreSlotInt,
 		OpGuardRange, OpGuardMaskBound, OpGuardArrMinLen, OpGuardArrGenericAllFloat, OpGuardArrUniformShape, OpGuardIntLELen, OpGuardIntRange,
 		OpGuardInnerPoll, OpGuardDynamicRange, OpGuardDynamicRangeLen, OpGuardNotAlias,
-		OpGuardShape, OpLoadArrTable, OpLoadArrClosure, OpLoadUniformClosureUV, OpGuardSlotTag, OpGuardSlotCalleePro,
+		OpGuardShape, OpGuardShapeDyn, OpGuardSelfShape, OpLoadArrTable, OpLoadArrClosure, OpLoadUniformClosureUV, OpGuardSlotTag, OpGuardSlotCalleePro,
 		OpGuardUpvalSqrt, OpGuardUpvalAbs, OpGuardRegSqrt, OpGuardRegAbs,
 		OpGuardUpvalStrByte, OpGuardUpvalStrSub, OpGuardUpvalPCall, OpGuardTabUpPCall, OpGuardUpvalError,
 		OpGuardRegStrByte, OpGuardRegStrSub, OpGuardRegPCall, OpGuardRegError,

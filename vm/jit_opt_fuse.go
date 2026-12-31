@@ -254,3 +254,25 @@ func mersenneModShift(k int64) (uint8, bool) {
 	}
 	return s, s >= 2 && s <= 30
 }
+
+type selfFieldCheck struct {
+	constIdx int32
+	slot     uint8
+}
+
+// unpackSelfFieldChecks decodes up to 4 (constIdx, expectedSlot) checks packed by packSelfFieldChecks.
+func unpackSelfFieldChecks(immI int64, immU uint64) []selfFieldCheck {
+	var out []selfFieldCheck
+	words := [2]uint64{uint64(immI), immU}
+	for _, w := range words {
+		for shift := uint(0); shift <= 24; shift += 24 {
+			c1 := (w >> shift) & 0xFFFF
+			if c1 == 0 {
+				continue
+			}
+			sl := uint8((w >> (shift + 16)) & 0xFF)
+			out = append(out, selfFieldCheck{constIdx: int32(c1 - 1), slot: sl})
+		}
+	}
+	return out
+}

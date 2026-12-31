@@ -203,8 +203,23 @@ func (s *State) maybeUpgradeTier2(cl *Closure, bp *boundProto, regs *[256]Value)
 	}
 	var depShapes []arena.ObjRef
 	if len(fb.FieldICs) > 0 || len(fb.SelfCalls) > 0 || len(fb.BaseCallSelf) > 0 {
+		var cands []ir.LoopCandidate
+		if len(fb.FieldICs) > 0 && bp.proto != nil {
+			cands = ir.DiscoverLoops(bp.proto)
+		}
+		inAnyLoop := func(pc int) bool {
+			for i := range cands {
+				if pc >= cands[i].BodyPC && pc < cands[i].EndPC {
+					return true
+				}
+			}
+			return false
+		}
 		deps := make([]arena.ObjRef, 0, len(fb.FieldICs)+len(fb.SelfCalls)*2+len(fb.BaseCallSelf)*2)
-		for _, ff := range fb.FieldICs {
+		for pc, ff := range fb.FieldICs {
+			if ff.IsProtoVal || !inAnyLoop(pc) {
+				continue
+			}
 			shRef := arena.ObjRef(ff.ShapeRef)
 			if shRef != arena.NullRef && !slices.Contains(deps, shRef) {
 				deps = append(deps, shRef)
@@ -214,7 +229,7 @@ func (s *State) maybeUpgradeTier2(cl *Closure, bp *boundProto, regs *[256]Value)
 			}
 		}
 		for _, sc := range fb.SelfCalls {
-			if sc == nil {
+			if sc == nil || ir.UsesDynamicSelfShape(sc) {
 				continue
 			}
 			if shRef := arena.ObjRef(sc.ShapeRef); shRef != arena.NullRef && !slices.Contains(deps, shRef) {
@@ -255,6 +270,9 @@ func (s *State) maybeUpgradeTier2(cl *Closure, bp *boundProto, regs *[256]Value)
 		for _, sc := range fb.SelfCalls {
 			if sc != nil && sc.MethodProtoIdx != 0 && !slices.Contains(deps, sc.MethodProtoIdx) {
 				deps = append(deps, sc.MethodProtoIdx)
+			}
+			if sc != nil && sc.Alt != nil && sc.Alt.MethodProtoIdx != 0 && !slices.Contains(deps, sc.Alt.MethodProtoIdx) {
+				deps = append(deps, sc.Alt.MethodProtoIdx)
 			}
 		}
 		for _, sc := range fb.BaseCallSelf {

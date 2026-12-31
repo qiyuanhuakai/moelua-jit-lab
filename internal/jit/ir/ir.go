@@ -111,6 +111,7 @@ const (
 	OpGuardIntLELen           // Args[0] = arrVal, Args[1] = hiVal; guards uint64(hiVal) <= uint64(arrLen)
 	OpGuardIntRange           // Args[0] = *Upvalue (from OpGuardCalleeClosedInt), ImmI = min, ImmI2 = max; guards min <= closed.int <= max
 	OpGuardProtoEpoch         // ImmU = expected s.protoEpoch (for metatable-backed method inlining)
+	OpGuardSelfShape          // AuxIdx = selfICSlot, AuxU32 = MethodProtoIdx, ImmI+ImmU = up to 4 packed (constIdx+1, slot) checks; yields live shapeRef (TInt)
 	OpGuardICCalleeAbs        // AuxIdx = icSlot, AuxU32 = MethodProtoIdx, ImmI = absUpvalIdx, ImmI2 = shapeRef
 	OpGuardInnerPoll          // Args[0] = lo, Args[1] = hi; ImmI = 1 to deopt on lo > hi; charges pollReg by hi-lo+1
 	OpGuardDynamicRange       // Args[0] = arrVal, Args[1] = lo, Args[2] = hi; guards 1 <= lo <= arrLen && 1 <= hi <= arrLen
@@ -182,6 +183,8 @@ const (
 
 	// Shape-guarded object field access (e.g. NBody bj.x / bj.vx with CSE across all 7 fields!).
 	OpGuardShape     // Args[0] = TTable (*Table); AuxU32 = expected shapeRef; yields slotsBase pointer (TShapeObj)
+	OpGuardShapeDyn  // Args[0] = TTable (*Table), Args[1] = live shapeRef (TInt from OpGuardSelfShape); ImmI = 1 if needs metaRef==0; yields slotsBase pointer (TShapeObj)
+	OpCmpShapeDyn    // Args[0] = TTable (*Table), Args[1] = live shapeRef (TInt); yields TBool (1 iff tbl.shapeRef == shapeRef && !tbl.isProto())
 	OpLoadSlotFloat      // Args[0] = TShapeObj (slotsBase); AuxIdx = slotIdx; guard tagFloat
 	OpLoadSlotNumFloat   // Args[0] = TShapeObj (slotsBase), opt Args[1] = TTable (poly fallback); AuxIdx = slotIdx; ImmI2 = keyConstIdx+1; widen tagInt->float64
 	OpGuardMetaIndexLeaf   // Args[0] = TTable; AuxU32 = shapeRef; AuxIdx = icSlot; ImmI = slot (-1 absent, >=0 tagNil); ImmI2 = protoIdx; ImmU = constBits; yields TFloat/TInt
@@ -730,6 +733,7 @@ type SelfCall struct {
 	HasAbsUpval    bool
 	AbsUpvalIdx    int32
 	CalleeFieldICs map[int]FieldFeedback
+	Alt            *SelfCall // optional 2nd method target for 2-way polymorphic OP_SELF dispatch
 }
 
 // Feedback provides optional runtime type, shape IC, and callee feedback for Tier-2 recompilation.
