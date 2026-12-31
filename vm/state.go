@@ -208,8 +208,6 @@ type boundProto struct {
 	numParams       uint8
 	maxStack        uint8
 	isVararg        bool
-	predKind        uint8 // predNone / predEqUpval (fits in existing struct padding)
-	predUVIdx       uint8
 	observedNatives uint16 // bitmask of runtime-resolved static builtins called from this proto
 	nativeCallHits  uint16 // bounded cold OP_CALL hit counter for Tier-1 -> Tier-2 native-hint upgrade
 	sharedStrs      *protoSharedList // non-nil only for State-owned multi-proto trees sharing Go strings
@@ -2929,7 +2927,6 @@ func (s *State) bindProtoWithCache(p *bytecode.Proto, owned bool, ownedPlan *own
 		isVararg:   p.IsVararg(),
 		sharedStrs: sharedStrs,
 	}
-	bp.predKind, bp.predUVIdx = classifyPredProto(p)
 	idx := s.allocProtoSlot(bp)
 	bp.protoIdx = idx
 	ap.protoIdx = idx
