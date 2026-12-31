@@ -65,6 +65,7 @@ func OptimizeRegionWithConfig(reg *LoopRegion, algFlags AlgFlags, algSink *AlgRe
 			elimDeadLoopVars(reg)
 			runDCE(reg)
 		}
+		sinkSelectCmps(reg)
 		if hoistInnerWhileInvariantSlots(reg) {
 			elimDeadLoopVars(reg)
 			runDCE(reg)
@@ -289,6 +290,143 @@ func detectSeqAppend(reg *LoopRegion) {
 	reg.SeqAppend = &SeqAppendPlan{
 		ArrVal: arrV,
 		Delta:  af.Delta,
+	}
+}
+
+// sinkSelectCmps sinks single-use pure OpCmpI/OpCmpF (+ optional single-use OpNotB)
+// instructions immediately before their sole OpSelectI/OpSelectF consumer in the same block.
+// This shortens the compare boolean's live range so it does not compete for a GPR with
+// intermediate speculative arithmetic (e.g. `h + 17`) and guarantees adjacent compare-select fusion.
+func sinkSelectCmps(reg *LoopRegion) {
+	if reg == nil {
+		return
+	}
+	useCnt := make(map[ValID]int, 32)
+	for i := range reg.Vars {
+		if reg.Vars[i].InitVal != NoVal {
+			useCnt[reg.Vars[i].InitVal]++
+		}
+	}
+	for _, blk := range reg.Blocks {
+		if blk == nil {
+			continue
+		}
+		if blk.Term.Kind == TermCondBr && blk.Term.CondVal != NoVal {
+			useCnt[blk.Term.CondVal]++
+		}
+		if blk.Term.BatchPollPC > 0 {
+			if blk.Term.BatchPollCnt != NoVal {
+				useCnt[blk.Term.BatchPollCnt]++
+			}
+			if blk.Term.BatchPollLo != NoVal {
+				useCnt[blk.Term.BatchPollLo]++
+			}
+		}
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			if in.Dead {
+				continue
+			}
+			for k := uint8(0); k < in.NumArgs; k++ {
+				if in.Args[k] != NoVal {
+					useCnt[in.Args[k]]++
+				}
+			}
+		}
+	}
+	for _, blk := range reg.Blocks {
+		if blk == nil || len(blk.Insts) < 3 {
+			continue
+		}
+		// Repeat until no more compares can sink (blocks are small).
+		for pass := 0; pass < 8; pass++ {
+			moved := false
+			defIdx := make(map[ValID]int, len(blk.Insts))
+			for i := range blk.Insts {
+				if !blk.Insts[i].Dead {
+					defIdx[blk.Insts[i].ID] = i
+				}
+			}
+			for selIdx := 0; selIdx < len(blk.Insts); selIdx++ {
+				sel := &blk.Insts[selIdx]
+				if sel.Dead || (sel.Op != OpSelectI && sel.Op != OpSelectF) || sel.NumArgs != 3 {
+					continue
+				}
+				condID := sel.Args[0]
+				notIdx := -1
+				if ni, ok := defIdx[condID]; ok && ni < selIdx && useCnt[condID] == 1 {
+					if nInst := &blk.Insts[ni]; !nInst.Dead && nInst.Op == OpNotB && nInst.NumArgs == 1 {
+						notIdx = ni
+						condID = nInst.Args[0]
+					}
+				}
+				cmpIdx, ok := defIdx[condID]
+				if !ok || cmpIdx >= selIdx || useCnt[condID] != 1 {
+					continue
+				}
+				if notIdx >= 0 && cmpIdx >= notIdx {
+					continue
+				}
+				cmp := &blk.Insts[cmpIdx]
+				if cmp.Dead || (cmp.Op != OpCmpI && cmp.Op != OpCmpF) || cmp.NumArgs != 2 {
+					continue
+				}
+				// Already immediately adjacent before sel?
+				if notIdx < 0 && cmpIdx == selIdx-1 {
+					continue
+				}
+				if notIdx >= 0 && cmpIdx == selIdx-2 && notIdx == selIdx-1 {
+					continue
+				}
+				// Do not sink past an OpSetVar of a LoopVar read by cmp's OpGetVar operands
+				// (preserves zero-cost OpGetVar coalescing in regalloc).
+				var varA, varB int32 = -1, -1
+				if ai, ok := defIdx[cmp.Args[0]]; ok && blk.Insts[ai].Op == OpGetVar {
+					varA = blk.Insts[ai].AuxIdx
+				}
+				if bi, ok := defIdx[cmp.Args[1]]; ok && blk.Insts[bi].Op == OpGetVar {
+					varB = blk.Insts[bi].AuxIdx
+				}
+				canSink := true
+				for k := cmpIdx + 1; k < selIdx; k++ {
+					if k == notIdx || blk.Insts[k].Dead {
+						continue
+					}
+					if blk.Insts[k].Op == OpSetVar && (blk.Insts[k].AuxIdx == varA || blk.Insts[k].AuxIdx == varB) {
+						canSink = false
+						break
+					}
+				}
+				if !canSink {
+					continue
+				}
+				// Rebuild blk.Insts with cmp (and optional not) placed immediately before sel.
+				cmpCopy := blk.Insts[cmpIdx]
+				var notCopy Inst
+				if notIdx >= 0 {
+					notCopy = blk.Insts[notIdx]
+				}
+				out := make([]Inst, 0, len(blk.Insts))
+				for k := 0; k < len(blk.Insts); k++ {
+					if k == cmpIdx || k == notIdx {
+						continue
+					}
+					if k == selIdx {
+						out = append(out, cmpCopy)
+						if notIdx >= 0 {
+							out = append(out, notCopy)
+						}
+					}
+					out = append(out, blk.Insts[k])
+				}
+				blk.Insts = out
+				moved = true
+				break
+			}
+			if !moved {
+				break
+			}
+		}
 	}
 }
 

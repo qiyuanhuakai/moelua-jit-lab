@@ -255,18 +255,26 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 			}
 		}
 	} else {
-		order := make([]int, len(reg.Vars))
+		var hotOrder, coldOrder []int
 		for i := range reg.Vars {
-			order[i] = i
+			if varScore[i] > 0 {
+				hotOrder = append(hotOrder, i)
+			} else {
+				coldOrder = append(coldOrder, i)
+			}
 		}
-		sortVarOrder(order)
-		for _, i := range order {
+		sortVarOrder(hotOrder)
+		for _, i := range hotOrder {
 			loc, ok := allocPinned(reg.Vars[i].Type.IsFPReg())
 			if !ok {
 				return nil
 			}
 			res.VarLoc[i] = loc
 		}
+		// Defer cold (never-referenced in body, varScore == 0) LoopVars until after
+		// OpLoopCnt and hot preheader values so dead vars / unread for_idx never
+		// displace hot array bases (e.g. Rm.base in MC or v.base in knapsack).
+		_ = coldOrder
 	}
 
 	// 2. Identify which preheader values are actually used inside the loop body (vs preheader-only).
@@ -346,8 +354,18 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 		minBodyGPR = 2
 	} else if innerBlk != nil {
 		minBodyGPR = 1
+	} else if reg.Vec == nil && reg.Alg == nil && len(reg.Blocks) == 1 && !reg.HasInnerFor {
+		minBodyGPR = 2
 	}
 	const minBodyFP = 3
+	allocSpillOnly := func(isFP bool) (RegLoc, bool) {
+		if nextSpill >= maxSpills {
+			return RegLoc{}, false
+		}
+		sl := int8(nextSpill)
+		nextSpill++
+		return RegLoc{IsFP: isFP, Phys: -1, Spill: sl}, true
+	}
 	countFree := func(pinned []bool) int {
 		n := 0
 		for _, p := range pinned {
@@ -523,12 +541,25 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 	}
 
 	// Remaining preheader values used inside the body (or needed by OpGuardRange/Vars init).
-	// Allocate hoisted array bases first (inner-loop arrays first for HasInnerFor), then invariants/constants.
+	// Allocate hoisted array bases first (inner-loop arrays first for HasInnerFor), then invariants/constants,
+	// ordered by body use frequency (arrScore) descending and never pinning preheader-only values in hardware regs.
 	passes := []struct{ arr, innerOnly bool }{{true, false}, {false, false}}
 	if arrInInner != nil {
 		passes = []struct{ arr, innerOnly bool }{{true, true}, {true, false}, {false, true}, {false, false}}
 	}
+	preScore := func(in *Inst) int {
+		if !usedInBody[in.ID] {
+			return -1
+		}
+		s := arrScore[in.ID]
+		// Demote small 32-bit OpConstInt that emitters fold into immediates behind live invariants.
+		if in.Op == OpConstInt && in.ImmI >= -0x80000000 && in.ImmI <= 0x7fffffff {
+			return 0
+		}
+		return s + 1
+	}
 	for _, pass := range passes {
+		var idxs []int
 		for i := range reg.Preheader {
 			in := &reg.Preheader[i]
 			if in.Dead {
@@ -563,6 +594,21 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 			if pass.innerOnly && !arrInInner[in.ID] {
 				continue
 			}
+			idxs = append(idxs, i)
+		}
+		for a := 1; a < len(idxs); a++ {
+			cur := idxs[a]
+			cs := preScore(&reg.Preheader[cur])
+			j := a - 1
+			for j >= 0 && preScore(&reg.Preheader[idxs[j]]) < cs {
+				idxs[j+1] = idxs[j]
+				j--
+			}
+			idxs[j+1] = cur
+		}
+		for _, i := range idxs {
+			in := &reg.Preheader[i]
+			isArr := in.Op == OpGuardTableArr || in.Op == OpGuardCalleeUpvalArr || in.Op == OpGuardValArr
 			// Preheader values only used by LoopVar InitVal don't need permanent slots unless also used in body
 			// or by OpGuardRange.
 			usedPre := false
@@ -585,19 +631,48 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 			if !usedInBody[in.ID] && !usedPre {
 				continue
 			}
-			loc, ok := allocPre(in.Type.IsFPReg())
+			var loc RegLoc
+			var ok bool
+			if !usedInBody[in.ID] {
+				loc, ok = allocSpillOnly(in.Type.IsFPReg())
+			} else {
+				loc, ok = allocPre(in.Type.IsFPReg())
+			}
 			if !ok {
 				return nil
 			}
 			res.ValLoc[in.ID] = loc
 			if isArr && needsDynLen[in.ID] {
-				lloc, ok := allocPre(false)
+				var lloc RegLoc
+				if arrLenScore[in.ID] == 0 {
+					lloc, ok = allocSpillOnly(false)
+				} else {
+					lloc, ok = allocPre(false)
+				}
 				if !ok {
 					return nil
 				}
 				res.LenLoc[in.ID] = lloc
 			}
 		}
+	}
+
+	// Allocate any deferred cold (varScore == 0) LoopVars from single-level loops.
+	for i := range reg.Vars {
+		if res.VarLoc[i].Phys >= 0 || res.VarLoc[i].Spill >= 0 {
+			continue
+		}
+		var loc RegLoc
+		var ok bool
+		if reg.Vars[i].IsForIdx {
+			loc, ok = allocPre(false)
+		} else {
+			loc, ok = allocSpillOnly(reg.Vars[i].Type.IsFPReg())
+		}
+		if !ok {
+			return nil
+		}
+		res.VarLoc[i] = loc
 	}
 
 	// Also allocate OpLoadArrLen if used by OpGuardRange or body.
@@ -840,6 +915,22 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 							}
 						}
 					}
+				case OpSelectF:
+					// Prefer reusing dying Args[1] (tF) when distinct from Args[2] (fF) so AMD64
+					// writes in-place without an extra MOVAPD(d, tF).
+					if in.NumArgs == 3 && in.Args[1] != NoVal && in.Args[1] != in.Args[2] {
+						if aLoc, ok := active[in.Args[1]]; ok && aLoc.IsFP && aLoc.Phys >= 0 && lastUse[in.Args[1]] == idx && res.ValLoc[in.Args[2]] != aLoc {
+							delete(active, in.Args[1])
+							loc = aLoc
+							res.ValLoc[in.ID] = loc
+							if lastUse[in.ID] > idx {
+								active[in.ID] = loc
+							} else {
+								fpBusy[loc.Phys] = false
+							}
+							continue
+						}
+					}
 				}
 				for r := 0; r < numFP; r++ {
 					if !fpBusy[r] {
@@ -921,10 +1012,36 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 						}
 					}
 				}
-				// 2. Dead-input GPR reuse for ops that read all operands before writing loc
-				//    (OpCmpI, OpGuardShape, unary shifts/addimm): reusing a dying input GPR avoids spills.
+				// 2. Dead-input GPR reuse for ops that read all operands before writing loc:
+				//    reusing a dying input GPR avoids spills and enables in-place CMOVQ for OpSelectI.
 				switch in.Op {
-				case OpCmpI, OpGuardShape, OpAddIImm, OpSarI, OpShrI, OpShlI, OpNegI, OpBNotI:
+				case OpSelectI:
+					reused := false
+					for _, k := range []uint8{1, 2, 0} {
+						if k >= in.NumArgs {
+							continue
+						}
+						a := in.Args[k]
+						if a == NoVal {
+							continue
+						}
+						if aLoc, ok := active[a]; ok && !aLoc.IsFP && aLoc.Phys >= 0 && lastUse[a] == idx {
+							delete(active, a)
+							loc = aLoc
+							res.ValLoc[in.ID] = loc
+							if lastUse[in.ID] > idx {
+								active[in.ID] = loc
+							} else {
+								gprBusy[loc.Phys] = false
+							}
+							reused = true
+							break
+						}
+					}
+					if reused {
+						continue
+					}
+				case OpCmpI, OpGuardShape, OpAddIImm, OpAddI, OpSubI, OpMulI, OpAndI, OpOrI, OpXorI, OpLoadArrInt, OpSarI, OpShrI, OpShlI, OpNegI, OpBNotI:
 					reused := false
 					for k := uint8(0); k < in.NumArgs; k++ {
 						a := in.Args[k]

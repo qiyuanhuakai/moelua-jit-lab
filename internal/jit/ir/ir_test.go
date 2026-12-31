@@ -563,3 +563,49 @@ return relax
 		}
 	}
 }
+
+func TestRegAllocHotPreheaderAndSinkSelectCmps(t *testing.T) {
+	// Verify hot array base stays in a hardware GPR (not displaced by cold LoopVars or preheader-only values)
+	// and single-use OpCmpI is sunk immediately before OpSelectI so dead-input reuse keeps OpSelectI in a GPR.
+	src := `
+local function dp(v, cap, w, val)
+  for j = cap, w, -1 do
+    local q = v[j - w] + val
+    if q > v[j] then
+      v[j] = q
+    end
+  end
+  return v[cap]
+end
+return dp
+`
+	root, err := compiler.Compile("dp_regalloc", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fb := &ir.Feedback{ArrKinds: map[uint8]uint8{0: ir.ArrKindInt}}
+	regs := ir.OptimizeProto(root.Protos[0], fb, 6, 12, 32)
+	if len(regs) == 0 {
+		t.Fatalf("expected dp loop to compile")
+	}
+	for _, r := range regs {
+		alloc := ir.AllocateRegisters(r, 6, 12, 32)
+		if alloc == nil {
+			t.Fatalf("AllocateRegisters failed")
+		}
+		arrPinned := false
+		for _, in := range r.Preheader {
+			if !in.Dead && in.Op == ir.OpGuardTableArr && alloc.ValLoc[in.ID].Phys >= 0 {
+				arrPinned = true
+			}
+		}
+		if !arrPinned {
+			t.Fatalf("expected hot array base to stay in a hardware GPR on 6-GPR target")
+		}
+		for _, in := range r.Blocks[0].Insts {
+			if !in.Dead && in.Op == ir.OpSelectI && alloc.ValLoc[in.ID].Phys < 0 {
+				t.Fatalf("expected OpSelectI to reuse dying input GPR instead of spilling")
+			}
+		}
+	}
+}
