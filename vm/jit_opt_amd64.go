@@ -49,6 +49,9 @@ type x64OptEmit struct {
 	alloc           *ir.AllocResult
 	ref             *x64OptLoopRef
 	preFail         amd64.Label
+	preFailBlock    amd64.Label
+	hasPreFailBlock bool
+	preFailBlockAll bool
 	seqNeedGrow     amd64.Label
 	seqAppendActive bool
 	deopt           amd64.Label
@@ -259,6 +262,9 @@ func (e *x64OptEmit) emitForIntLoop() {
 	}
 	e.storeG(e.alloc.VarLoc[e.idxVar], amd64.RDX)
 
+	e.preFailBlock = e.a.NewLabel()
+	e.hasPreFailBlock = useBlockedFor
+	e.preFailBlockAll = hasArrStore(e.reg)
 	e.emitPreheader(e.preFail)
 	if useBlockedFor {
 		e.a.MOVQStoreImm32(amd64.BaseDisp(x64Ctx, jitCtxBlockedFor), 0)
@@ -589,10 +595,17 @@ func (e *x64OptEmit) emitForIntLoop() {
 	e.emitStoreForStepAndIdx(a)
 	e.a.JMP(lBodyFail)
 
-	e.a.Bind(e.preFail)
-	if hasArrStore(e.reg) {
+	e.a.Bind(e.preFailBlock)
+	if useBlockedFor {
+		lFirstStrike := e.a.NewLabel()
+		e.a.CMPQMemImm(amd64.BaseDisp(x64Ctx, jitCtxBlockedFor), 0)
+		e.a.JCC(amd64.E, lFirstStrike)
 		e.a.MOVQStoreImm32(amd64.BaseDisp(x64Ctx, jitCtxBlockedFor), int32(e.reg.EndPC+1))
+		e.a.JMP(e.preFail)
+		e.a.Bind(lFirstStrike)
+		e.a.MOVQStoreImm32(amd64.BaseDisp(x64Ctx, jitCtxBlockedFor), -int32(e.reg.EndPC+1))
 	}
+	e.a.Bind(e.preFail)
 	cntPF := e.loadG(e.alloc.ValLoc[e.cntVal], amd64.RAX)
 	e.c.storeRegTagImm(a, cntPF, int32(tagInt))
 	e.emitStoreForStepAndIdx(a)
@@ -839,11 +852,15 @@ func (e *x64OptEmit) emitGuardMetaIndexCore(tblR amd64.Reg, shapeRef uint32, icS
 	e.a.JCC(amd64.NE, fail)
 }
 
-func (e *x64OptEmit) emitPreheader(fail amd64.Label) {
+func (e *x64OptEmit) emitPreheader(defaultFail amd64.Label) {
 	for i := range e.reg.Preheader {
 		in := &e.reg.Preheader[i]
 		if in.Dead {
 			continue
+		}
+		fail := defaultFail
+		if e.hasPreFailBlock && (e.preFailBlockAll || isInvariantPreheaderGuard(in.Op)) {
+			fail = e.preFailBlock
 		}
 		loc := e.alloc.ValLoc[in.ID]
 		hasLoc := loc.Phys >= 0 || loc.Spill >= 0

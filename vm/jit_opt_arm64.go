@@ -53,6 +53,9 @@ type a64OptEmit struct {
 	alloc           *ir.AllocResult
 	ref             *a64OptLoopRef
 	preFail         arm64.Label
+	preFailBlock    arm64.Label
+	hasPreFailBlock bool
+	preFailBlockAll bool
 	seqNeedGrow     arm64.Label
 	seqAppendActive bool
 	deopt           arm64.Label
@@ -275,6 +278,9 @@ func (e *a64OptEmit) emitForIntLoop() {
 
 	// Run all preheader guards, unboxing, array hoisting, and BCE range checks!
 	// Note: OpGuardRange sees cnt in LoopCnt loc and init in idxVar loc.
+	e.preFailBlock = e.a.NewLabel()
+	e.hasPreFailBlock = useBlockedFor
+	e.preFailBlockAll = hasArrStoreA64(e.reg)
 	e.emitPreheader(e.preFail)
 	if useBlockedFor {
 		e.a.STR(arm64.XZR, a64Ctx, jitCtxBlockedFor)
@@ -569,11 +575,19 @@ func (e *a64OptEmit) emitForIntLoop() {
 	e.emitStoreForStepAndIdx(a)
 	e.a.B(lBodyFail)
 
-	e.a.Bind(e.preFail)
-	if hasArrStoreA64(e.reg) {
+	e.a.Bind(e.preFailBlock)
+	if useBlockedFor {
+		lFirstStrike := e.a.NewLabel()
+		e.a.LDR(arm64.X12, a64Ctx, jitCtxBlockedFor)
+		e.a.CBZ(arm64.X12, lFirstStrike)
 		e.a.MOVImm64(arm64.X12, uint64(e.reg.EndPC+1))
 		e.a.STR(arm64.X12, a64Ctx, jitCtxBlockedFor)
+		e.a.B(e.preFail)
+		e.a.Bind(lFirstStrike)
+		e.a.MOVImm64(arm64.X12, uint64(-int64(e.reg.EndPC+1)))
+		e.a.STR(arm64.X12, a64Ctx, jitCtxBlockedFor)
 	}
+	e.a.Bind(e.preFail)
 	cntPF := e.loadG(e.alloc.ValLoc[e.cntVal], arm64.X12)
 	e.c.storeReg(a, cntPF, arm64.XZR)
 	e.emitStoreForStepAndIdx(a)
@@ -835,11 +849,15 @@ func (e *a64OptEmit) emitGuardMetaIndexCore(tblR arm64.Reg, shapeRef uint32, icS
 	e.a.BCond(arm64.NE, fail)
 }
 
-func (e *a64OptEmit) emitPreheader(fail arm64.Label) {
+func (e *a64OptEmit) emitPreheader(defaultFail arm64.Label) {
 	for i := range e.reg.Preheader {
 		in := &e.reg.Preheader[i]
 		if in.Dead {
 			continue
+		}
+		fail := defaultFail
+		if e.hasPreFailBlock && (e.preFailBlockAll || isInvariantPreheaderGuard(in.Op)) {
+			fail = e.preFailBlock
 		}
 		loc := e.alloc.ValLoc[in.ID]
 		hasLoc := loc.Phys >= 0 || loc.Spill >= 0

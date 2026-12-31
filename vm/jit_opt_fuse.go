@@ -218,3 +218,26 @@ func matchSpilledArrIntSwap(blk *ir.Block, i int, alloc *ir.AllocResult) (endIdx
 	}
 	return s1Idx, arr, idxA, idxB, true
 }
+
+// isInvariantPreheaderGuard reports whether a failing preheader guard depends solely on
+// loop-invariant state (receiver table/shape/field/callee/upval/epoch), so retrying the
+// exact same preheader on iteration 2..N of the same counted loop invocation cannot pass
+// unless Tier-2 recompiles or a new FORPREP runs.
+func isInvariantPreheaderGuard(op ir.Op) bool {
+	switch op {
+	case ir.OpUnboxTable, ir.OpGuardTableArr, ir.OpLenTable, ir.OpGuardShape,
+		ir.OpLoadSlotFloat, ir.OpLoadSlotNumFloat, ir.OpLoadSlotInt, ir.OpLoadSlotTable,
+		ir.OpGuardValArr, ir.OpGuardSlotTag, ir.OpGuardSlotCalleePro,
+		ir.OpGuardMetaIndexLeaf, ir.OpGuardMetaNewIndexInc,
+		ir.OpGuardProtoEpoch, ir.OpGuardICCalleeAbs,
+		ir.OpGuardCalleePro, ir.OpGuardCalleeClosedInt, ir.OpGuardCalleeUpvalArr,
+		ir.OpGuardArrUniformShape, ir.OpUnboxStr, ir.OpGuardStrLen,
+		ir.OpGuardUpvalInt, ir.OpGuardUpvalFlt, ir.OpGuardUpvalSqrt, ir.OpGuardUpvalAbs,
+		ir.OpGuardRegSqrt, ir.OpGuardRegAbs,
+		ir.OpGuardRegStrByte, ir.OpGuardUpvalStrByte, ir.OpGuardRegStrSub, ir.OpGuardUpvalStrSub,
+		ir.OpGuardRegPCall, ir.OpGuardUpvalPCall, ir.OpGuardTabUpPCall,
+		ir.OpGuardRegError, ir.OpGuardUpvalError:
+		return true
+	}
+	return false
+}

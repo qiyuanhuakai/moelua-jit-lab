@@ -561,12 +561,18 @@ reloadFrame:
 				goto reloadFrame
 			}
 			if jf.tier == 1 && jf.hasFeedbackQ {
-				jf = s.maybeUpgradeTier2(ev.cl, ev.bp, regs)
+				if newJF := s.maybeUpgradeTier2(ev.cl, ev.bp, regs); newJF != jf {
+					jf = newJF
+					ctx.blockedFor = 0
+				}
 			} else if jf.tier == 2 && jf.tier2Recompiles < 2 &&
 				((jf.depArrCount > 0 && jf.arrKindDrifted(s, ev.cl, ev.bp, regs)) ||
 					(!jf.hasMetaIndexPoly && s.bpHasMetaIndexLeaf(ev.bp)) ||
 					(!jf.hasMetaNewIndexPoly && s.bpHasMetaNewIndexLeaf(ev.bp))) {
-				jf = s.maybeUpgradeTier2(ev.cl, ev.bp, regs)
+				if newJF := s.maybeUpgradeTier2(ev.cl, ev.bp, regs); newJF != jf {
+					jf = newJF
+					ctx.blockedFor = 0
+				}
 			}
 			// Fast resume for hot Tier-2 self-contained loops: skip scanning active frames when
 			// not at a CALL/TAILCALL and still in entryDepth.
