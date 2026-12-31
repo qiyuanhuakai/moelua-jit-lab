@@ -128,15 +128,26 @@ func createArgTable(s *vm.State, argv []string, script int) error {
 	if err != nil {
 		return err
 	}
+	mark := s.PinTempMark()
+	if err := s.PinTemp(vm.TableValue(argTbl)); err != nil {
+		s.UnpinTemp(mark)
+		return err
+	}
 	for i := 0; i < len(argv); i++ {
 		str1, err := s.Intern(argv[i])
 		if err != nil {
 			return err
 		}
-		argTbl.RawSetInt(s, int64(i-script), vm.StringValue(str1))
+		if err := argTbl.RawSetInt(s, int64(i-script), vm.StringValue(str1)); err != nil {
+			return err
+		}
 	}
-	s.SetGlobal("arg", vm.TableValue(argTbl))
-	return s.ConsumeMemErr()
+	// Match lua.c:199 (createargtable): lua_setglobal(L, "arg") runs unprotected inside pmain.
+	if err := s.Unprotected().SetGlobalMM("arg", vm.TableValue(argTbl)); err != nil {
+		return err
+	}
+	s.UnpinTemp(mark)
+	return nil
 }
 
 var intrFlag atomic.Bool
@@ -223,18 +234,15 @@ type cliState struct {
 }
 
 func newCLIState(noEnv, jit bool) (*cliState, error) {
-	var s *vm.State
-	if noEnv {
-		s = vm.NewStateNoEnv()
-	} else {
-		s = vm.NewState()
+	s, err := vm.NewStateWithLibs(vm.LibAll, noEnv, 0, nil)
+	if err != nil {
+		return nil, err
 	}
 	if jit {
 		s.SetJITEnabled(true)
 	}
-	// Match luaL_newstate (lauxlib.c:1201): warnings start ON so LUA_INIT warnings are emitted;
-	// runArgs turns them off after handleLuaInit unless -W is passed.
-	s.SetWarnings(true)
+	// Warnings start ON in vm.NewStateWithLibs (matching luaL_newstate, lauxlib.c:1201) so LUA_INIT
+	// warnings are emitted; runArgs turns them off after handleLuaInit unless -W is passed.
 	// Match lua.c:754: stand-alone interpreter switches GC to generational mode at startup.
 	if _, err := s.SetGCMode(vm.GCGenerational); err != nil {
 		s.Close()
@@ -256,7 +264,7 @@ func (c *cliState) doCall(progName string, fn vm.Value, args ...vm.Value) ([]vm.
 
 func (c *cliState) doChunkString(progName, chunkName, src string) bool {
 	// Match lua.c:215 (dostring): luaL_loadbufferx(..., "t") with no BOM/# stripping and text-only mode.
-	fn, err := c.s.LoadTextChunk([]byte(src), chunkName)
+	fn, err := c.s.LoadChunk([]byte(src), chunkName, vm.LoadOptions{HasMode: true, Mode: "t"})
 	if err != nil {
 		lMessage(progName, c.s.FormatError(err))
 		return false
@@ -269,7 +277,7 @@ func (c *cliState) doChunkFile(progName, path string, literalFile, passArgs bool
 	var fn vm.Value
 	var err error
 	if path == "-" && !literalFile {
-		fn, err = c.s.LoadChunkReader(c.s.StdinReader(), "=stdin")
+		fn, err = c.s.LoadFileReader(c.s.StdinReader(), "=stdin")
 	} else {
 		f, oerr := os.Open(path)
 		if oerr != nil {
@@ -286,7 +294,7 @@ func (c *cliState) doChunkFile(progName, path string, literalFile, passArgs bool
 			lMessage(progName, fmt.Sprintf("cannot read %s", path))
 			return false, nil
 		}
-		fn, err = c.s.LoadChunkReader(f, "@"+path)
+		fn, err = c.s.LoadFileReader(f, "@"+path)
 		_ = f.Close()
 		if err != nil {
 			var pe *os.PathError
@@ -410,8 +418,8 @@ func (c *cliState) handleLuaInit(progName string) (bool, error) {
 }
 
 func (c *cliState) runArgs(progName string, argv []string, n int) (bool, error) {
-	// Match lua.c:runargs: reset warnings off after LUA_INIT before processing CLI options.
-	c.s.SetWarnings(false)
+	// Match lua.c:runargs (lua.c:358): reset warnings off after LUA_INIT before processing CLI options.
+	c.s.Warning("@off", false)
 	for i := 1; i < n; i++ {
 		arg := argv[i]
 		if !strings.HasPrefix(arg, "-") {
@@ -425,7 +433,7 @@ func (c *cliState) runArgs(progName string, argv []string, n int) (bool, error) 
 		}
 		switch arg[1] {
 		case 'W':
-			c.s.SetWarnings(true)
+			c.s.Warning("@on", false)
 		case 'e':
 			chunk := arg[2:]
 			if chunk == "" {
@@ -520,9 +528,11 @@ func (c *cliState) doREPL(noEnv bool) error {
 		defer input.editor.Close()
 	}
 	if !noEnv {
-		if rl, ok := os.LookupEnv("LUA_READLINELIB"); ok && rl != "" {
-			// Match lua.c:531-533: emitted via lua_warning (visible only when warnings are on).
-			s.EmitWarning(fmt.Sprintf("unable to load readline library '%s'", rl))
+		if rl, ok := os.LookupEnv("LUA_READLINELIB"); ok {
+			// Match lua.c:531-533: emitted as 3 lua_warning fragments (visible only when warnings are on).
+			s.Warning("unable to load readline library '", true)
+			s.Warning(rl, true)
+			s.Warning("'", false)
 		}
 	}
 repl:
@@ -543,7 +553,7 @@ repl:
 		line = strings.TrimRight(line, "\r\n")
 
 		// Match lua.c:611-612 (addreturn): try "return <line>;" in text-only mode first.
-		fn, lerr := s.LoadTextChunk([]byte("return "+line+";"), "=stdin")
+		fn, lerr := s.LoadChunk([]byte("return "+line+";"), "=stdin", vm.LoadOptions{HasMode: true, Mode: "t"})
 		if lerr != nil {
 			// Fall back to statement mode with multi-line continuation on <eof>.
 			buf := line
@@ -551,7 +561,7 @@ repl:
 				fmt.Fprintln(os.Stderr, "warning: locals do not survive across lines in interactive mode")
 			}
 			for {
-				fn, lerr = s.LoadTextChunk([]byte(buf), "=stdin")
+				fn, lerr = s.LoadChunk([]byte(buf), "=stdin", vm.LoadOptions{HasMode: true, Mode: "t"})
 				if lerr == nil || !isIncompleteError(lerr) {
 					break
 				}
@@ -695,7 +705,7 @@ func main() {
 			if !ok {
 				return nil, nil
 			}
-			return []vm.Value{vm.TrueValue()}, nil
+			return []vm.Value{vm.BoolValue(true)}, nil
 		},
 	})
 	if nerr != nil {
@@ -704,7 +714,7 @@ func main() {
 		os.Exit(1)
 	}
 	pmainMark := s.PinTempMark()
-	res, callErr := s.CallProtected1(pmainFn, vm.NilValue(), vm.IntValue(int64(len(argv))), vm.LightUDTokenValue(argvToken))
+	res, callErr := s.CallProtected1(pmainFn, vm.NilValue(), vm.IntValue(int64(len(argv))), vm.LightUD(argvToken))
 	s.UnpinTemp(pmainMark)
 	if callErr != nil {
 		lMessage(c.progName, reportError(s, callErr))

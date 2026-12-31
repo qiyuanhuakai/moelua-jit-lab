@@ -931,7 +931,7 @@ return m`},
 			{"off", 0, &offDur, &offVal},
 			{"r7", ir.AlgEnabled | ir.AlgR7PeriodicSeq | ir.AlgTrace, &r7Dur, &r7Val},
 		} {
-			s := NewState()
+			s := NewTestState()
 			s.SetJITEnabled(true)
 			s.SetJITAlgFlags(mode.flags)
 			cl, err := s.LoadChunk([]byte(tc.src), tc.name)

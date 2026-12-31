@@ -163,12 +163,9 @@ return tostring(acc)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			runVM := func(jit bool) string {
-				s := NewState()
+				s := NewTestState()
 				s.SetJITEnabled(jit)
 				defer s.Close()
-				if err := s.OpenLibs(LibAll); err != nil {
-					t.Fatalf("OpenLibs: %v", err)
-				}
 				p, err := compiler.Compile("@"+tc.name, tc.src)
 				if err != nil {
 					t.Fatalf("Compile: %v", err)

@@ -14,7 +14,7 @@ import (
 
 func runPGOLua(t *testing.T, s *State, src, name string) []Value {
 	t.Helper()
-	cl, err := s.loadChunkString(src, name, "t", NilValue(), false, false, false)
+	cl, err := s.loadChunkString(src, name, "t", NilValue(), false, false)
 	if err != nil {
 		t.Fatalf("compile %s failed: %v", name, err)
 	}
@@ -37,15 +37,15 @@ func TestPGOProtoHashNormalized(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	clA, err := s.loadChunkString("local alpha = 1\nfor i = 1, 10 do alpha = alpha + i end\nreturn alpha", "@file_a.lua", "t", NilValue(), false, false, false)
+	clA, err := s.loadChunkString("local alpha = 1\nfor i = 1, 10 do alpha = alpha + i end\nreturn alpha", "@file_a.lua", "t", NilValue(), false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	clB, err := s.loadChunkString("\n\n\nlocal renamed = 1\nfor idx = 1, 10 do\n  renamed = renamed + idx\nend\nreturn renamed", "@completely_different.lua", "t", NilValue(), false, false, false)
+	clB, err := s.loadChunkString("\n\n\nlocal renamed = 1\nfor idx = 1, 10 do\n  renamed = renamed + idx\nend\nreturn renamed", "@completely_different.lua", "t", NilValue(), false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	clC, err := s.loadChunkString("local alpha = 2\nfor i = 1, 10 do alpha = alpha + i end\nreturn alpha", "@file_a.lua", "t", NilValue(), false, false, false)
+	clC, err := s.loadChunkString("local alpha = 2\nfor i = 1, 10 do alpha = alpha + i end\nreturn alpha", "@file_a.lua", "t", NilValue(), false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +198,7 @@ func TestPGORejectsCorruptProfilesAndGuardsPoisonedHints(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := pgoProtoHash(s.boundProtoOf(s.asClosure(func() Value {
-		cl, err := s.loadChunkString("return 1", "=x", "t", NilValue(), false, false, false)
+		cl, err := s.loadChunkString("return 1", "=x", "t", NilValue(), false, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -229,7 +229,7 @@ func TestPGORejectsCorruptProfilesAndGuardsPoisonedHints(t *testing.T) {
 		end
 		return run(false)
 	`
-	cl, err := s.loadChunkString(src, "=poison", "t", NilValue(), false, false, false)
+	cl, err := s.loadChunkString(src, "=poison", "t", NilValue(), false, false)
 	if err != nil {
 		t.Fatal(err)
 	}

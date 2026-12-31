@@ -19,9 +19,8 @@ func runLuaComparePUC(t *testing.T, name, src string) {
 		t.Fatalf("%s compile: %v", name, err)
 	}
 	runMode := func(jitOn bool) string {
-		s := NewState()
+		s := NewTestState()
 		defer s.Close()
-		s.OpenLibs(LibAll)
 		s.SetJITEnabled(jitOn)
 		cl, err := s.Load(p)
 		if err != nil {

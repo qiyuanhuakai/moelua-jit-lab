@@ -81,7 +81,7 @@ return table.concat(out, "|")
 	}
 	defer sJIT.Close()
 	sJIT.SetJITEnabled(true)
-	clJIT, err := sJIT.loadChunkString(src, "=inner_unroll2", "t", NilValue(), false, false, false)
+	clJIT, err := sJIT.loadChunkString(src, "=inner_unroll2", "t", NilValue(), false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ return table.concat(out, "|")
 	}
 	defer sInterp.Close()
 	sInterp.SetJITEnabled(false)
-	clInterp, err := sInterp.loadChunkString(src, "=inner_unroll2", "t", NilValue(), false, false, false)
+	clInterp, err := sInterp.loadChunkString(src, "=inner_unroll2", "t", NilValue(), false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +170,7 @@ return run, x, y
 			}
 			defer s.Close()
 			s.SetJITEnabled(true)
-			cl, err := s.loadChunkString(irSrc, "=ir_unroll", "t", NilValue(), false, false, false)
+			cl, err := s.loadChunkString(irSrc, "=ir_unroll", "t", NilValue(), false, false)
 			if err != nil {
 				t.Fatal(err)
 			}

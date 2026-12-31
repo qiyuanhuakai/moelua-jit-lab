@@ -178,7 +178,7 @@ func (s *State) gcMarkAndClassify(c *arena.Collector, ref arena.ObjRef, ptr unsa
 		return false
 	case gcKindUpvalue:
 		uv := (*Upvalue)(ptr)
-		s.markValue(c, uv.Get(s))
+		s.markValue(c, uv.get(s))
 		if uv.ownerRef != arena.NullRef {
 			hdr.SetGray()
 		} else {
@@ -217,7 +217,7 @@ func (s *State) gcMarkAndClassify(c *arena.Collector, ref arena.ObjRef, ptr unsa
 //go:noinline
 func (s *State) gcMarkLeafSlow(c *arena.Collector, ptr unsafe.Pointer, kind uint8) bool {
 	if kind == gcKindUpvalue {
-		s.markValue(c, (*Upvalue)(ptr).Get(s))
+		s.markValue(c, (*Upvalue)(ptr).get(s))
 		return true
 	}
 	if kind == gcKindUserdata {
@@ -1568,7 +1568,7 @@ func (s *State) gcRunFinalizer(_ *arena.Collector, ref arena.ObjRef) bool {
 		mt = t.Metatable(s)
 	case gcKindUserdata:
 		u := (*Userdata)(ptr)
-		obj = UserdataValue(u)
+		obj = userdataValue(u)
 		mt = s.UserdataMeta(u)
 	default:
 		return false
@@ -1598,26 +1598,36 @@ func (s *State) gcRunFinalizer(_ *arena.Collector, ref arena.ObjRef) bool {
 	th.nny++
 	// Match PUC-Rio lgc.c:983-985: set CIST_FIN on the CALLER frame (or base_ci when
 	// nframe == 0) while invoking the finalizer, NOT on the finalizer's own callee frame.
+	callerIdx := -1
+	var prevFin, prevBaseFin bool
 	if savedNFrame > 0 {
-		callerIdx := savedNFrame - 1
+		callerIdx = savedNFrame - 1
 		cf := &th.framesSlice(s.arena)[callerIdx]
-		prevFin := cf.isFinalizer
+		prevFin = cf.isFinalizer
 		cf.isFinalizer = true
 		cf.dirty = true
-		defer func() {
-			if s.collector != nil && th.nframe > callerIdx {
+	} else {
+		prevBaseFin = th.baseFinalizer
+		th.baseFinalizer = true
+	}
+	finFlagCleared := false
+	restoreFinFlag := func() {
+		if finFlagCleared {
+			return
+		}
+		finFlagCleared = true
+		if s.collector == nil {
+			return
+		}
+		if callerIdx >= 0 {
+			if th.nframe > callerIdx {
 				th.framesSlice(s.arena)[callerIdx].isFinalizer = prevFin
 			}
-		}()
-	} else {
-		prevBaseFin := th.baseFinalizer
-		th.baseFinalizer = true
-		defer func() {
-			if s.collector != nil {
-				th.baseFinalizer = prevBaseFin
-			}
-		}()
+		} else {
+			th.baseFinalizer = prevBaseFin
+		}
 	}
+	defer restoreFinFlag()
 	_, err := s.callOnThreadMode(th, tm, []Value{obj}, false)
 	if s.collector == nil {
 		return true
@@ -1666,24 +1676,51 @@ func (s *State) gcRunFinalizer(_ *arena.Collector, ref arena.ObjRef) bool {
 		} else if th.openUpval != arena.NullRef {
 			th.closeUpvals(s, closeLevel)
 		}
-		if th.top > savedTop {
+		// Match lgc.c:984-991: clear CIST_FIN, restore hooks and GCSTPGC, emit the
+		// 5-fragment warning with ev still on top of the stack (L->top.p - 1), then pop ev.
+		pushedErr := th.ensureStackWithRoots(s, savedTop+1, ev, nil) == nil
+		if pushedErr {
 			st := th.stackSlice(s.arena)
-			if end := min(th.top, len(st)); savedTop < end {
-				fillNil(st[savedTop:end])
+			st[savedTop] = ev
+			if th.top > savedTop+1 {
+				if end := min(th.top, len(st)); savedTop+1 < end {
+					fillNil(st[savedTop+1 : end])
+				}
 			}
+			th.top = savedTop + 1
+			th.noteStack(th.top)
+		} else {
+			if th.top > savedTop {
+				st := th.stackSlice(s.arena)
+				if end := min(th.top, len(st)); savedTop < end {
+					fillNil(st[savedTop:end])
+				}
+			}
+			th.top = savedTop
+			th.shrinkStack(s)
 		}
-		th.top = savedTop
+		restoreFinFlag()
 		th.nny--
 		th.errFuncSlot = savedErrFunc
 		th.suppressHook = savedSuppress
-		th.shrinkStack(s)
-		if ev.IsString() {
-			s.emitWarning("error in __gc (", s.strVal(ev), ")")
-		} else {
-			s.emitWarning("error in __gc (error object is not a string)")
+		s.collector.ClearFinalizerGCStop()
+		s.warnError("__gc", ev)
+		if s.collector == nil {
+			return true
 		}
-		return false
+		if pushedErr {
+			if th.top > savedTop {
+				st := th.stackSlice(s.arena)
+				if end := min(th.top, len(st)); savedTop < end {
+					fillNil(st[savedTop:end])
+				}
+			}
+			th.top = savedTop
+			th.shrinkStack(s)
+		}
+		return s.closeDeferred || s.closeSelfPending
 	}
+	restoreFinFlag()
 	th.nny--
 	th.errFuncSlot = savedErrFunc
 	th.suppressHook = savedSuppress
@@ -2075,6 +2112,11 @@ func (s *State) pinTempValuesSlow(v1, v2, v3 Value) tempPin {
 }
 
 func (p *tempPin) unpin(s *State) {
+	if s.IsClosed() {
+		p.pinned = false
+		p.node = nil
+		return
+	}
 	if p.pinned {
 		p.pinned = false
 		s.UnpinTemp(p.mark)
@@ -2250,7 +2292,7 @@ func (s *State) getBufBoxMetaWithMeta(reg *Table, keyLS *LuaString) (*Table, boo
 	// overwrite first so a rawset performed inside __index is updated in place
 	// without pushing [mt, mt, key] or invoking __newindex.
 	if _, ok := reg.trySetExistingStr(s, keyLS, mtVal); ok {
-		if merr := s.ConsumeMemErr(); merr != nil {
+		if merr := s.consumeMemErr(); merr != nil {
 			return nil, true, merr
 		}
 		return mt, true, nil
@@ -2364,7 +2406,7 @@ func (b *luaBufBox) ensureSlotSlow(s *State, r1, r2 Value) error {
 			}
 			// Match lauxlib.c:679 (luaL_buffinit -> lua_pushlightuserdata(L, B)):
 			// place a non-escaping light userdata token in the buffer slot while unboxed.
-			st[b.slot+int(b.extraSlots)] = LightUDTokenValue((uint64(th.nframe) << 32) | uint64(b.slot+1))
+			st[b.slot+int(b.extraSlots)] = lightUDTokenValue((uint64(th.nframe) << 32) | uint64(b.slot+1))
 			th.top = b.slot + need
 			th.noteStack(th.top)
 			b.hasSlot = true
@@ -2703,7 +2745,7 @@ func (b *luaBufBox) growMin(s *State, newCap, minNeed, curLen int, r1, r2 Value)
 				u = arena.AsSmall[Userdata](s.arena, ref)
 				u.self = ref
 				u.hdr.Flags |= udFlagInternal | udFlagBufBox
-				udVal = UserdataValue(u)
+				udVal = userdataValue(u)
 				b.udRef = ref
 			} else if !s.hasMemResource {
 				pin = s.pinTempValues(r1, r2, NilValue())
@@ -2795,7 +2837,7 @@ func (b *luaBufBox) growMin(s *State, newCap, minNeed, curLen int, r1, r2 Value)
 			if mt != nil {
 				s.attachUserdataMeta(u, mt)
 			}
-			err = s.ConsumeMemErr()
+			err = s.consumeMemErr()
 			pin.unpin(s)
 			if err != nil {
 				if !addValOnStack {
@@ -3638,6 +3680,9 @@ func (s *State) releaseResources() {
 		s.shapes = shapeRegistry{}
 	}
 	s.detachHost()
+	s.warnFn = nil
+	s.warnMode = warnStateOff
+	s.errOut = nil
 	s.mainThreadRef = arena.NullRef
 	s.curRef = arena.NullRef
 	s.registryRef = arena.NullRef

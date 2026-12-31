@@ -298,11 +298,8 @@ return function(n)
   end
   return s
 end`
-	s := vm.NewState()
+	s := vm.NewTestState()
 	defer s.Close()
-	if err := s.OpenLibs(vm.LibAll); err != nil {
-		t.Fatal(err)
-	}
 	s.SetJITEnabled(true)
 	p, err := compiler.Compile("@zero_alloc", src)
 	if err != nil {

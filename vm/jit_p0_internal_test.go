@@ -12,12 +12,9 @@ import (
 func TestJITP0ResolvedNativeHintsInternal(t *testing.T) {
 	run := func(src string) *boundProto {
 		t.Helper()
-		s := NewState()
+		s := NewTestState()
 		s.SetJITEnabled(true)
 		t.Cleanup(func() { s.Close() })
-		if err := s.OpenLibs(LibAll); err != nil {
-			t.Fatalf("OpenLibs: %v", err)
-		}
 		p, err := compiler.Compile("@p0", src)
 		if err != nil {
 			t.Fatalf("Compile: %v", err)
@@ -62,12 +59,9 @@ func TestJITP0ResolvedNativeHintsInternal(t *testing.T) {
 }
 
 func TestJITP0MixedLoopsUpgradesToTier2Internal(t *testing.T) {
-	s := NewState()
+	s := NewTestState()
 	s.SetJITEnabled(true)
 	t.Cleanup(func() { s.Close() })
-	if err := s.OpenLibs(LibAll); err != nil {
-		t.Fatalf("OpenLibs: %v", err)
-	}
 	src := `local function target(n)
 	local s = 0.0
 	for i = 1, n // 16 do
@@ -115,12 +109,9 @@ return target, r`
 func TestJITP0NativeHintGatingAndNoSpuriousDepArr(t *testing.T) {
 	run := func(src string) (*State, *boundProto, *jitFunc) {
 		t.Helper()
-		s := NewState()
+		s := NewTestState()
 		s.SetJITEnabled(true)
 		t.Cleanup(func() { s.Close() })
-		if err := s.OpenLibs(LibAll); err != nil {
-			t.Fatalf("OpenLibs: %v", err)
-		}
 		p, err := compiler.Compile("@hintgate", src)
 		if err != nil {
 			t.Fatalf("Compile: %v", err)

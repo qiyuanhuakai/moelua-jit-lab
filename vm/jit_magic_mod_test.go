@@ -92,7 +92,7 @@ return string.format("%d,%d|%d,%d|%d", y1, s1, y2, s2, e)
 	}
 	defer sJIT.Close()
 	sJIT.SetJITEnabled(true)
-	clJIT, err := sJIT.loadChunkString(src, "=magic_mod", "t", NilValue(), false, false, false)
+	clJIT, err := sJIT.loadChunkString(src, "=magic_mod", "t", NilValue(), false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ return string.format("%d,%d|%d,%d|%d", y1, s1, y2, s2, e)
 	}
 	defer sInterp.Close()
 	sInterp.SetJITEnabled(false)
-	clInterp, err := sInterp.loadChunkString(src, "=magic_mod", "t", NilValue(), false, false, false)
+	clInterp, err := sInterp.loadChunkString(src, "=magic_mod", "t", NilValue(), false, false)
 	if err != nil {
 		t.Fatal(err)
 	}

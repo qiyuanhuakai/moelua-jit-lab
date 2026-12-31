@@ -192,12 +192,9 @@ return tostring(run())
 				t.Fatalf("compile: %v", err)
 			}
 			run := func(jit bool) string {
-				s := NewState()
+				s := NewTestState()
 				defer s.Close()
 				s.SetJITEnabled(jit)
-				if err := s.OpenLibs(LibAll); err != nil {
-					t.Fatalf("OpenLibs: %v", err)
-				}
 				cl, err := s.loadProto(p, false, NilValue(), false)
 				if err != nil {
 					t.Fatalf("loadProto: %v", err)
@@ -235,12 +232,9 @@ return t
 		if err != nil {
 			t.Fatal(err)
 		}
-		s := NewState()
+		s := NewTestState()
 		defer s.Close()
 		s.SetJITEnabled(true)
-		if err := s.OpenLibs(LibAll); err != nil {
-			t.Fatal(err)
-		}
 		cl, err := s.loadProto(p, false, NilValue(), false)
 		if err != nil {
 			t.Fatal(err)
@@ -364,12 +358,9 @@ return before .. "|" .. #log .. "|" .. table.concat(log, ",")
 				t.Fatalf("compile: %v", err)
 			}
 			run := func(jit bool) string {
-				s := NewState()
+				s := NewTestState()
 				defer s.Close()
 				s.SetJITEnabled(jit)
-				if err := s.OpenLibs(LibAll); err != nil {
-					t.Fatalf("OpenLibs: %v", err)
-				}
 				cl, err := s.loadProto(p, false, NilValue(), false)
 				if err != nil {
 					t.Fatalf("loadProto: %v", err)

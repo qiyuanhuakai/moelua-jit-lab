@@ -15,12 +15,9 @@ import (
 func checkOOPBarParity(t *testing.T, name, body string) {
 	t.Helper()
 	run := func(jit bool) string {
-		s := NewState()
+		s := NewTestState()
 		s.SetJITEnabled(jit)
 		defer s.Close()
-		if err := s.OpenLibs(LibAll); err != nil {
-			t.Fatalf("%s OpenLibs: %v", name, err)
-		}
 		p, err := compiler.Compile("@"+name, body)
 		if err != nil {
 			t.Fatalf("%s Compile: %v", name, err)

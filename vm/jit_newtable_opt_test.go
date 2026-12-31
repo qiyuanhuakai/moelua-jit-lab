@@ -24,7 +24,7 @@ func TestJITNewTableSmallIRActivation(t *testing.T) {
 		end
 		return a[1].x
 	`
-	cl, err := s.loadChunkString(src, "=esc_small_ir", "t", NilValue(), false, false, false)
+	cl, err := s.loadChunkString(src, "=esc_small_ir", "t", NilValue(), false, false)
 	if err != nil {
 		t.Fatalf("compile failed: %v", err)
 	}
@@ -87,7 +87,7 @@ end`
 			}
 			defer s.Close()
 			s.SetJITEnabled(true)
-			cl, err := s.loadChunkString(src, "=esc_unroll_reg", "t", NilValue(), false, false, false)
+			cl, err := s.loadChunkString(src, "=esc_unroll_reg", "t", NilValue(), false, false)
 			if err != nil {
 				t.Fatalf("compile: %v", err)
 			}

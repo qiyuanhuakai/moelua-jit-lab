@@ -12,11 +12,8 @@ import (
 
 func runSpecCase(t *testing.T, src string, jitOn bool) string {
 	t.Helper()
-	s := vm.NewState()
+	s := vm.NewTestState()
 	defer s.Close()
-	if err := s.OpenLibs(vm.LibAll); err != nil {
-		t.Fatalf("OpenLibs: %v", err)
-	}
 	s.SetJITEnabled(jitOn)
 	p, err := compiler.Compile("@jit_spec", src)
 	if err != nil {
@@ -272,15 +269,12 @@ func loadGlobalFn(t testing.TB, s *vm.State, src, name string) vm.Value {
 	if _, err := s.Call(vm.ClosureValue(cl)); err != nil {
 		t.Fatalf("Call init: %v", err)
 	}
-	return s.GetGlobal(name)
+	return vm.GetGlobalRaw(s, name)
 }
 
 func TestGoEmbedZeroAllocCall(t *testing.T) {
-	s := vm.NewState()
+	s := vm.NewTestState()
 	defer s.Close()
-	if err := s.OpenLibs(vm.LibAll); err != nil {
-		t.Fatalf("OpenLibs: %v", err)
-	}
 	s.SetJITEnabled(true)
 
 	fn0 := loadGlobalFn(t, s, `cnt = 0; function f0() cnt = cnt + 1 end`, "f0")
@@ -334,7 +328,7 @@ func TestGoEmbedZeroAllocCall(t *testing.T) {
 		got[0].Int() != 13 || got[1].Int() != 7 || got[2].Int() != 30 {
 		t.Fatalf("CallInto(reuse): got %v, %v", got, err)
 	}
-	if got := s.GetGlobal("cnt").Int(); got != 100 {
+	if got := vm.GetGlobalRaw(s, "cnt").Int(); got != 100 {
 		t.Fatalf("Call0 cnt = %d, want 100", got)
 	}
 
@@ -379,11 +373,8 @@ func TestGoEmbedZeroAllocCall(t *testing.T) {
 }
 
 func BenchmarkGoEmbedZeroAllocCall(b *testing.B) {
-	s := vm.NewState()
+	s := vm.NewTestState()
 	defer s.Close()
-	if err := s.OpenLibs(vm.LibAll); err != nil {
-		b.Fatalf("OpenLibs: %v", err)
-	}
 	s.SetJITEnabled(true)
 
 	fn0 := loadGlobalFn(b, s, `function f0() end`, "f0")

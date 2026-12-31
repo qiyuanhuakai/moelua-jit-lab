@@ -12,11 +12,8 @@ import (
 
 func runStrPCallCaseWithAlg(t *testing.T, src string, jitOn bool, algFlags ir.AlgFlags) (string, ir.AlgReport) {
 	t.Helper()
-	s := vm.NewState()
+	s := vm.NewTestState()
 	defer s.Close()
-	if err := s.OpenLibs(vm.LibAll); err != nil {
-		t.Fatalf("OpenLibs: %v", err)
-	}
 	s.SetJITEnabled(jitOn)
 	if jitOn {
 		s.SetJITAlgFlags(algFlags)
@@ -72,11 +69,8 @@ func assertStrPCallAllModesParity(t *testing.T, name, src string, expectAlgExec 
 
 func runStrPCallCase(t *testing.T, src string, jitOn bool) string {
 	t.Helper()
-	s := vm.NewState()
+	s := vm.NewTestState()
 	defer s.Close()
-	if err := s.OpenLibs(vm.LibAll); err != nil {
-		t.Fatalf("OpenLibs: %v", err)
-	}
 	s.SetJITEnabled(jitOn)
 	p, err := compiler.Compile("@strpcall", src)
 	if err != nil {

@@ -360,7 +360,7 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 			if uv == nil {
 				continue
 			}
-			v := uv.Get(s)
+			v := uv.get(s)
 			upvalVals[i] = v
 			if v.IsTable() {
 				t := s.asTable(v)
@@ -611,7 +611,7 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 						if key == nil || !key.IsShort() {
 							continue
 						}
-						matchSlot := tsh.lookupKey(s, key)
+						matchSlot := tsh.lookup(s, key)
 						if matchSlot < 0 {
 							continue
 						}
@@ -670,7 +670,7 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 				hasAbsUV := false
 				absUVIdx := int32(-1)
 				if ccl.nUpvals == 1 && s.natives.absIdx != 0 && ccl.upvalsRef != arena.NullRef {
-					if uv := s.closureUpval(ccl, 0); uv != nil && uv.Get(s) == staticNativeValue(uint32(s.natives.absIdx)) {
+					if uv := s.closureUpval(ccl, 0); uv != nil && uv.get(s) == staticNativeValue(uint32(s.natives.absIdx)) {
 						hasAbsUV = true
 						absUVIdx = 0
 					}
@@ -745,7 +745,7 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 										nodes := th.nodesSlice(s.arena)
 										if int(ic.slot) < len(nodes) {
 											hn := &nodes[ic.slot]
-											if hn.val == staticNativeValue(s.natives.pcallIdx) && s.natives.pcallIdx != 0 {
+											if hn.val == staticNativeValue(uint32(s.natives.pcallIdx)) && s.natives.pcallIdx != 0 {
 												callee = hn.val
 												foundUV = true
 												hasTabUp = true
@@ -797,9 +797,9 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 					}
 				}
 				if ik == ir.IntrinsicNone && nIdx != 0 {
-					if w.C() == 2 && nIdx == s.natives.strByteIdx && (w.B() == 2 || w.B() == 3 || w.B() == 0) {
+					if w.C() == 2 && nIdx == uint32(s.natives.strByteIdx) && (w.B() == 2 || w.B() == 3 || w.B() == 0) {
 						ik = ir.IntrinsicStrByte
-					} else if (w.C() == 2 || w.C() == 0) && nIdx == s.natives.strSubIdx && w.B() == 4 {
+					} else if (w.C() == 2 || w.C() == 0) && nIdx == uint32(s.natives.strSubIdx) && w.B() == 4 {
 						ik = ir.IntrinsicStrSub
 					}
 				}
@@ -819,7 +819,7 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 					continue
 				}
 				if (w.C() == 3 || w.C() == 2 || w.C() == 1) && w.B() >= 2 {
-					if nIdx != 0 && nIdx == s.natives.pcallIdx && int(a+1) < int(bp.maxStack) {
+					if nIdx != 0 && nIdx == uint32(s.natives.pcallIdx) && int(a+1) < int(bp.maxStack) {
 						// Trace a+1 back through OP_MOVE chains to either an invariant upvalue
 						// or an invariant pre-loop local slot holding f (since OP_CALL overwrites
 						// a+1 with the second return value `v`).
@@ -952,7 +952,7 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 			// upvalue. This is a compilation hint, not a proof of identity.
 			// Execution still guards the descriptor and the argument.
 			if foundUV && w.C() == 2 && w.B() >= 2 && s.natives.assertIdx != 0 &&
-				callee == staticNativeValue(s.natives.assertIdx) {
+				callee == staticNativeValue(uint32(s.natives.assertIdx)) {
 				if fb.AssertCalls == nil {
 					fb.AssertCalls = make(map[int]bool)
 				}
@@ -980,7 +980,7 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 						allOK = false
 						break
 					}
-					v := uv.Get(s)
+					v := uv.get(s)
 					switch {
 					case v.IsInt():
 						uvKinds[ui] = ir.CalleeUpvalClosedInt
@@ -1208,7 +1208,7 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 				kIdx := cw.C()
 				if kIdx >= 0 && kIdx < len(cbp.consts) && cbp.consts[kIdx].IsString() {
 					if key := s.asString(cbp.consts[kIdx]); key != nil && key.IsShort() {
-						matchSlot = tsh.lookupKey(s, key)
+						matchSlot = tsh.lookup(s, key)
 					}
 				}
 			}
@@ -1309,7 +1309,7 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 					continue
 				}
 				tsh := arena.AsSmall[Shape](s.arena, rt.shapeRef)
-				matchSlot := tsh.lookupKey(s, key)
+				matchSlot := tsh.lookup(s, key)
 				if matchSlot < 0 {
 					continue
 				}

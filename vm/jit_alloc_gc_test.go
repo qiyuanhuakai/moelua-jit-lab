@@ -8,7 +8,7 @@ import (
 
 func runAllocGCLua(t *testing.T, s *State, src string) []Value {
 	t.Helper()
-	cl, err := s.loadChunkString(src, "=allocgc_test", "t", NilValue(), false, false, false)
+	cl, err := s.loadChunkString(src, "=allocgc_test", "t", NilValue(), false, false)
 	if err != nil {
 		t.Fatalf("compile failed: %v", err)
 	}

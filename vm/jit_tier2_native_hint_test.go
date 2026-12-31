@@ -28,11 +28,8 @@ for k = 1, 200 do
 	s = s + string.byte(obj:read_char())
 end
 return obj.read_char, s`
-		s := NewState()
+		s := NewTestState()
 		defer s.Close()
-		if err := s.OpenLibs(LibAll); err != nil {
-			t.Fatal(err)
-		}
 		s.SetJITEnabled(true)
 		p, err := compiler.Compile("=hint_upgrade", src)
 		if err != nil {
@@ -81,11 +78,8 @@ for i = 1, 200 do
 	b:tail(0)
 end
 return Node.tail`
-		s := NewState()
+		s := NewTestState()
 		defer s.Close()
-		if err := s.OpenLibs(LibAll); err != nil {
-			t.Fatal(err)
-		}
 		s.SetJITEnabled(true)
 		p, err := compiler.Compile("=self_defer", src)
 		if err != nil {

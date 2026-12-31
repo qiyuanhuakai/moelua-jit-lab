@@ -206,7 +206,7 @@ return tostring(x) .. "," .. tostring(y)`,
 			}
 			defer s.Close()
 			s.SetJITEnabled(true)
-			cl, err := s.loadChunkString(tc.code, "="+tc.name, "t", NilValue(), false, false, false)
+			cl, err := s.loadChunkString(tc.code, "="+tc.name, "t", NilValue(), false, false)
 			if err != nil {
 				t.Fatal(err)
 			}

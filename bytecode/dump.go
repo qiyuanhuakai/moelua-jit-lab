@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"strings"
 )
 
 type dumper struct {
@@ -57,14 +56,9 @@ func Dump(p *Proto, strip bool) ([]byte, error) {
 
 // DumpTo streams a PUC-Rio Lua 5.5.1 binary chunk directly to w using a small
 // chunk buffer (matching ldump.c byte-for-byte without materializing the full chunk).
-func DumpTo(w io.Writer, p *Proto, strip bool) error {
-	return DumpToWithLimit(w, p, strip, nil)
-}
-
-// DumpToWithLimit streams a PUC-Rio Lua 5.5.1 binary chunk to w while invoking
-// checkMem(totalScratchBytes) before allocating its flush buffer and deduplication map
-// entries (single real deduplication pass).
-func DumpToWithLimit(w io.Writer, p *Proto, strip bool, checkMem func(int64) error) error {
+// When checkMem != nil, checkMem(totalScratchBytes) is invoked before allocating its
+// flush buffer and deduplication map entries (single real deduplication pass).
+func DumpTo(w io.Writer, p *Proto, strip bool, checkMem func(int64) error) error {
 	if w == nil {
 		return fmt.Errorf("dump: nil writer")
 	}
@@ -94,16 +88,6 @@ func DumpToWithLimit(w io.Writer, p *Proto, strip bool, checkMem func(int64) err
 		return err
 	}
 	return d.flush()
-}
-
-// DumpString serializes a Proto tree directly into a single Go string via DumpTo
-// without an intermediate full []byte copy.
-func DumpString(p *Proto, strip bool) (string, error) {
-	var sb strings.Builder
-	if err := DumpTo(&sb, p, strip); err != nil {
-		return "", err
-	}
-	return sb.String(), nil
 }
 
 func (d *dumper) flush() error {
@@ -143,29 +127,6 @@ func (d *dumper) writeByte(b byte) {
 	d.buf = append(d.buf, b)
 }
 
-func (d *dumper) writeBytes(b []byte) {
-	if d.err != nil {
-		return
-	}
-	if d.w != nil && len(d.buf)+len(b) > cap(d.buf) {
-		if err := d.flush(); err != nil {
-			return
-		}
-		if len(b) >= cap(d.buf) {
-			n, err := d.w.Write(b)
-			d.written += n
-			if err == nil && n < len(b) {
-				err = io.ErrShortWrite
-			}
-			if err != nil {
-				d.err = err
-			}
-			return
-		}
-	}
-	d.buf = append(d.buf, b...)
-}
-
 func (d *dumper) writeStringLiteral(s string) {
 	if d.err != nil {
 		return
@@ -175,13 +136,24 @@ func (d *dumper) writeStringLiteral(s string) {
 			return
 		}
 		if len(s) >= cap(d.buf) {
-			n, err := io.WriteString(d.w, s)
-			d.written += n
-			if err == nil && n < len(s) {
-				err = io.ErrShortWrite
+			if sw, ok := d.w.(io.StringWriter); ok {
+				n, err := sw.WriteString(s)
+				d.written += n
+				if err == nil && n < len(s) {
+					err = io.ErrShortWrite
+				}
+				if err != nil {
+					d.err = err
+				}
+				return
 			}
-			if err != nil {
-				d.err = err
+			for len(s) > 0 {
+				n := copy(d.buf[:cap(d.buf)], s)
+				d.buf = d.buf[:n]
+				if err := d.flush(); err != nil {
+					return
+				}
+				s = s[n:]
 			}
 			return
 		}
@@ -506,7 +478,7 @@ func (d *dumper) writeFunction(p *Proto) error {
 		return err
 	}
 	d.writeByte(p.NumParams)
-	d.writeByte(p.Flag &^ PFFixed)
+	d.writeByte(p.Flag)
 	d.writeByte(p.MaxStackSize)
 	if err := d.writeCode(p); err != nil {
 		return err

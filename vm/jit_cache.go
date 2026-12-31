@@ -103,7 +103,10 @@ func getOrCompileSharedTier1(bp *boundProto, enableSIMD bool, algFlags ir.AlgFla
 	}
 
 	// Fast path 2: structural fingerprint hit for identical DoString parses across States.
-	canStruct := len(p.Code) <= maxStructuralProtoCodeLen
+	// Skip fixed-buffer ('B') protos because snapshotProtoSig shallow-copies constant/upvalue
+	// strings that alias caller-owned buffers and would pin them after the State closes;
+	// fixed protos still share via the weak *bytecode.Proto map while live.
+	canStruct := !p.IsFixed() && len(p.Code) <= maxStructuralProtoCodeLen
 	var fp [16]byte
 	if canStruct {
 		fp = fingerprintProto(p, enableSIMD, algFlags)
@@ -225,11 +228,11 @@ func (s *State) staticNativeHintBit(v Value) uint16 {
 		return 0
 	}
 	switch idx {
-	case s.natives.pcallIdx:
+	case uint32(s.natives.pcallIdx):
 		return uint16(hintPCall)
-	case s.natives.strSubIdx:
+	case uint32(s.natives.strSubIdx):
 		return uint16(hintSub)
-	case s.natives.strByteIdx:
+	case uint32(s.natives.strByteIdx):
 		return uint16(hintByte)
 	case uint32(s.natives.strCharIdx):
 		return uint16(hintChar)
@@ -241,7 +244,7 @@ func (s *State) staticNativeHintBit(v Value) uint16 {
 		return uint16(hintAbs)
 	case uint32(s.natives.maxIdx):
 		return uint16(hintMax)
-	case s.natives.assertIdx:
+	case uint32(s.natives.assertIdx):
 		return uint16(hintAssert)
 	case uint32(s.nativeSelectIdx()):
 		return uint16(hintSelect)

@@ -120,7 +120,7 @@ return table.concat(out, "|")
 	}
 	defer sJIT.Close()
 	sJIT.SetJITEnabled(true)
-	clJIT, err := sJIT.loadChunkString(src, "=spec_compact", "t", NilValue(), false, false, false)
+	clJIT, err := sJIT.loadChunkString(src, "=spec_compact", "t", NilValue(), false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ return table.concat(out, "|")
 	}
 	defer sInterp.Close()
 	sInterp.SetJITEnabled(false)
-	clInterp, err := sInterp.loadChunkString(src, "=spec_compact", "t", NilValue(), false, false, false)
+	clInterp, err := sInterp.loadChunkString(src, "=spec_compact", "t", NilValue(), false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +192,7 @@ return Av, x, y
 	}
 	defer sIR.Close()
 	sIR.SetJITEnabled(true)
-	clIR, err := sIR.loadChunkString(snSrc, "=sn_ir", "t", NilValue(), false, false, false)
+	clIR, err := sIR.loadChunkString(snSrc, "=sn_ir", "t", NilValue(), false, false)
 	if err != nil {
 		t.Fatal(err)
 	}

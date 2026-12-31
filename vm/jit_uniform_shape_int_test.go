@@ -142,7 +142,7 @@ return table.concat(out, "|")
 	}
 	defer sJIT.Close()
 	sJIT.SetJITEnabled(true)
-	clJIT, err := sJIT.loadChunkString(src, "=uniform_int_bounce", "t", NilValue(), false, false, false)
+	clJIT, err := sJIT.loadChunkString(src, "=uniform_int_bounce", "t", NilValue(), false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ return table.concat(out, "|")
 	}
 	defer sInterp.Close()
 	sInterp.SetJITEnabled(false)
-	clInterp, err := sInterp.loadChunkString(src, "=uniform_int_bounce", "t", NilValue(), false, false, false)
+	clInterp, err := sInterp.loadChunkString(src, "=uniform_int_bounce", "t", NilValue(), false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +227,7 @@ return run, balls, r
 	}
 	defer sIR.Close()
 	sIR.SetJITEnabled(true)
-	clIR, err := sIR.loadChunkString(irSrc, "=bounce_ir", "t", NilValue(), false, false, false)
+	clIR, err := sIR.loadChunkString(irSrc, "=bounce_ir", "t", NilValue(), false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +314,7 @@ return table.concat(out, "|")
 	}
 	defer sJIT.Close()
 	sJIT.SetJITEnabled(true)
-	clJIT, err := sJIT.loadChunkString(invoiceSrc, "=uniform_large_nocliff", "t", NilValue(), false, false, false)
+	clJIT, err := sJIT.loadChunkString(invoiceSrc, "=uniform_large_nocliff", "t", NilValue(), false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,7 +330,7 @@ return table.concat(out, "|")
 	}
 	defer sInterp.Close()
 	sInterp.SetJITEnabled(false)
-	clInterp, err := sInterp.loadChunkString(invoiceSrc, "=uniform_large_nocliff", "t", NilValue(), false, false, false)
+	clInterp, err := sInterp.loadChunkString(invoiceSrc, "=uniform_large_nocliff", "t", NilValue(), false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -400,7 +400,7 @@ return run, rows
 			}
 			defer s.Close()
 			s.SetJITEnabled(true)
-			cl, err := s.loadChunkString(src, "=ir_check", "t", NilValue(), false, false, false)
+			cl, err := s.loadChunkString(src, "=ir_check", "t", NilValue(), false, false)
 			if err != nil {
 				t.Fatal(err)
 			}

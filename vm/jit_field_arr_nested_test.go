@@ -102,7 +102,7 @@ return table.concat(out, "|")
 	}
 	defer sJIT.Close()
 	sJIT.SetJITEnabled(true)
-	clJIT, err := sJIT.loadChunkString(src, "=field_arr_nested", "t", NilValue(), false, false, false)
+	clJIT, err := sJIT.loadChunkString(src, "=field_arr_nested", "t", NilValue(), false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ return table.concat(out, "|")
 	}
 	defer sInterp.Close()
 	sInterp.SetJITEnabled(false)
-	clInterp, err := sInterp.loadChunkString(src, "=field_arr_nested", "t", NilValue(), false, false, false)
+	clInterp, err := sInterp.loadChunkString(src, "=field_arr_nested", "t", NilValue(), false, false)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -99,7 +99,7 @@ return tostring(sum)
 }
 
 func TestJITInlineAllocPageUnlinkMemLimitFallback(t *testing.T) {
-	s := NewState()
+	s := NewTestState()
 	s.SetJITEnabled(true)
 	defer s.Close()
 	s.SetMemoryLimit(256 * 1024)

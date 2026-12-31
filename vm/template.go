@@ -72,7 +72,7 @@ type Template struct {
 
 	shapes     shapeRegistry
 	twups      arena.ObjRef
-	warnOn     bool
+	warnMode   warnState
 	hasFullPkg bool
 
 	natives          nativeRegistry
@@ -146,7 +146,7 @@ func BuildTemplate(mask LibMask, memLimit int64, memRes MemoryResource, setup fu
 		if b.IsClosed() {
 			return nil, ErrStateClosed
 		}
-		if err := b.ConsumeMemErr(); err != nil {
+		if err := b.consumeMemErr(); err != nil {
 			b.Close()
 			return nil, newOutOfMemoryError()
 		}
@@ -358,6 +358,10 @@ func BuildTemplate(mask LibMask, memLimit int64, memRes MemoryResource, setup fu
 		cloneProtoMeta = int64(len(protos))*boundProtoPtrBytes + int64(len(protos)-1)*protoFreeIDBytes
 	}
 	cloneInitMeta := b.arena.CloneSnapshotMetaBytes() + tmplGoRefs.CloneMetadataBytes() + cloneProtoMeta
+	warnMode := b.warnMode
+	if warnMode == warnStateCont {
+		warnMode = warnStateOn
+	}
 	tmpl := &Template{
 		natives:          natives,
 		lastUpvalTokenID: b.lastUpvalTokenID,
@@ -384,7 +388,7 @@ func BuildTemplate(mask LibMask, memLimit int64, memRes MemoryResource, setup fu
 		freeProtoIDs:     slices.Clone(b.freeProtoIDs),
 		shapes:           b.shapes,
 		twups:            b.twups,
-		warnOn:           b.warnOn,
+		warnMode:         warnMode,
 		hasFullPkg:       b.hasFullPkg,
 	}
 	// Mark bootstrap State closed and detach transferred snapshot buffers so any
@@ -393,6 +397,8 @@ func BuildTemplate(mask LibMask, memLimit int64, memRes MemoryResource, setup fu
 	b.collector = nil
 	b.arena = nil
 	b.goRefs = nil
+	b.warnFn = nil
+	b.warnMode = warnStateOff
 	b.stdFiles = [3]*luaFile{}
 	runExtReleases(pendingExtReleases)
 	return tmpl, nil
@@ -501,7 +507,7 @@ func (tmpl *Template) CloneDetached(memLimit int64, memRes MemoryResource) (*Sta
 		},
 		shapes:     tmpl.shapes,
 		twups:      tmpl.twups,
-		warnOn:     tmpl.warnOn,
+		warnMode:   tmpl.warnMode,
 		hasFullPkg: tmpl.hasFullPkg,
 		out:        os.Stdout,
 		errOut:     os.Stderr,
@@ -596,10 +602,10 @@ func (s *State) SetNoEnv() error {
 		if key, ok := s.LookupString("LUA_NOENV"); ok && !reg.RawGetStr(s, key).IsFalsy() {
 			return nil
 		}
-		return s.rawSetStrVal(reg, "LUA_NOENV", TrueValue())
+		return s.rawSetStrVal(reg, "LUA_NOENV", BoolValue(true))
 	}
 	b := s.enterHostBoundary()
-	if err := s.tableSetField(TableValue(reg), "LUA_NOENV", TrueValue()); err != nil {
+	if err := s.tableSetField(TableValue(reg), "LUA_NOENV", BoolValue(true)); err != nil {
 		return b.fail(s, err)
 	}
 	b.restore()
@@ -937,17 +943,15 @@ func (s *State) applyPackageEnvValues(pkg *Table, pinPkg bool, rawPath string, h
 				return err
 			}
 		}
-		pkg.RawSetStr(s, env.pathKey, StringValue(env.pathVal))
-		if err := s.ConsumeMemErr(); err != nil {
+		if err := pkg.RawSetStr(s, env.pathKey, StringValue(env.pathVal)); err != nil {
 			return err
 		}
 	}
 	if env.cpathKey != nil {
-		pkg.RawSetStr(s, env.cpathKey, StringValue(env.cpathVal))
-		if err := s.ConsumeMemErr(); err != nil {
+		if err := pkg.RawSetStr(s, env.cpathKey, StringValue(env.cpathVal)); err != nil {
 			if env.pathKey != nil {
-				pkg.RawSetStr(s, env.pathKey, prevPath)
-				_ = s.ConsumeMemErr()
+				// Best-effort rollback: ignore secondary rollback errors so the primary cpath error is preserved.
+				_ = pkg.RawSetStr(s, env.pathKey, prevPath)
 			}
 			return err
 		}

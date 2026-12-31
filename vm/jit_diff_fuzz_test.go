@@ -1013,7 +1013,7 @@ func runMoeLuaDiffCase(src string, jitOn bool, algFlags ir.AlgFlags, pgoIn *PGOP
 	if trackPGO {
 		s.EnablePGOTracking()
 	}
-	cl, err := s.loadChunkString(src, "=diff", "t", NilValue(), false, false, false)
+	cl, err := s.loadChunkString(src, "=diff", "t", NilValue(), false, false)
 	if err != nil {
 		return diffResult{ok: false, typ: "err", val: "compile"}, ir.AlgReport{}, nil, nil
 	}

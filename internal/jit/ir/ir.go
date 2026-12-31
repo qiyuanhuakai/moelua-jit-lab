@@ -27,7 +27,6 @@ const (
 	TStr             // unboxed non-external *LuaString pointer in GPR
 )
 
-func (t Type) IsNumeric() bool { return t == TInt || t == TFloat }
 func (t Type) IsArray() bool {
 	return t == TArrInt || t == TArrFloat || t == TArrBool || t == TArrGeneric || t == TArrGenericFloat
 }

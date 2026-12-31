@@ -89,10 +89,13 @@ func (s *State) callUnprotected3(fn, a, b, c Value) error {
 }
 
 func (s *State) call1Meta2(fn, a, b Value) (Value, error) {
-	mark := s.PinTempMark()
-	if err := s.PinTemp(fn, a, b); err != nil {
-		s.UnpinTemp(mark)
-		return NilValue(), err
+	mark, ok := s.tryPinCallOperands(a, b)
+	if !ok {
+		var err error
+		mark, err = s.pinCallOperandsSlow(fn, NilValue(), a, b, NilValue())
+		if err != nil {
+			return NilValue(), err
+		}
 	}
 	res, err := s.call1Unprotected2(fn, a, b)
 	s.UnpinTemp(mark)
@@ -107,41 +110,35 @@ func (s *State) rawSetPinned(obj Value, t *Table, key, val Value) error {
 	}
 	err := t.RawSet(s, key, val)
 	s.UnpinTemp(mark)
-	if err != nil {
-		_ = s.ConsumeMemErr()
-		return err
-	}
-	return s.ConsumeMemErr()
+	return err
 }
 
 func (s *State) rawSetStrPinned(obj Value, t *Table, key *LuaString, val Value) error {
 	if !s.allocCanFail() {
-		t.RawSetStr(s, key, val)
-		return s.ConsumeMemErr()
+		return t.RawSetStr(s, key, val)
 	}
 	mark := s.PinTempMark()
 	if err := s.PinTemp(obj, StringValue(key), val); err != nil {
 		s.UnpinTemp(mark)
 		return err
 	}
-	t.RawSetStr(s, key, val)
+	err := t.RawSetStr(s, key, val)
 	s.UnpinTemp(mark)
-	return s.ConsumeMemErr()
+	return err
 }
 
 func (s *State) rawSetIntPinned(obj Value, t *Table, idx int64, val Value) error {
 	if !s.allocCanFail() {
-		t.RawSetInt(s, idx, val)
-		return s.ConsumeMemErr()
+		return t.RawSetInt(s, idx, val)
 	}
 	mark := s.PinTempMark()
 	if err := s.PinTemp(obj, val); err != nil {
 		s.UnpinTemp(mark)
 		return err
 	}
-	t.RawSetInt(s, idx, val)
+	err := t.RawSetInt(s, idx, val)
 	s.UnpinTemp(mark)
-	return s.ConsumeMemErr()
+	return err
 }
 
 // --- Shared metamethod chain walkers (used by host/stdlib and yieldable VM opcodes) ---
@@ -197,7 +194,7 @@ func (s *State) walkIndexChain(obj, key Value) indexStep {
 type newIndexKind uint8
 
 const (
-	newIndexDone    newIndexKind = iota // existing slot updated in place (caller checks ConsumeMemErr)
+	newIndexDone    newIndexKind = iota // existing slot updated in place (caller checks consumeMemErr)
 	newIndexRawSet                      // insert absent key into target table (no __newindex)
 	newIndexCallTM                      // invoke fnTM(fnObj, key, val)
 	newIndexTypeErr                     // errObj is a non-table lacking __newindex (errAt0 iff loop == 0)
@@ -249,7 +246,7 @@ func (s *State) walkNewIndexChain(obj, key, val, firstTM Value) newIndexStep {
 				if key.IsInt() {
 					idx, ok = key.Int(), true
 				} else {
-					idx, ok = FloatToIntExact(key.Float())
+					idx, ok = floatToIntExact(key.Float())
 				}
 				if ok && idx >= 1 && uint64(idx-1) < uint64(t.arrLen) {
 					return newIndexStep{target: t, kind: newIndexRawSet}
@@ -388,48 +385,42 @@ func (s *State) tableGetInt(obj Value, idx int64) (Value, error) {
 // finishGet implements PUC-Rio lvm.c:luaV_finishget for non-yieldable host and stdlib reads.
 // Callers must already have checked the raw fast path when obj.IsTable().
 func (s *State) finishGet(obj, key Value) (Value, error) {
+	v, _, err := s.finishGetStep(obj, key, false)
+	return v, err
+}
+
+func (s *State) finishGetStep(obj, key Value, rootedObj bool) (Value, bool, error) {
 	step := s.walkIndexChain(obj, key)
 	switch step.kind {
 	case indexResolved:
-		return step.val, nil
+		return step.val, false, nil
 	case indexCallTM:
-		// Keep original receiver, forwarding target, and key rooted across the metamethod call
-		// (matching PUC-Rio lapi.c:707-742 where the caller's stack slot remains live).
-		mark := s.PinTempMark()
-		var err error
-		if step.fnObj != obj {
-			err = s.PinTemp(step.fnTM, obj, step.fnObj, key)
-		} else {
-			err = s.PinTemp(step.fnTM, obj, key)
+		if rootedObj {
+			res, cerr := s.call1Unprotected2(step.fnTM, step.fnObj, key)
+			return res, true, cerr
 		}
-		if err != nil {
-			s.UnpinTemp(mark)
-			return NilValue(), err
+		// Keep caller operands rooted across the metamethod call (matching PUC-Rio
+		// lapi.c:707-742) without extending the lifetime of weak forwarding targets
+		// (step.fnObj) or step.fnTM past frame entry.
+		mark, ok := s.tryPinCallOperands(obj, key)
+		if !ok {
+			var err error
+			mark, err = s.pinCallOperandsSlow(step.fnTM, step.fnObj, obj, key, NilValue())
+			if err != nil {
+				return NilValue(), false, err
+			}
 		}
 		res, cerr := s.call1Unprotected2(step.fnTM, step.fnObj, key)
 		s.UnpinTemp(mark)
-		return res, cerr
+		return res, true, cerr
 	case indexTypeErr:
-		return NilValue(), s.nativeRunError(s.cur(), fmt.Sprintf("attempt to index a %s value", s.vmObjTypeName(step.errObj)))
+		return NilValue(), false, s.nativeRunError(s.cur(), fmt.Sprintf("attempt to index a %s value", s.vmObjTypeName(step.errObj)))
 	default:
-		return NilValue(), s.nativeRunError(s.cur(), "'__index' chain too long; possible loop")
+		return NilValue(), false, s.nativeRunError(s.cur(), "'__index' chain too long; possible loop")
 	}
 }
 
 // --- Normal (metamethod-aware) assignment: lua_settable / lua_setfield / lua_seti ---
-
-func (s *State) tableSet(obj, key, val Value) error {
-	if obj.IsTable() {
-		t := s.asTable(obj)
-		if t.trySetExisting(s, key, val) {
-			return s.ConsumeMemErr()
-		}
-		if !t.hasMeta() {
-			return s.rawSetPinned(obj, t, key, val)
-		}
-	}
-	return s.finishSet(obj, key, val)
-}
 
 type tableStrSetMode uint8
 
@@ -519,64 +510,118 @@ func (s *State) tableSetField(obj Value, key string, val Value) error {
 	return s.tableSetStr(obj, ls, val)
 }
 
-func (s *State) tableSetInt(obj Value, idx int64, val Value) error {
-	if obj.IsTable() {
-		t := s.asTable(obj)
-		if t.trySetExistingInt(s, idx, val) {
-			return s.ConsumeMemErr()
-		}
-		if !t.hasMeta() {
-			return s.rawSetIntPinned(obj, t, idx, val)
-		}
-	}
-	return s.finishSet(obj, IntValue(idx), val)
-}
+type setRootMode uint8
+
+const (
+	setRootHost   setRootMode = iota // pin caller operands (obj, key, val) across Lua __newindex
+	setRootFrame                     // obj and val already live in active frameNative slots (sort popSet, insert final write)
+	setRootExpose                    // obj lives in active frameNative; expose val at exposeTh.top across __newindex / errors
+)
 
 // finishSet implements PUC-Rio lvm.c:luaV_finishset for non-yieldable host and stdlib writes.
 // Callers must already have attempted an existing-key update when obj.IsTable().
 func (s *State) finishSet(obj, key, val Value) error {
+	_, err := s.finishSetStep(obj, key, val, nil, setRootHost)
+	return err
+}
+
+// finishSetStep executes finishSet and reports whether a Lua __newindex metamethod
+// was invoked. Operand rooting follows mode: setRootHost pins caller operands via
+// tryPinCallOperands / pinCallOperandsSlow; setRootFrame relies on existing frameNative
+// slots; setRootExpose exposes val at exposeTh.top across Lua __newindex calls and
+// before type/loop errors (matching PUC-Rio lapi.c:908-923 lua_seti), popping only
+// on clean return.
+func (s *State) finishSetStep(obj, key, val Value, exposeTh *Thread, mode setRootMode) (bool, error) {
 	step := s.walkNewIndexChain(obj, key, val, NilValue())
 	switch step.kind {
 	case newIndexDone:
-		return s.ConsumeMemErr()
+		return false, s.consumeMemErr()
 	case newIndexRawSet:
+		if !s.allocCanFail() && key.IsInt() {
+			return false, step.target.RawSetInt(s, key.Int(), val)
+		}
 		// Anchor target table (possibly fetched from a weak metatable, lvm.c:328-346) plus
 		// original receiver, key, and val across RawSet / emergency GC.
 		targetVal := TableValue(step.target)
 		if targetVal == obj {
-			return s.rawSetPinned(obj, step.target, key, val)
+			return false, s.rawSetPinned(obj, step.target, key, val)
 		}
 		mark := s.PinTempMark()
 		if err := s.PinTemp(obj, targetVal, key, val); err != nil {
 			s.UnpinTemp(mark)
-			return err
+			return false, err
 		}
 		err := step.target.RawSet(s, key, val)
 		s.UnpinTemp(mark)
-		if err != nil {
-			_ = s.ConsumeMemErr()
-			return err
-		}
-		return s.ConsumeMemErr()
+		return false, err
 	case newIndexCallTM:
-		mark := s.PinTempMark()
-		var err error
-		if step.fnObj != obj {
-			err = s.PinTemp(step.fnTM, obj, step.fnObj, key, val)
-		} else {
-			err = s.PinTemp(step.fnTM, obj, key, val)
-		}
-		if err != nil {
+		switch mode {
+		case setRootFrame:
+			return true, s.callUnprotected3(step.fnTM, step.fnObj, key, val)
+		case setRootExpose:
+			var slot int
+			if exposeTh.top < exposeTh.stackLen {
+				slot = exposeTh.top
+				exposeTh.stackSlice(s.arena)[slot] = val
+				exposeTh.top = slot + 1
+				exposeTh.noteStack(slot + 1)
+			} else {
+				// Protect transient dispatch targets and operands across stack growth
+				// inside pushNativeSlot, then release before entering the Lua callback
+				// so active Lua references govern their lifetime (lvm.c:356-360).
+				mark := s.PinTempMark()
+				if err := s.PinTemp(step.fnTM, step.fnObj, key, val); err != nil {
+					s.UnpinTemp(mark)
+					return true, err
+				}
+				var err error
+				slot, err = pushNativeSlot(s, exposeTh, val, NilValue())
+				s.UnpinTemp(mark)
+				if err != nil {
+					return true, err
+				}
+			}
+			cerr := s.callUnprotected3(step.fnTM, step.fnObj, key, val)
+			if cerr == nil {
+				popNativeSlot(s, exposeTh, slot, val)
+			}
+			return true, cerr
+		default:
+			mark, ok := s.tryPinCallOperands(obj, key)
+			if ok && val.IsGCObject() {
+				if int(s.tempRoots.len) < len(s.tempRoots.inline) {
+					s.tempRoots.inline[s.tempRoots.len] = val.Ref()
+					s.tempRoots.len++
+				} else {
+					s.tempRoots.len = int32(mark)
+					ok = false
+				}
+			}
+			if !ok {
+				var err error
+				mark, err = s.pinCallOperandsSlow(step.fnTM, step.fnObj, obj, key, val)
+				if err != nil {
+					return true, err
+				}
+			}
+			cerr := s.callUnprotected3(step.fnTM, step.fnObj, key, val)
 			s.UnpinTemp(mark)
-			return err
+			return true, cerr
 		}
-		cerr := s.callUnprotected3(step.fnTM, step.fnObj, key, val)
-		s.UnpinTemp(mark)
-		return cerr
 	case newIndexTypeErr:
-		return s.nativeRunError(s.cur(), fmt.Sprintf("attempt to index a %s value", s.vmObjTypeName(step.errObj)))
+		if mode == setRootExpose {
+			if _, err := pushNativeSlot(s, exposeTh, val, step.errObj); err != nil {
+				return true, err
+			}
+		}
+		return false, s.nativeRunError(s.cur(), fmt.Sprintf("attempt to index a %s value", s.vmObjTypeName(step.errObj)))
 	default:
-		return s.nativeRunError(s.cur(), "'__newindex' chain too long; possible loop")
+		if mode == setRootExpose {
+			if _, err := pushNativeSlot(s, exposeTh, val, NilValue()); err != nil {
+				return true, err
+			}
+		}
+		return false, s.nativeRunError(s.cur(), "'__newindex' chain too long; possible loop")
 	}
 }
 
@@ -601,9 +646,9 @@ func rawArith(op ArithOp, a, b Value) (Value, bool, error) {
 		case ArithBXor:
 			return IntValue(i1 ^ i2), true, nil
 		case ArithShl:
-			return IntValue(ShiftLeft(i1, i2)), true, nil
+			return IntValue(shiftLeft(i1, i2)), true, nil
 		case ArithShr:
-			return IntValue(ShiftRight(i1, i2)), true, nil
+			return IntValue(shiftRight(i1, i2)), true, nil
 		default: // ArithBNot
 			return IntValue(^i1), true, nil
 		}
@@ -618,7 +663,7 @@ func rawArith(op ArithOp, a, b Value) (Value, bool, error) {
 		}
 		return FloatValue(math.Pow(f1, f2)), true, nil
 	default:
-		if BothInt(a, b) {
+		if bothInt(a, b) {
 			i1, i2 := a.Int(), b.Int()
 			switch op {
 			case ArithAdd:
@@ -628,17 +673,17 @@ func rawArith(op ArithOp, a, b Value) (Value, bool, error) {
 			case ArithMul:
 				return IntValue(i1 * i2), true, nil
 			case ArithMod:
-				r, err := IntMod(i1, i2)
+				r, err := intMod(i1, i2)
 				return IntValue(r), true, err
 			case ArithIDiv:
-				r, err := IntDiv(i1, i2)
+				r, err := intDiv(i1, i2)
 				return IntValue(r), true, err
 			default: // ArithUnm
 				return IntValue(-i1), true, nil
 			}
 		}
 		if a.IsNumber() && b.IsNumber() {
-			f1, f2 := a.NumFloat(), b.NumFloat()
+			f1, f2 := a.numFloat(), b.numFloat()
 			switch op {
 			case ArithAdd:
 				return FloatValue(f1 + f2), true, nil
@@ -647,7 +692,7 @@ func rawArith(op ArithOp, a, b Value) (Value, bool, error) {
 			case ArithMul:
 				return FloatValue(f1 * f2), true, nil
 			case ArithMod:
-				return FloatValue(FloatMod(f1, f2)), true, nil
+				return FloatValue(floatMod(f1, f2)), true, nil
 			case ArithIDiv:
 				return FloatValue(math.Floor(f1 / f2)), true, nil
 			default: // ArithUnm
@@ -681,7 +726,7 @@ func (s *State) arith(op ArithOp, a, b Value) (Value, error) {
 
 // --- Comparison: lua_compare / luaV_equalobj / luaV_lessthan / luaV_lessequal ---
 
-func (s *State) equalValues(a, b Value) (bool, error) {
+func (s *State) equalValuesMode(a, b Value, rooted bool) (bool, error) {
 	if s.RawEqual(a, b) {
 		return true, nil
 	}
@@ -691,7 +736,15 @@ func (s *State) equalValues(a, b Value) (bool, error) {
 			tm = s.getTMByObj(b, TMEq)
 		}
 		if !tm.IsNil() {
-			res, err := s.call1Meta2(tm, a, b)
+			var (
+				res Value
+				err error
+			)
+			if rooted {
+				res, err = s.call1Unprotected2(tm, a, b)
+			} else {
+				res, err = s.call1Meta2(tm, a, b)
+			}
 			if err != nil {
 				return false, err
 			}
@@ -701,8 +754,12 @@ func (s *State) equalValues(a, b Value) (bool, error) {
 	return false, nil
 }
 
-// callOrderTM mirrors PUC-Rio ltm.c:luaT_callorderTM (no __le -> __lt fallback in Lua 5.5).
-func (s *State) callOrderTM(a, b Value, event TM) (bool, error) {
+func (s *State) equalValues(a, b Value) (bool, error) {
+	return s.equalValuesMode(a, b, false)
+}
+
+// callOrderTMMode mirrors PUC-Rio ltm.c:luaT_callorderTM (no __le -> __lt fallback in Lua 5.5).
+func (s *State) callOrderTMMode(a, b Value, event TM, rooted bool) (bool, error) {
 	tm := s.getTMByObj(a, event)
 	if tm.IsNil() {
 		tm = s.getTMByObj(b, event)
@@ -710,47 +767,63 @@ func (s *State) callOrderTM(a, b Value, event TM) (bool, error) {
 	if tm.IsNil() {
 		return false, s.compareError(a, b)
 	}
-	res, err := s.call1Meta2(tm, a, b)
+	var (
+		res Value
+		err error
+	)
+	if rooted {
+		res, err = s.call1Unprotected2(tm, a, b)
+	} else {
+		res, err = s.call1Meta2(tm, a, b)
+	}
 	if err != nil {
 		return false, err
 	}
 	return !res.IsFalsy(), nil
 }
 
-func (s *State) lessThan(a, b Value) (bool, error) {
+func (s *State) callOrderTM(a, b Value, event TM) (bool, error) {
+	return s.callOrderTMMode(a, b, event, false)
+}
+
+func (s *State) lessThanMode(a, b Value, rooted bool) (bool, error) {
 	if a.IsString() && b.IsString() {
 		return s.strVal(a) < s.strVal(b), nil
 	}
-	if BothInt(a, b) {
+	if bothInt(a, b) {
 		return a.Int() < b.Int(), nil
 	}
-	if BothFloat(a, b) {
+	if bothFloat(a, b) {
 		return a.Float() < b.Float(), nil
 	}
 	if a.IsInt() && b.IsFloat() {
-		return LTIntFloat(a.Int(), b.Float()), nil
+		return ltIntFloat(a.Int(), b.Float()), nil
 	}
 	if a.IsFloat() && b.IsInt() {
-		return LTFloatInt(a.Float(), b.Int()), nil
+		return ltFloatInt(a.Float(), b.Int()), nil
 	}
-	return s.callOrderTM(a, b, TMLt)
+	return s.callOrderTMMode(a, b, TMLt, rooted)
+}
+
+func (s *State) lessThan(a, b Value) (bool, error) {
+	return s.lessThanMode(a, b, false)
 }
 
 func (s *State) lessEqual(a, b Value) (bool, error) {
 	if a.IsString() && b.IsString() {
 		return s.strVal(a) <= s.strVal(b), nil
 	}
-	if BothInt(a, b) {
+	if bothInt(a, b) {
 		return a.Int() <= b.Int(), nil
 	}
-	if BothFloat(a, b) {
+	if bothFloat(a, b) {
 		return a.Float() <= b.Float(), nil
 	}
 	if a.IsInt() && b.IsFloat() {
-		return LEIntFloat(a.Int(), b.Float()), nil
+		return leIntFloat(a.Int(), b.Float()), nil
 	}
 	if a.IsFloat() && b.IsInt() {
-		return LEFloatInt(a.Float(), b.Int()), nil
+		return leFloatInt(a.Float(), b.Int()), nil
 	}
 	return s.callOrderTM(a, b, TMLe)
 }
@@ -985,7 +1058,7 @@ func (s *State) concat(vals []Value) (Value, error) {
 
 // --- Length: lua_len / luaV_objlen and luaL_len ---
 
-func (s *State) objLen(v Value) (Value, error) {
+func (s *State) objLenMode(v Value, rooted bool) (Value, error) {
 	if v.IsString() {
 		return IntValue(int64(s.asString(v).Len)), nil
 	}
@@ -995,42 +1068,126 @@ func (s *State) objLen(v Value) (Value, error) {
 			return IntValue(t.Len(s)), nil
 		}
 		if tm := s.getTM(t.Metatable(s), TMLen); !tm.IsNil() {
+			if rooted {
+				return s.call1Unprotected2(tm, v, v)
+			}
 			return s.call1Meta2(tm, v, v)
 		}
 		return IntValue(t.Len(s)), nil
 	}
 	if tm := s.getTMByObj(v, TMLen); !tm.IsNil() {
+		if rooted {
+			return s.call1Unprotected2(tm, v, v)
+		}
 		return s.call1Meta2(tm, v, v)
 	}
 	return NilValue(), fmt.Errorf("attempt to get length of a %s value", s.vmObjTypeName(v))
 }
 
-func (s *State) tableLen(v Value) (int64, error) {
-	res, err := s.objLen(v)
+func (s *State) objLen(v Value) (Value, error) {
+	return s.objLenMode(v, false)
+}
+
+func (s *State) tableLenMode(v Value, rooted bool) (int64, error) {
+	if v.IsTable() {
+		if t := s.asTable(v); !t.hasMeta() {
+			return t.Len(s), nil
+		}
+	}
+	res, err := s.objLenMode(v, rooted)
 	if err != nil {
 		return 0, err
 	}
 	n, ok := s.ToInteger(res)
 	if !ok {
+		if rooted {
+			if _, err := pushNativeSlot(s, s.cur(), res, NilValue()); err != nil {
+				return 0, err
+			}
+		}
 		return 0, fmt.Errorf("object length is not an integer")
 	}
 	return n, nil
 }
 
+func (s *State) tableLen(v Value) (int64, error) {
+	return s.tableLenMode(v, false)
+}
+
 // --- Public host-boundary value operations on *State ---
+
+//go:noinline
+func (s *State) hostGetTableSlow(obj, key Value) (Value, error) {
+	b := s.enterHostBoundary()
+	v, err := s.finishGet(obj, key)
+	if err != nil {
+		return NilValue(), b.fail(s, err)
+	}
+	b.restore()
+	return v, nil
+}
+
+//go:noinline
+func (s *State) finishHostPendingErr() error {
+	b := s.enterHostBoundary()
+	return b.fail(s, s.consumeMemErrSlow())
+}
+
+//go:noinline
+func (s *State) hostSetTableSlow(obj, key, val Value) error {
+	b := s.enterHostBoundary()
+	var err error
+	if obj.IsTable() {
+		t := s.asTable(obj)
+		if !t.hasMeta() {
+			err = s.rawSetPinned(obj, t, key, val)
+		} else {
+			err = s.finishSet(obj, key, val)
+		}
+	} else {
+		err = s.finishSet(obj, key, val)
+	}
+	if err != nil {
+		return b.fail(s, err)
+	}
+	b.restore()
+	return nil
+}
+
+//go:noinline
+func (s *State) hostSetIndexSlow(obj Value, idx int64, val Value) error {
+	b := s.enterHostBoundary()
+	var err error
+	if obj.IsTable() {
+		t := s.asTable(obj)
+		if !t.hasMeta() {
+			err = s.rawSetIntPinned(obj, t, idx, val)
+		} else {
+			err = s.finishSet(obj, IntValue(idx), val)
+		}
+	} else {
+		err = s.finishSet(obj, IntValue(idx), val)
+	}
+	if err != nil {
+		return b.fail(s, err)
+	}
+	b.restore()
+	return nil
+}
 
 // GetTable evaluates obj[key] honoring `__index` metamethods (matching PUC-Rio lua_gettable).
 func (s *State) GetTable(obj, key Value) (Value, error) {
 	if s.IsClosed() {
 		return NilValue(), ErrStateClosed
 	}
-	b := s.enterHostBoundary()
-	v, err := s.tableGet(obj, key)
-	if err != nil {
-		return NilValue(), b.fail(s, err)
+	if obj.IsTable() {
+		t := s.asTable(obj)
+		v := t.RawGet(s, key)
+		if !v.IsNil() || !t.hasMeta() {
+			return v, nil
+		}
 	}
-	b.restore()
-	return v, nil
+	return s.hostGetTableSlow(obj, key)
 }
 
 // GetField evaluates obj[key] honoring `__index` metamethods (matching PUC-Rio lua_getfield).
@@ -1052,13 +1209,14 @@ func (s *State) GetIndex(obj Value, idx int64) (Value, error) {
 	if s.IsClosed() {
 		return NilValue(), ErrStateClosed
 	}
-	b := s.enterHostBoundary()
-	v, err := s.tableGetInt(obj, idx)
-	if err != nil {
-		return NilValue(), b.fail(s, err)
+	if obj.IsTable() {
+		t := s.asTable(obj)
+		v := t.RawGetInt(s, idx)
+		if !v.IsNil() || !t.hasMeta() {
+			return v, nil
+		}
 	}
-	b.restore()
-	return v, nil
+	return s.hostGetTableSlow(obj, IntValue(idx))
 }
 
 // SetTable assigns obj[key] = val honoring `__newindex` metamethods (matching PUC-Rio lua_settable).
@@ -1066,12 +1224,13 @@ func (s *State) SetTable(obj, key, val Value) error {
 	if s.IsClosed() {
 		return ErrStateClosed
 	}
-	b := s.enterHostBoundary()
-	if err := s.tableSet(obj, key, val); err != nil {
-		return b.fail(s, err)
+	if obj.IsTable() && s.asTable(obj).trySetExisting(s, key, val) {
+		if !s.memExceeded && !s.closeSelfPending {
+			return nil
+		}
+		return s.finishHostPendingErr()
 	}
-	b.restore()
-	return nil
+	return s.hostSetTableSlow(obj, key, val)
 }
 
 // SetField assigns obj[key] = val honoring `__newindex` metamethods (matching PUC-Rio lua_setfield).
@@ -1092,12 +1251,13 @@ func (s *State) SetIndex(obj Value, idx int64, val Value) error {
 	if s.IsClosed() {
 		return ErrStateClosed
 	}
-	b := s.enterHostBoundary()
-	if err := s.tableSetInt(obj, idx, val); err != nil {
-		return b.fail(s, err)
+	if obj.IsTable() && s.asTable(obj).trySetExistingInt(s, idx, val) {
+		if !s.memExceeded && !s.closeSelfPending {
+			return nil
+		}
+		return s.finishHostPendingErr()
 	}
-	b.restore()
-	return nil
+	return s.hostSetIndexSlow(obj, idx, val)
 }
 
 // Arith performs the Lua 5.5.1 arithmetic or bitwise operation op on a and b honoring metamethods

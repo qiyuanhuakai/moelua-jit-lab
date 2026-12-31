@@ -163,7 +163,7 @@ func (f *jitFunc) arrKindDrifted(s *State, cl *Closure, bp *boundProto, regs *[2
 			if uv == nil {
 				continue
 			}
-			v := uv.Get(s)
+			v := uv.get(s)
 			if !v.IsTable() {
 				continue
 			}

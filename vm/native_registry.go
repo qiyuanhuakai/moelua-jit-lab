@@ -17,12 +17,12 @@ const (
 type nativeRegistry struct {
 	entries        []*NativeFunc
 	byFunc         map[*NativeFunc]uint32
-	assertIdx      uint32
-	setMetaIdx     uint32
-	pcallIdx       uint32
-	strByteIdx     uint32
-	strSubIdx      uint32
 	ownedBytes     uint32 // exact State-owned metadata bytes (0 when shared with a Template)
+	assertIdx      uint16
+	setMetaIdx     uint16
+	pcallIdx       uint16
+	strByteIdx     uint16
+	strSubIdx      uint16
 	sqrtIdx        uint16
 	absIdx         uint16
 	maxIdx         uint16
@@ -111,27 +111,27 @@ func (r *nativeRegistry) commitRegister(nf *NativeFunc, plan nativeRegPlan) uint
 			r.floorIdx = uint16(idx)
 		}
 	case intrPCall:
-		if r.pcallIdx == 0 {
-			r.pcallIdx = idx
+		if r.pcallIdx == 0 && idx <= 0xffff {
+			r.pcallIdx = uint16(idx)
 		}
 	case intrStringByte:
-		if r.strByteIdx == 0 {
-			r.strByteIdx = idx
+		if r.strByteIdx == 0 && idx <= 0xffff {
+			r.strByteIdx = uint16(idx)
 		}
 	case intrStringSub:
-		if r.strSubIdx == 0 {
-			r.strSubIdx = idx
+		if r.strSubIdx == 0 && idx <= 0xffff {
+			r.strSubIdx = uint16(idx)
 		}
 	case intrStringChar:
 		if r.strCharIdx == 0 && idx <= 0xffff {
 			r.strCharIdx = uint16(idx)
 		}
 	}
-	if nf == stdBaseAssert {
-		r.assertIdx = idx
+	if nf == stdBaseAssert && idx <= 0xffff {
+		r.assertIdx = uint16(idx)
 	}
-	if nf == stdBaseSetMetatable {
-		r.setMetaIdx = idx
+	if nf == stdBaseSetMetatable && idx <= 0xffff {
+		r.setMetaIdx = uint16(idx)
 	}
 	if nf == stdBaseError && idx <= 0xffff {
 		r.errorIdx = uint16(idx)

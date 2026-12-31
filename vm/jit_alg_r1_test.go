@@ -14,11 +14,8 @@ import (
 
 func runWithAlgFlags(t *testing.T, src string, jitOn bool, flags ir.AlgFlags) (string, ir.AlgReport) {
 	t.Helper()
-	s := vm.NewState()
+	s := vm.NewTestState()
 	defer s.Close()
-	if err := s.OpenLibs(vm.LibAll); err != nil {
-		t.Fatalf("OpenLibs: %v", err)
-	}
 	s.SetJITEnabled(jitOn)
 	if jitOn {
 		s.SetJITAlgFlags(flags)

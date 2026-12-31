@@ -145,14 +145,11 @@ return tostring(s)
 				t.Fatalf("compile: %v", err)
 			}
 			run := func(jit bool, flags ir.AlgFlags) string {
-				s := NewState()
+				s := NewTestState()
 				defer s.Close()
 				s.SetJITEnabled(jit)
 				if jit {
 					s.SetJITAlgFlags(flags)
-				}
-				if err := s.OpenLibs(LibAll); err != nil {
-					t.Fatalf("OpenLibs: %v", err)
 				}
 				cl, err := s.loadProto(p, false, NilValue(), false)
 				if err != nil {

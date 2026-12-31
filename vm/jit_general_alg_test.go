@@ -19,7 +19,7 @@ func runWithAlgMode(t *testing.T, name, src, alg string) (string, ir.AlgReport) 
 	if err != nil {
 		t.Fatalf("%s compile: %v", name, err)
 	}
-	s := vm.NewState()
+	s := vm.NewTestState()
 	defer s.Close()
 	s.SetJITEnabled(true)
 	s.SetJITAlgFlags(ir.ParseAlgFlags(alg, false))

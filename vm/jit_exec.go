@@ -359,17 +359,17 @@ func (s *State) runJIT(th *Thread, entryDepth int) error {
 	ctx.absIdx = uint32(s.natives.absIdx)
 	ctx.floorIdx = uint32(s.natives.floorIdx)
 	ctx.maxIdx = uint32(s.natives.maxIdx)
-	ctx.assertIdx = s.natives.assertIdx
-	ctx.setMetaIdx = s.natives.setMetaIdx
-	ctx.pcallIdx = s.natives.pcallIdx
+	ctx.assertIdx = uint32(s.natives.assertIdx)
+	ctx.setMetaIdx = uint32(s.natives.setMetaIdx)
+	ctx.pcallIdx = uint32(s.natives.pcallIdx)
 	ctx.errorIdx = uint32(s.natives.errorIdx)
 	if noErr := s.intern.fixedErrorString("<no error object>"); noErr != nil {
 		nv := StringValue(noErr)
 		ctx.noErrStrBits = nv.bits
 		ctx.noErrStrTag = nv.tag
 	}
-	ctx.strByteIdx = s.natives.strByteIdx
-	ctx.strSubIdx = s.natives.strSubIdx
+	ctx.strByteIdx = uint32(s.natives.strByteIdx)
+	ctx.strSubIdx = uint32(s.natives.strSubIdx)
 	ctx.strCharIdx = uint32(s.natives.strCharIdx)
 	ctx.selectIdx = s.nativeSelectIdx()
 	s.populateJITToStringGuard(&ctx)
@@ -688,7 +688,7 @@ reloadFrame:
 			if w.C() == 1 && w.B() >= 2 && !w.K() &&
 				ipc+1 < len(jf.pcEntries) && w.A()+1 < len(regs) &&
 				th.hookMask == 0 && !th.inHook && !th.suppressHook &&
-				s.natives.assertIdx != 0 && fn == staticNativeValue(s.natives.assertIdx) {
+				s.natives.assertIdx != 0 && fn == staticNativeValue(uint32(s.natives.assertIdx)) {
 				if arg := regs[w.A()+1]; arg.tag != tagNil && arg.tag != tagFalse {
 					ctx.pc = int64(ipc + 1)
 					ctx.entryPC = jf.pcEntries[ipc+1]
@@ -710,7 +710,7 @@ reloadFrame:
 				ipc+1 < len(jf.pcEntries) && w.A() < len(regs)-3 &&
 				th.hookMask == 0 && !th.inHook && !th.suppressHook &&
 				s.memLimit == 0 && !s.allocCanFail() && !s.gcNeedsStep() &&
-				s.natives.strSubIdx != 0 && fn == staticNativeValue(s.natives.strSubIdx) &&
+				s.natives.strSubIdx != 0 && fn == staticNativeValue(uint32(s.natives.strSubIdx)) &&
 				s.tryFastStringSub(th, &ev, w, regs) {
 				pagesPtr := uintptr(unsafe.Pointer(unsafe.SliceData(s.arena.PagePtrs())))
 				ctx.pagePtrs = pagesPtr
@@ -890,7 +890,7 @@ reloadFrame:
 		if w.Op() == bytecode.OP_CALL && (w.B() == 2 || w.B() == 3) && w.C() >= 1 && w.C() <= 3 &&
 			jf != nil && ipc+1 < len(jf.pcEntries) &&
 			s.natives.pcallIdx != 0 && s.natives.errorIdx != 0 &&
-			regs[w.A()] == staticNativeValue(s.natives.pcallIdx) &&
+			regs[w.A()] == staticNativeValue(uint32(s.natives.pcallIdx)) &&
 			regs[w.A()+1] == staticNativeValue(uint32(s.natives.errorIdx)) &&
 			s.memLimit == 0 && !s.allocCanFail() && !s.gcNeedsStep() &&
 			th.hookMask == 0 && !th.inHook && !th.suppressHook && th.errFuncSlot == 0 &&
@@ -1303,7 +1303,7 @@ func (s *State) tryFastPCallError(th *Thread, ev *frameEnv, ipc int, w bytecode.
 	regs = windowIn(th.stackSlice(s.arena), ev.base)
 	nret := cArg - 1
 	if nret >= 1 {
-		regs[a] = FalseValue()
+		regs[a] = BoolValue(false)
 	}
 	if nret >= 2 {
 		regs[a+1] = s.normalizeErrVal(errVal)
@@ -1408,17 +1408,17 @@ func (s *State) callSortCompJIT(th *Thread, c *sortJITCache, fn, a, b Value) (bo
 		c.ctx.sqrtIdx = uint32(s.natives.sqrtIdx)
 		c.ctx.absIdx = uint32(s.natives.absIdx)
 		c.ctx.maxIdx = uint32(s.natives.maxIdx)
-		c.ctx.assertIdx = s.natives.assertIdx
-		c.ctx.setMetaIdx = s.natives.setMetaIdx
-		c.ctx.pcallIdx = s.natives.pcallIdx
+		c.ctx.assertIdx = uint32(s.natives.assertIdx)
+		c.ctx.setMetaIdx = uint32(s.natives.setMetaIdx)
+		c.ctx.pcallIdx = uint32(s.natives.pcallIdx)
 		c.ctx.errorIdx = uint32(s.natives.errorIdx)
 		if noErr := s.intern.fixedErrorString("<no error object>"); noErr != nil {
 			nv := StringValue(noErr)
 			c.ctx.noErrStrBits = nv.bits
 			c.ctx.noErrStrTag = nv.tag
 		}
-		c.ctx.strByteIdx = s.natives.strByteIdx
-		c.ctx.strSubIdx = s.natives.strSubIdx
+		c.ctx.strByteIdx = uint32(s.natives.strByteIdx)
+		c.ctx.strSubIdx = uint32(s.natives.strSubIdx)
 		c.ctx.strCharIdx = uint32(s.natives.strCharIdx)
 		c.ctx.selectIdx = s.nativeSelectIdx()
 		s.populateJITToStringGuard(&c.ctx)
@@ -1601,125 +1601,125 @@ func (s *State) stepJITUncompiled(th *Thread, ev *frameEnv, ipc int, w bytecode.
 		regs[a] = regs[uint8(w>>bytecode.PosB)]
 		return pc, false, false, nil
 	case bytecode.OP_LOADI:
-		regs[a].SetInt(int64(w.SBx()))
+		regs[a].setInt(int64(w.SBx()))
 		return pc, false, false, nil
 	case bytecode.OP_LOADF:
-		regs[a].SetFloat(float64(w.SBx()))
+		regs[a].setFloat(float64(w.SBx()))
 		return pc, false, false, nil
 	case bytecode.OP_LOADK:
 		regs[a] = ev.consts[w.Bx()]
 		return pc, false, false, nil
 	case bytecode.OP_LOADFALSE:
-		regs[a].SetBool(false)
+		regs[a].setBool(false)
 		return pc, false, false, nil
 	case bytecode.OP_LFALSESKIP:
-		regs[a].SetBool(false)
+		regs[a].setBool(false)
 		return pc + 1, false, false, nil
 	case bytecode.OP_LOADTRUE:
-		regs[a].SetBool(true)
+		regs[a].setBool(true)
 		return pc, false, false, nil
 	case bytecode.OP_LOADNIL:
 		b := int(uint8(w >> bytecode.PosB))
 		for i := 0; i <= b; i++ {
-			regs[uint8(int(a)+i)].SetNil()
+			regs[uint8(int(a)+i)].setNil()
 		}
 		return pc, false, false, nil
 	case bytecode.OP_ADDI:
 		rb := regs[uint8(w>>bytecode.PosB)]
 		sc := int64(w.SC())
 		if rb.IsInt() {
-			regs[a].SetInt(rb.Int() + sc)
+			regs[a].setInt(rb.Int() + sc)
 			return pc + 1, false, false, nil
 		}
 		if rb.IsFloat() {
-			regs[a].SetFloat(rb.Float() + float64(sc))
+			regs[a].setFloat(rb.Float() + float64(sc))
 			return pc + 1, false, false, nil
 		}
 		return pc, false, false, nil
 	case bytecode.OP_ADDK:
 		rb, kc := regs[uint8(w>>bytecode.PosB)], ev.consts[uint8(w>>bytecode.PosC)]
-		if BothInt(rb, kc) {
-			regs[a].SetInt(rb.Int() + kc.Int())
+		if bothInt(rb, kc) {
+			regs[a].setInt(rb.Int() + kc.Int())
 			return pc + 1, false, false, nil
 		}
-		if BothFloat(rb, kc) {
-			regs[a].SetFloat(rb.Float() + kc.Float())
+		if bothFloat(rb, kc) {
+			regs[a].setFloat(rb.Float() + kc.Float())
 			return pc + 1, false, false, nil
 		}
 	case bytecode.OP_SUBK:
 		rb, kc := regs[uint8(w>>bytecode.PosB)], ev.consts[uint8(w>>bytecode.PosC)]
-		if BothInt(rb, kc) {
-			regs[a].SetInt(rb.Int() - kc.Int())
+		if bothInt(rb, kc) {
+			regs[a].setInt(rb.Int() - kc.Int())
 			return pc + 1, false, false, nil
 		}
-		if BothFloat(rb, kc) {
-			regs[a].SetFloat(rb.Float() - kc.Float())
+		if bothFloat(rb, kc) {
+			regs[a].setFloat(rb.Float() - kc.Float())
 			return pc + 1, false, false, nil
 		}
 	case bytecode.OP_MULK:
 		rb, kc := regs[uint8(w>>bytecode.PosB)], ev.consts[uint8(w>>bytecode.PosC)]
-		if BothInt(rb, kc) {
-			regs[a].SetInt(rb.Int() * kc.Int())
+		if bothInt(rb, kc) {
+			regs[a].setInt(rb.Int() * kc.Int())
 			return pc + 1, false, false, nil
 		}
-		if BothFloat(rb, kc) {
-			regs[a].SetFloat(rb.Float() * kc.Float())
+		if bothFloat(rb, kc) {
+			regs[a].setFloat(rb.Float() * kc.Float())
 			return pc + 1, false, false, nil
 		}
 	case bytecode.OP_ADD:
 		rb, rc := regs[uint8(w>>bytecode.PosB)], regs[uint8(w>>bytecode.PosC)]
-		if BothInt(rb, rc) {
-			regs[a].SetInt(rb.Int() + rc.Int())
+		if bothInt(rb, rc) {
+			regs[a].setInt(rb.Int() + rc.Int())
 			return pc + 1, false, false, nil
 		}
-		if BothFloat(rb, rc) {
-			regs[a].SetFloat(rb.Float() + rc.Float())
+		if bothFloat(rb, rc) {
+			regs[a].setFloat(rb.Float() + rc.Float())
 			return pc + 1, false, false, nil
 		}
 	case bytecode.OP_SUB:
 		rb, rc := regs[uint8(w>>bytecode.PosB)], regs[uint8(w>>bytecode.PosC)]
-		if BothInt(rb, rc) {
-			regs[a].SetInt(rb.Int() - rc.Int())
+		if bothInt(rb, rc) {
+			regs[a].setInt(rb.Int() - rc.Int())
 			return pc + 1, false, false, nil
 		}
-		if BothFloat(rb, rc) {
-			regs[a].SetFloat(rb.Float() - rc.Float())
+		if bothFloat(rb, rc) {
+			regs[a].setFloat(rb.Float() - rc.Float())
 			return pc + 1, false, false, nil
 		}
 	case bytecode.OP_MUL:
 		rb, rc := regs[uint8(w>>bytecode.PosB)], regs[uint8(w>>bytecode.PosC)]
-		if BothInt(rb, rc) {
-			regs[a].SetInt(rb.Int() * rc.Int())
+		if bothInt(rb, rc) {
+			regs[a].setInt(rb.Int() * rc.Int())
 			return pc + 1, false, false, nil
 		}
-		if BothFloat(rb, rc) {
-			regs[a].SetFloat(rb.Float() * rc.Float())
+		if bothFloat(rb, rc) {
+			regs[a].setFloat(rb.Float() * rc.Float())
 			return pc + 1, false, false, nil
 		}
 	case bytecode.OP_UNM:
 		rb := regs[uint8(w>>bytecode.PosB)]
 		if rb.IsInt() {
-			regs[a].SetInt(-rb.Int())
+			regs[a].setInt(-rb.Int())
 			return pc, false, false, nil
 		}
 		if rb.IsFloat() {
-			regs[a].SetFloat(-rb.Float())
+			regs[a].setFloat(-rb.Float())
 			return pc, false, false, nil
 		}
 	case bytecode.OP_NOT:
-		regs[a].SetBool(regs[uint8(w>>bytecode.PosB)].IsFalsy())
+		regs[a].setBool(regs[uint8(w>>bytecode.PosB)].IsFalsy())
 		return pc, false, false, nil
 	case bytecode.OP_JMP:
 		return pc + w.SJ(), false, false, nil
 	case bytecode.OP_LT:
 		ra, rb := regs[a], regs[uint8(w>>bytecode.PosB)]
-		if BothInt(ra, rb) {
+		if bothInt(ra, rb) {
 			if (ra.Int() < rb.Int()) != w.K() {
 				return pc + 1, false, false, nil
 			}
 			return pc + 1 + ev.insns.at(pc).SJ(), false, false, nil
 		}
-		if BothFloat(ra, rb) {
+		if bothFloat(ra, rb) {
 			if (ra.Float() < rb.Float()) != w.K() {
 				return pc + 1, false, false, nil
 			}
@@ -1727,13 +1727,13 @@ func (s *State) stepJITUncompiled(th *Thread, ev *frameEnv, ipc int, w bytecode.
 		}
 	case bytecode.OP_LE:
 		ra, rb := regs[a], regs[uint8(w>>bytecode.PosB)]
-		if BothInt(ra, rb) {
+		if bothInt(ra, rb) {
 			if (ra.Int() <= rb.Int()) != w.K() {
 				return pc + 1, false, false, nil
 			}
 			return pc + 1 + ev.insns.at(pc).SJ(), false, false, nil
 		}
-		if BothFloat(ra, rb) {
+		if bothFloat(ra, rb) {
 			if (ra.Float() <= rb.Float()) != w.K() {
 				return pc + 1, false, false, nil
 			}
@@ -1825,8 +1825,8 @@ func (s *State) stepJITUncompiled(th *Thread, ev *frameEnv, ipc int, w bytecode.
 			if regs[a].IsInt() && regs[a+2].IsInt() {
 				cnt := uint64(regs[a].Int())
 				if cnt > 0 {
-					regs[a].SetInt(int64(cnt - 1))
-					regs[a+2].SetInt(regs[a+2].Int() + regs[a+1].Int())
+					regs[a].setInt(int64(cnt - 1))
+					regs[a+2].setInt(regs[a+2].Int() + regs[a+1].Int())
 					pc -= w.Bx()
 				}
 			}
@@ -1837,7 +1837,7 @@ func (s *State) stepJITUncompiled(th *Thread, ev *frameEnv, ipc int, w bytecode.
 			idx := regs[a+2].Float() + step
 			lim := regs[a].Float()
 			if (step > 0 && idx <= lim) || (step <= 0 && idx >= lim) {
-				regs[a+2].SetFloat(idx)
+				regs[a+2].setFloat(idx)
 				pc -= w.Bx()
 			}
 		}

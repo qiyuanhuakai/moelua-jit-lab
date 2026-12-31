@@ -117,7 +117,7 @@ return "PASS"
 }
 
 func TestICTailSetMetaKeepsLiveShapesAndCollectsDeadProto(t *testing.T) {
-	s := NewState()
+	s := NewTestState()
 	s.SetJITEnabled(true)
 	defer s.Close()
 

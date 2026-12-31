@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -352,6 +353,9 @@ func TestPublicAPINilAndPostCloseSafety(t *testing.T) {
 	nilState.Close()
 	nilState.SetOutput(nil)
 	nilState.SetErrorOutput(nil)
+	nilState.SetWarnings(true)
+	nilState.SetWarnFunc(func(string, bool) {})
+	nilState.Warning("ignored", false)
 	nilState.SetMemoryLimit(100)
 	nilState.CollectGarbage()
 	if err := nilState.AddFS(nil); !errors.Is(err, moelua.ErrStateClosed) {
@@ -378,7 +382,7 @@ func TestPublicAPINilAndPostCloseSafety(t *testing.T) {
 	if v, err := nilState.NewString("x"); !v.IsNil() || !errors.Is(err, moelua.ErrStateClosed) {
 		t.Fatalf("String on nil state: %v, %v", v, err)
 	}
-	if v, err := nilState.NewUserdata(1); !v.IsNil() || !errors.Is(err, moelua.ErrStateClosed) {
+	if v, err := nilState.NewUserdata(1, 0); !v.IsNil() || !errors.Is(err, moelua.ErrStateClosed) {
 		t.Fatalf("NewUserdata on nil state: %v, %v", v, err)
 	}
 	if v, err := nilState.NewTable(0, 0); v != nil || !errors.Is(err, moelua.ErrStateClosed) {
@@ -427,6 +431,9 @@ func TestPublicAPINilAndPostCloseSafety(t *testing.T) {
 	}
 	s.Close()
 	s.Close() // idempotent
+	s.SetWarnings(true)
+	s.SetWarnFunc(func(string, bool) { t.Fatalf("WarnFunc must not run after Close") })
+	s.Warning("ignored", false)
 	if h2, err := s.Pin(moelua.Int(1)); h2 != nil || !errors.Is(err, moelua.ErrStateClosed) {
 		t.Fatalf("Pin on closed State = (%v, %v), want (nil, ErrStateClosed)", h2, err)
 	}
@@ -633,7 +640,7 @@ func TestMetatablesAndTypedUserdata(t *testing.T) {
 	}
 	nilUD, err := s.NewUserdataWithMeta(nil, mt)
 	mustOK(t, err)
-	noMetaNilUD, err := s.NewUserdata(nil)
+	noMetaNilUD, err := s.NewUserdata(nil, 0)
 	mustOK(t, err)
 	typedNilUD, err := s.NewUserdataWithMeta((*counter)(nil), mt)
 	mustOK(t, err)
@@ -764,13 +771,13 @@ func TestUserdataUVLightTokenAndGC(t *testing.T) {
 		s := mustNewState(t)
 		defer s.Close()
 
-		u0, err := s.NewUserdataUV("zero", 0)
+		u0, err := s.NewUserdata("zero", 0)
 		mustOK(t, err)
 		if _, ok := s.GetUserValue(u0, 1); ok || s.SetUserValue(u0, 1, moelua.Int(1)) {
 			t.Fatal("0-uvalue userdata must reject index 1")
 		}
 
-		u, err := s.NewUserdataUV("multi", 3)
+		u, err := s.NewUserdata("multi", 3)
 		mustOK(t, err)
 		mustOK(t, s.SetGlobal("U", u))
 		for _, bad := range []int{-1, 0, 4} {
@@ -880,7 +887,7 @@ func TestUserdataUVLightTokenAndGC(t *testing.T) {
 			_, err := s.SetGCMode(tc.mode)
 			mustOK(t, err)
 
-			cur, err := s.NewUserdataUV("root", 1)
+			cur, err := s.NewUserdata("root", 1)
 			mustOK(t, err)
 			mustOK(t, s.SetGlobal("CHAIN", cur))
 			leaf, err := s.NewTable(0, 1)
@@ -906,7 +913,7 @@ func TestUserdataUVLightTokenAndGC(t *testing.T) {
 			mustOK(t, s.SetMetatable(cur, mt))
 
 			for range 4 {
-				next, err := s.NewUserdataUV(nil, 1)
+				next, err := s.NewUserdata(nil, 1)
 				mustOK(t, err)
 				if !s.SetUserValue(next, 1, cur) {
 					t.Fatal("SetUserValue(chain) failed")
@@ -928,9 +935,9 @@ func TestUserdataUVLightTokenAndGC(t *testing.T) {
 				const slots = 8192
 				res.failSizeOnce = slots * 16
 				res.failSizeHits = 0
-				uv, err := s.NewUserdataUV("retry-ok", slots)
+				uv, err := s.NewUserdata("retry-ok", slots)
 				if err != nil || !s.SetUserValue(uv, slots, moelua.Int(88)) {
-					t.Fatalf("1x deny NewUserdataUV retry failed: err=%v", err)
+					t.Fatalf("1x deny NewUserdata retry failed: err=%v", err)
 				}
 				if got, ok := s.GetUserValue(uv, slots); !ok || got.Int() != 88 {
 					t.Fatalf("1x deny last slot = (%v, %v), want (88, true)", got, ok)
@@ -940,8 +947,8 @@ func TestUserdataUVLightTokenAndGC(t *testing.T) {
 				before := s.MemoryStats()
 				res.failSizeOnce = 0
 				res.failAfter = res.attempts + 1
-				if v, err := s.NewUserdataUV("deny-2x", slots); err == nil || !v.IsNil() {
-					t.Fatalf("2x deny NewUserdataUV unexpectedly succeeded: v=%v err=%v", v, err)
+				if v, err := s.NewUserdata("deny-2x", slots); err == nil || !v.IsNil() {
+					t.Fatalf("2x deny NewUserdata unexpectedly succeeded: v=%v err=%v", v, err)
 				}
 				after := s.MemoryStats()
 				res.failAfter = 0
@@ -956,7 +963,7 @@ func TestUserdataUVLightTokenAndGC(t *testing.T) {
 	// 3. Template cloning isolates multi-uvalue userdata & light userdata across concurrent clones.
 	t.Run("template_concurrent_clones", func(t *testing.T) {
 		tmpl, err := moelua.NewTemplate(func(s *moelua.State) error {
-			u, err := s.NewUserdataUV("shared-immutable", 2)
+			u, err := s.NewUserdata("shared-immutable", 2)
 			if err != nil {
 				return err
 			}
@@ -1591,9 +1598,13 @@ func TestGoClosureUpvalues(t *testing.T) {
 }
 
 func TestStreamingPublicAPI(t *testing.T) {
-	// 1. CompileReader + Chunk.DumpTo + LoadChunkReader round-trip.
-	src := "\xef\xbb\xbf#!/usr/bin/env lua\nreturn 6 * 7\n"
-	ch, err := moelua.CompileReader("@stream_api.lua", strings.NewReader(src))
+	// 1. CompileReader + Chunk.DumpTo + LoadChunkReader round-trip (memory stream does not strip BOM/#).
+	fileSrc := "\xef\xbb\xbf#!/usr/bin/env lua\nreturn debug.getinfo(1).currentline, 6 * 7\n"
+	memSrc := "return 6 * 7\n"
+	if _, err := moelua.CompileReader("@stream_api.lua", strings.NewReader(fileSrc)); err == nil {
+		t.Fatalf("expected CompileReader on memory stream to reject BOM/shebang")
+	}
+	ch, err := moelua.CompileReader("@stream_api.lua", strings.NewReader(memSrc))
 	if err != nil {
 		t.Fatalf("CompileReader failed: %v", err)
 	}
@@ -1626,15 +1637,21 @@ func TestStreamingPublicAPI(t *testing.T) {
 		t.Fatalf("DoReader large source under 128KiB memLimit failed: res=%v err=%v", resMem, err)
 	}
 
-	// 3. State.DoFile streams text (with BOM/shebang) and binary files.
+	// 3. State.DoFile streams text (stripping BOM + single '#' line while preserving line 2) and binary files.
 	dir := t.TempDir()
 	textPath := filepath.Join(dir, "script.lua")
-	if err := os.WriteFile(textPath, []byte(src), 0o600); err != nil {
+	if err := os.WriteFile(textPath, []byte(fileSrc), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	resText, err := s.DoFile(textPath)
-	if err != nil || len(resText) != 1 || resText[0].Int() != 42 {
+	if err != nil || len(resText) != 2 || resText[0].Int() != 2 || resText[1].Int() != 42 {
 		t.Fatalf("DoFile(text) failed: res=%v err=%v", resText, err)
+	}
+	if err := os.WriteFile(textPath, []byte("#1\n#2\nreturn 1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.LoadFile(textPath); err == nil || !strings.Contains(err.Error(), ":2:") {
+		t.Fatalf("LoadFile(two '#' lines) expected line-2 error, got %v", err)
 	}
 	binPath := filepath.Join(dir, "script.luac")
 	if err := os.WriteFile(binPath, binBuf.Bytes(), 0o600); err != nil {
@@ -1643,6 +1660,13 @@ func TestStreamingPublicAPI(t *testing.T) {
 	resBin, err := s.DoFile(binPath)
 	if err != nil || len(resBin) != 1 || resBin[0].Int() != 42 {
 		t.Fatalf("DoFile(binary) failed: res=%v err=%v", resBin, err)
+	}
+	if err := os.WriteFile(binPath, append([]byte("\xef\xbb\xbf#!\r\n"), binBuf.Bytes()...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resBinHdr, err := s.DoFile(binPath, moelua.WithLoadMode("b"))
+	if err != nil || len(resBinHdr) != 1 || resBinHdr[0].Int() != 42 {
+		t.Fatalf("DoFile(BOM+shebang+binary) failed: res=%v err=%v", resBinHdr, err)
 	}
 }
 
@@ -2501,6 +2525,215 @@ func TestConvCheckFormatAndPrintBilling(t *testing.T) {
 			} else if kind, ok := moelua.ErrorKindOf(err); !ok || kind != moelua.ErrorMemory {
 				t.Fatalf("print(%v) err = %v (kind=%v ok=%v), want ErrorMemory", val.Type(), err, kind, ok)
 			}
+		}
+	})
+}
+
+func TestWarning(t *testing.T) {
+	type frag struct {
+		msg    string
+		toCont bool
+	}
+
+	// 1. Go Warning / SetWarnings share the 3-state default handler with Lua warn(),
+	// including trailing-@on recovery from warnfoff, NUL truncation, and WithErrorOutput(nil).
+	t.Run("go_lua_shared_state_and_nil_output", func(t *testing.T) {
+		var buf bytes.Buffer
+		s := mustNewState(t, moelua.WithErrorOutput(&buf))
+		defer s.Close()
+
+		s.Warning("go:", true)
+		if _, err := s.DoString(`
+			warn("lua", "!")
+			warn("@off")
+			warn("@on", "YYY", "@on")
+			warn("back")
+			warn("@off\0tail")
+			warn("silenced_by_nul_off")
+			warn("\0@on")
+		`); err != nil {
+			t.Fatal(err)
+		}
+		s.Warning("still_off", false)
+		s.SetWarnings(true)
+		s.Warning("re", true)
+		s.Warning("enabled\x00drop", false)
+		s.SetWarnings(false)
+		s.Warning("off_again", false)
+		s.Warning("@on", false)
+		s.Warning("final", false)
+
+		want := "Lua warning: go:lua!\nLua warning: back\nLua warning: reenabled\nLua warning: final\n"
+		if got := buf.String(); got != want {
+			t.Fatalf("default warning output mismatch:\ngot:\n%q\nwant:\n%q", got, want)
+		}
+
+		// WithWarnings(false) starts OFF; WithErrorOutput(nil) silences output while advancing state.
+		var buf2 bytes.Buffer
+		s2 := mustNewState(t, moelua.WithWarnings(false), moelua.WithErrorOutput(nil))
+		defer s2.Close()
+		s2.Warning("muted_off", false)
+		s2.Warning("@on", false)
+		s2.Warning("muted_partial", true)
+		s2.Warning("muted_end", false)
+		s2.SetErrorOutput(&buf2)
+		s2.Warning("visible_fresh", false)
+		if got := buf2.String(); got != "Lua warning: visible_fresh\n" {
+			t.Fatalf("nil errOut state transition mismatch: %q", got)
+		}
+	})
+
+	// 2. Custom WarnFunc receives raw fragments, supports mid-warning switching and SetWarnFunc(nil)
+	// restoration, isolates borrowed external strings, preserves __gc 5-fragment ordering and GC
+	// context, and stops cleanly on reentrant Close().
+	t.Run("custom_warn_func_and_gc_finalizer_errors", func(t *testing.T) {
+		var got, switched []frag
+		var s *moelua.State
+		s = mustNewState(t, moelua.WithWarnings(false), moelua.WithWarnFunc(func(msg string, toCont bool) {
+			got = append(got, frag{msg, toCont})
+			if msg == "switch" {
+				s.SetWarnFunc(func(m string, c bool) {
+					switched = append(switched, frag{m, c})
+				})
+			}
+		}))
+		defer s.Close()
+
+		if _, err := s.DoString(`
+			warn("@off")
+			warn("p1", 42, "p3")
+			assert(not pcall(warn, "never", {}))
+			warn("switch", "next", "last")
+		`); err != nil {
+			t.Fatal(err)
+		}
+		wantGot := []frag{
+			{"@off", false},
+			{"p1", true}, {"42", true}, {"p3", false},
+			{"switch", true},
+		}
+		wantSwitched := []frag{{"next", true}, {"last", false}}
+		if !slices.Equal(got, wantGot) || !slices.Equal(switched, wantSwitched) {
+			t.Fatalf("handler fragments mismatch: got=%v switched=%v", got, switched)
+		}
+
+		// SetWarnFunc(nil) restores default handler preserving WithWarnings(false).
+		var defBuf bytes.Buffer
+		s.SetErrorOutput(&defBuf)
+		s.SetWarnFunc(nil)
+		s.Warning("still_off_default", false)
+		s.SetWarnings(true)
+		s.Warning("default_restored", false)
+		if defBuf.String() != "Lua warning: default_restored\n" {
+			t.Fatalf("SetWarnFunc(nil) restore mismatch: %q", defBuf.String())
+		}
+
+		// __gc finalizer errors emit 5 fragments during GC and Close(), and external string
+		// fragments remain intact after backing mutation on release.
+		var gcFrags []frag
+		s.SetWarnFunc(func(msg string, toCont bool) {
+			gcFrags = append(gcFrags, frag{msg, toCont})
+		})
+		extVal, err := s.NewExternalString([]byte("ext-warn"), func(b []byte) { copy(b, "MUTATED!") })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetGlobal("EXT_W", extVal); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.DoString(`
+			warn(EXT_W)
+			EXT_W = nil
+			do
+				local a = setmetatable({}, {__gc = function() error("gc_boom", 0) end})
+				local b = setmetatable({}, {__gc = function() error({}) end})
+				a, b = nil, nil
+			end
+			collectgarbage()
+			keep_close = setmetatable({}, {__gc = function() error("close_boom", 0) end})
+		`); err != nil {
+			t.Fatal(err)
+		}
+		s.Close()
+
+		wantSeq := []frag{
+			{"ext-warn", false},
+			{"error in ", true}, {"__gc", true}, {" (", true}, {"error object is not a string", true}, {")", false},
+			{"error in ", true}, {"__gc", true}, {" (", true}, {"gc_boom", true}, {")", false},
+			{"error in ", true}, {"__gc", true}, {" (", true}, {"close_boom", true}, {")", false},
+		}
+		if !slices.Equal(gcFrags, wantSeq) {
+			t.Fatalf("__gc warning fragments mismatch:\ngot:  %v\nwant: %v", gcFrags, wantSeq)
+		}
+
+		// Reentrant Close() inside WarnFunc stops multi-arg warn() cleanly with ErrStateClosed.
+		var closeFrags []string
+		var sClose *moelua.State
+		sClose = mustNewState(t, moelua.WithWarnFunc(func(msg string, _ bool) {
+			closeFrags = append(closeFrags, msg)
+			sClose.Close()
+		}))
+		if _, err := sClose.DoString(`warn("stop", "never")`); !errors.Is(err, moelua.ErrStateClosed) {
+			t.Fatalf("reentrant Close in WarnFunc: err=%v, want ErrStateClosed", err)
+		}
+		if !slices.Equal(closeFrags, []string{"stop"}) {
+			t.Fatalf("reentrant Close emitted extra fragments: %v", closeFrags)
+		}
+	})
+
+	// 3. Template inherits normalized setup warnMode, drops setup WarnFunc, and isolates clones.
+	t.Run("template_clone_isolation", func(t *testing.T) {
+		var setupFrags []string
+		tmpl, err := moelua.NewTemplate(func(s *moelua.State) error {
+			s.Warning("during_setup", false)
+			s.SetWarnings(false)
+			return nil
+		}, moelua.WithWarnFunc(func(msg string, _ bool) {
+			setupFrags = append(setupFrags, msg)
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(setupFrags, []string{"during_setup"}) {
+			t.Fatalf("setup WarnFunc mismatch: %v", setupFrags)
+		}
+
+		var b1, b2 bytes.Buffer
+		c1, err := tmpl.NewState(moelua.WithErrorOutput(&b1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c1.Close()
+		c2, err := tmpl.NewState(moelua.WithErrorOutput(&b2), moelua.WithWarnings(true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c2.Close()
+
+		c1.Warning("off_in_c1", false)
+		c1.SetWarnings(true)
+		c1.Warning("on_in_c1", false)
+		c2.Warning("on_in_c2", false)
+		if len(setupFrags) != 1 || b1.String() != "Lua warning: on_in_c1\n" || b2.String() != "Lua warning: on_in_c2\n" {
+			t.Fatalf("clone isolation mismatch: setup=%v b1=%q b2=%q", setupFrags, b1.String(), b2.String())
+		}
+
+		tmplCont, err := moelua.NewTemplate(func(s *moelua.State) error {
+			s.Warning("unterminated", true)
+			return nil
+		}, moelua.WithErrorOutput(nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var bCont bytes.Buffer
+		cCont, err := tmplCont.NewState(moelua.WithErrorOutput(&bCont))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cCont.Close()
+		cCont.Warning("clean_start", false)
+		if bCont.String() != "Lua warning: clean_start\n" {
+			t.Fatalf("template cont normalization mismatch: %q", bCont.String())
 		}
 	})
 }

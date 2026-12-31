@@ -15,9 +15,8 @@ func TestPutGenericArrAtSetsMayHaveNilFlag(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s compile: %v", name, err)
 		}
-		s := NewState()
+		s := NewTestState()
 		defer s.Close()
-		s.OpenLibs(LibAll)
 		s.SetJITEnabled(true)
 		cl, err := s.Load(p)
 		if err != nil {
@@ -47,7 +46,7 @@ func TestPutGenericArrAtSetsMayHaveNilFlag(t *testing.T) {
 	// High int hash keys forced into arrGeneric on growth.
 	check("high_hash_keys_to_arr", `local t = {10, 20}; t[9] = "hi"; t[10] = "hj"; t[11] = "hk"; t[12] = "hl"; return t`)
 	// Direct putGenericArrAt with nil value.
-	s := NewState()
+	s := NewTestState()
 	defer s.Close()
 	tbl, err := s.NewTable(4, 0)
 	if err != nil {
