@@ -10,8 +10,8 @@
 
 `moelua-jit-lab` 是基于 [`yuchanns/moelua`](https://github.com/yuchanns/moelua) 的 JIT 编译器与运行时优化研究分支。上游提供纯 Go（`CGO_ENABLED=0`）Lua 5.5.1 实现、Plan 9 直接线索解释器、可选原生 ARM64/AMD64 JIT，以及基于每 `State` 无扫描 Arena 与 Lua 5.5.1 GC 的运行时。
 
-- **当前版本**：**`v0.3.23`**（`c194857`），已同步上游 [`yuchanns/moelua`](https://github.com/yuchanns/moelua) **`4f8d5cd`**（`v0.2.0-alpha.3` + README 基准图更新）。
-- **补丁历史**：**60 项基础补丁**（`v0.3.8`：`01–20`、`22–61`）+ **135 个增量提交**（`p62`–`v0.3.23`），详见 **[`PATCHES.md`](PATCHES.md)**。
+- **当前版本**：**`v0.3.24`**，已同步上游 [`yuchanns/moelua`](https://github.com/yuchanns/moelua) **`4f8d5cd`**（`v0.2.0-alpha.3` + README 基准图更新）。
+- **补丁历史**：按时间顺序汇总全部 **211 项补丁**（`1`–`211`，覆盖 `v0.3.8`–`v0.3.24`），详见 **[`PATCHES.md`](PATCHES.md)**。
 - **优化原则**：严格从 SSA 数据依赖、控制流、类型、数学不变量与副作用证明推导优化，禁止依赖基准名称、变量名称、脚本哈希或特定测试常量；无法证明等价时安全回退至原有执行路径。
 
 ### 核心优化
@@ -36,10 +36,11 @@
 - **算术与浮点代码生成**：x86-64 标量 reg-reg `MOVSD → MOVAPD`（打破保留高 64 位造成的假依赖停顿）、`XORPD; CVTSI2SDQ` 假依赖消除、纯高延迟内层浮点归约 4× 展开（保持左结合 IEEE-754 顺序）、Granlund-Montgomery 魔数常量 `OpModI`、精确浮点 `OP_MODK`（`< 2^52`）及 `OP_POWK` 快路径。
 - **字符串、循环与编译开销**：字符串 SSA 操作与 `string.byte(string.sub(s,k,k))` / `string.char(table.unpack(...))` 融合、泛化双层嵌套 `for`/`while`（精确去优化）、递减内层循环轮询提升、`sync.Pool` `Assembler` 缓冲池与紧凑标签/补丁表，以及 `ir.Feedback` 跨检查复用。
 
-#### 3. 运行时、OOP、表、GC 与零分配嵌入
+#### 3. 运行时、OOP、表、GC、冷启动与零分配嵌入
 
 - **表与 OOP**：预塑形 `NEWTABLE` 快路径扩至 `1..8` 字段、内联 `arrGeneric` `nil` 写入（`tblFlagMayHaveNil`）与追加 `BarrierBack`、连续 `GETFIELD`/`SETFIELD` 复用 `*Table`、`OP_SELF + OP_CALL/TAILCALL` 融合、2 项 PIC 快路径、`OpLenTable`、内联 `__index` 代理链遍历，以及受守卫纯 `pcall` / `pcall(error)` / `setmetatable` / `math.max` / `select` / `tostring` 快路径。
 - **GC 与 Arena**：耗尽头页内联摘除（`nextAvail != 0` 与 `nextAvail == 0`）、`sweepListStep` 延迟批量摘链、`gcTraverseTable` 非白色内联快路径，以及内联 `Collector.BarrierBack`。
+- **冷启动、内存与精简 CLI（`v0.3.24`）**：`NewOneShotStateWithLibs` 单 `State` 直接构建、零闭包 `CollectorHooks` 接口、紧凑字典标准库表（消除一次性模块 `Shape`）、`moeluanojit` 构建剥离 JIT/PGO 依赖、`math/rand/v2` 替代 `crypto/rand` 初始化随机盐，以及无外部依赖非交互入口 `cmd/moelua-slim` 与复用 `Template` 的批处理执行器 `cmd/moelua-batch`。
 - **排序与 Go 嵌入**：无分支 NaN 池化 11 位 `radixSortFloat64Checked`（`>= 512`，小数组/含 NaN/受限模式回退至上游 Lua 5.5 `auxsort`）、纯严格 `OP_LT` 比较器快路径，以及零额外分配 `Call0` / `Call1Int` / `Call1Float` / `CallInto` 宿主调用接口。
 
 ### 基准测试（`v0.3.23` vs 上游 `4f8d5cd` & PUC Lua 5.5.1）
@@ -65,9 +66,10 @@
 - **Go 测试套件**：`go test -count=1 ./...`（含 `LUA55_TESTES`）**15/15 包通过**（含上游 `load_dump_test.go`、warning 状态机测试、`proxy_shape_sort_test.go`、`TestRunIsNotBig`、`TestGeneratedInterpFresh`，以及全部 7 项 `sizeof(vm.State) <= 880` 测试，当前精确为 **`880 B`**）。
 - **差分模糊测试**：`TestJITDifferentialFuzzAndMissedOpts` 通过 **454 项 / 0 差异**（对拍 PUC Lua 5.5.1，**`R1..R7` 全活跃**，`off`/`dry` 发射为 `0`）。
 - **历史审计回归（5 模式对拍 PUC Lua 5.5.1）**：`audit-v0317` `104 × 5 = 520` 次（**0 差异**）、`audit-v0314/edge` `41 × 5 = 205` 次（**0 差异**）、`audit-v038/pcall` `9 × 5 = 45` 次（**0 差异**）。
+- **正确性审计修复（`v0.3.24`）**：修复 FP `SetVar` 寄存器合并覆写活跃值、周期性算法计划（`AlgR7`/`matchPredPeriodicAdd`/`matchPeriodicStrByte`）吞没未匹配 `n%0` 异常、ARM64 不可编码 `ORRImm 0x50` 与 `emitTblSetOOBHelper` 跨 `BLR` 丢失 `X30`/`X5`/`X8`/`X9`、ARM64 `PeriodicSeq` 溢出上限、`findUnusedFusedCmpConst`/`matchSpilledArrIntSwap` 的 `BatchPoll` 使用守卫、`vm/table.go` 全部 `arrGeneric` `nil` 写入缺失 `tblFlagMayHaveNil`，以及 `tryFastStringChar*`/`tryFastStringSub`/`tryFastTableUnpack` 栈顶与高水位维护；全部回归均通过 PUC Lua 5.5.1 对拍与跨平台 ARM64 蹦床自测（`vm/jit_arm64_trampoline_test.go`）。
 - **构建标签与零分配调用**：`windows/amd64` 与 `linux/arm64` `go vet` 全通过；`moeluanojit`、`moeluafloatnil`、`moeluafaithful`、`moeluaregcheck` 4 个构建标签 `go build` 全通过；`BenchmarkGoEmbedZeroAllocCall` 5 项全部 **`0 B/op, 0 allocs/op`**。
 - **Lab 检查**：`build_check.py` **16/16**；`emit_check.py` **128/128**。
-- **ARM64 边界声明**：`GOOS=linux GOARCH=arm64` 仅完成交叉 `go vet`、`go build` 与宿主端发射校验（`emit_check.py 128/128`），**未在真实 ARM64 硬件上原生执行**。
+- **ARM64 边界声明**：`GOOS=linux GOARCH=arm64` 已完成交叉 `go vet`、`go build`、宿主端发射校验（`emit_check.py 128/128`）以及跨平台 ARM64 蹦床自测（`vm/jit_arm64_trampoline_test.go`），**未在真实 ARM64 硬件上原生执行**。
 
 ### 快速开始
 
@@ -111,8 +113,8 @@ GOOS=linux GOARCH=arm64 go vet ./... && GOOS=linux GOARCH=arm64 go build ./...
 
 `moelua-jit-lab` is a JIT compiler and runtime optimization research fork of [`yuchanns/moelua`](https://github.com/yuchanns/moelua), a pure-Go (`CGO_ENABLED=0`) Lua 5.5.1 implementation featuring a Plan 9 direct-threaded interpreter, an optional native ARM64/AMD64 JIT, and per-`State` noscan Arenas with a Lua 5.5.1 GC.
 
-- **Current version**: **`v0.3.23`** (`c194857`), synced with upstream [`yuchanns/moelua`](https://github.com/yuchanns/moelua) **`4f8d5cd`** (`v0.2.0-alpha.3` + README benchmark update).
-- **Patch history**: **60 base patches** (`v0.3.8`: `01–20`, `22–61`) + **135 incremental commits** (`p62`–`v0.3.23`), fully documented in **[`PATCHES.md`](PATCHES.md)**.
+- **Current version**: **`v0.3.24`**, synced with upstream [`yuchanns/moelua`](https://github.com/yuchanns/moelua) **`4f8d5cd`** (`v0.2.0-alpha.3` + README benchmark update).
+- **Patch history**: all **211 patches** in chronological order (`1`–`211`, covering `v0.3.8`–`v0.3.24`), fully documented in **[`PATCHES.md`](PATCHES.md)**.
 - **Design principle**: derive optimizations strictly from SSA data dependencies, control flow, types, mathematical invariants, and side-effect proofs — never from benchmark names, variable names, script hashes, or hard-coded test constants. When equivalence cannot be proved, fall back safely to the original execution path.
 
 ### Key Optimizations
@@ -137,10 +139,11 @@ All algorithmic replacements share a read-only analysis plan (`internal/jit/ir`)
 - **Arithmetic & FP Codegen**: `MOVSD → MOVAPD` for x86-64 scalar reg-reg copies (breaking partial-register upper-lane false dependencies), `XORPD; CVTSI2SDQ` false-dependency break, 4× unrolling for pure high-latency inner-for FP sum reductions (preserving left-associated IEEE-754 order), Granlund-Montgomery magic multiply-high for constant `OpModI`, exact float `OP_MODK` (`< 2^52`), and `OP_POWK` fast paths.
 - **Strings, Loops & Compile Cost**: string SSA ops with `string.byte(string.sub(s,k,k))` and `string.char(table.unpack(...))` fusion, generalized 2-level nested `for`/`while` loops with precise deoptimization, countdown inner-for poll hoisting, `sync.Pool` `Assembler` buffers with compact label/patch tables, and `ir.Feedback` reuse across Tier-2 checks.
 
-#### 3. Runtime, OOP, Table, GC & Embedding Improvements
+#### 3. Runtime, OOP, Table, GC, Cold-Start & Embedding Improvements
 
 - **Tables & OOP**: pre-shaped `NEWTABLE` fast path extended to `1..8` fields, inline `arrGeneric` `nil` writes (`tblFlagMayHaveNil`) with `BarrierBack` on append, consecutive `GETFIELD`/`SETFIELD` `*Table` reuse, `OP_SELF + OP_CALL/TAILCALL` fusion, 2-entry PIC fast path, `OpLenTable`, inline `__index` proxy-chain walk, and guarded pure `pcall` / `pcall(error)` / `setmetatable` / `math.max` / `select` / `tostring` paths.
 - **GC & Arena**: inline exhausted head-page unlink (`nextAvail != 0` and `nextAvail == 0`), deferred `sweepListStep` unlinking, inline non-white fast path in `gcTraverseTable`, and inline `Collector.BarrierBack`.
+- **Cold-Start, Footprint & Slim CLI (`v0.3.24`)**: direct single-State `NewOneShotStateWithLibs`, zero-closure `CollectorHooks` interface, compact dict stdlib tables eliminating one-off module `Shape`s, `moeluanojit` dependency pruning, `math/rand/v2` salt seeding (replacing `crypto/rand`), zero-external-dep non-interactive `cmd/moelua-slim`, and `Template`-reusing `cmd/moelua-batch`.
 - **Sorting & Zero-Alloc Go Embedding**: branchless-NaN pooled 11-bit `radixSortFloat64Checked` (`>= 512`, falling back to upstream Lua 5.5 `auxsort` for small/NaN/guarded paths), pure strict `OP_LT` comparator fast paths, and zero-allocation `Call0` / `Call1Int` / `Call1Float` / `CallInto` host entry points.
 
 ### Benchmarks (`v0.3.23` vs Upstream `4f8d5cd` & PUC Lua 5.5.1)
@@ -166,9 +169,10 @@ Measured on Windows/AMD64 (Intel Core Ultra 9 275HX, pinned logical `CPU 15`, `G
 - **Go test suite**: `go test -count=1 ./...` with `LUA55_TESTES` passes **15/15 packages** (including upstream `load_dump_test.go`, warning state-machine tests, `proxy_shape_sort_test.go`, `TestRunIsNotBig`, `TestGeneratedInterpFresh`, and all 7 `sizeof(vm.State) <= 880` tests at exactly **`880 B`**).
 - **Differential fuzzing**: `TestJITDifferentialFuzzAndMissedOpts` passes **454 cases / 0 mismatches** vs PUC Lua 5.5.1 with **`R1..R7` all active** (and `off`/`dry` emitting `0`).
 - **Audit regression suites (5 modes each vs PUC Lua 5.5.1)**: `audit-v0317` `104 × 5 = 520` runs (**0 mismatches**), `audit-v0314/edge` `41 × 5 = 205` runs (**0 mismatches**), `audit-v038/pcall` `9 × 5 = 45` runs (**0 mismatches**).
+- **Correctness audit fixes (`v0.3.24`)**: fixed FP `SetVar` register coalescing clobbering live coalesced values, periodic shortcut plans (`AlgR7` / `matchPredPeriodicAdd` / `matchPeriodicStrByte`) swallowing unmatched `n%0` errors, ARM64 non-encodable `ORRImm 0x50` and missing `X30`/`X5`/`X8`/`X9` preservation across `BLR` in `emitTblSetOOBHelper`, ARM64 `PeriodicSeq` spill limit, `BatchPoll` use guards in `findUnusedFusedCmpConst`/`matchSpilledArrIntSwap`, missing `tblFlagMayHaveNil` across `vm/table.go` `arrGeneric` `nil` writes, and `th.top`/`noteStack` invariants in `tryFastStringChar*`/`tryFastStringSub`/`tryFastTableUnpack` — all verified against PUC Lua 5.5.1 and cross-platform ARM64 trampoline self-tests (`vm/jit_arm64_trampoline_test.go`).
 - **Build tags & zero-alloc embedding**: `go vet` passes on `windows/amd64` and `linux/arm64`; `go build` passes for `-tags moeluanojit`, `moeluafloatnil`, `moeluafaithful`, and `moeluaregcheck`; `BenchmarkGoEmbedZeroAllocCall` reports **`0 B/op, 0 allocs/op`** across all 5 sub-benchmarks (`Call0` `48.33 ns/op`, `Call1` `48.81 ns/op`, `Call1Int` `49.18 ns/op`, `Call1Float` `48.81 ns/op`, `CallInto` `147.9 ns/op`).
 - **Lab checks**: `build_check.py` **16/16**; `emit_check.py` **128/128**.
-- **ARM64 boundary disclosure**: `GOOS=linux GOARCH=arm64` is verified via cross `go vet`, cross `go build`, and host-side codegen validation (`emit_check.py 128/128`). It has **not** been executed natively on ARM64 hardware.
+- **ARM64 boundary disclosure**: `GOOS=linux GOARCH=arm64` is verified via cross `go vet`, cross `go build`, host-side codegen validation (`emit_check.py 128/128`), and cross-platform ARM64 trampoline self-tests (`vm/jit_arm64_trampoline_test.go`). It has **not** been executed natively on ARM64 hardware.
 
 ### Quick Start
 
@@ -208,7 +212,7 @@ GOOS=linux GOARCH=arm64 go vet ./... && GOOS=linux GOARCH=arm64 go build ./...
 
 ## Documentation / 文档
 
-- [`PATCHES.md`](PATCHES.md): complete catalog of all 60 `v0.3.8` base patches (`01–20`, `22–61`) and all 135 incremental commits (`p62`–`v0.3.23`) / 全部 60 项基础补丁与 135 个增量提交逐项说明。
+- [`PATCHES.md`](PATCHES.md): complete chronological catalog of all 211 patches (`1`–`211`, `v0.3.8`–`v0.3.24`) / 按时间顺序完整汇总全部 211 项补丁（`1`–`211`，`v0.3.8`–`v0.3.24`）。
 - [`docs/benchmarks.md`](docs/benchmarks.md): upstream cross-engine benchmark reference (`Apple M1 Max`, `darwin/arm64`) / 上游跨引擎基准参考数据。
 
 ## Acknowledgements / 致谢
