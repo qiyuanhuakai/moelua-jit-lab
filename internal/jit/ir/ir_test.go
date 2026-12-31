@@ -491,3 +491,75 @@ return bsearch_sum
 		t.Fatalf("expected >= 2 OpSelectI from 2-arm diamond if-conversion, got %d", selects)
 	}
 }
+
+func TestIfConvertBCECondArrStore(t *testing.T) {
+	// Positive case: BCE-proven `if q > v[j] then v[j] = q end` collapses to 1 branchless block.
+	src := `
+local function dp(v, cap, w, val)
+  for j = cap, w, -1 do
+    local q = v[j - w] + val
+    if q > v[j] then
+      v[j] = q
+    end
+  end
+  return v[cap]
+end
+return dp
+`
+	root, err := compiler.Compile("dp_knapsack", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fb := &ir.Feedback{ArrKinds: map[uint8]uint8{0: ir.ArrKindInt}}
+	regs := ir.OptimizeProto(root.Protos[0], fb, 6, 12, 32)
+	if len(regs) == 0 {
+		t.Fatalf("expected dp loop to compile")
+	}
+	for _, r := range regs {
+		if len(r.Blocks) != 1 {
+			t.Fatalf("expected 1 branchless block after BCE cond store if-conversion, got %d", len(r.Blocks))
+		}
+		selCount, bceStoreCount := 0, 0
+		for _, in := range r.Blocks[0].Insts {
+			if in.Dead {
+				continue
+			}
+			if in.Op == ir.OpSelectI {
+				selCount++
+			}
+			if in.Op == ir.OpStoreArrInt && in.BCE {
+				bceStoreCount++
+			}
+		}
+		if selCount != 1 || bceStoreCount != 1 {
+			t.Fatalf("expected 1 OpSelectI and 1 BCE OpStoreArrInt, got sel=%d store=%d", selCount, bceStoreCount)
+		}
+	}
+
+	// Negative case: non-BCE load `d[k]` must NOT be converted to unconditional store.
+	negSrc := `
+local function relax(a, b, d, n)
+  local ch = 0
+  for i = 1, n do
+    local u, k = a[i], b[i]
+    local x = d[u] + 1
+    if x < d[k] then
+      d[k] = x
+    end
+  end
+  return ch
+end
+return relax
+`
+	negRoot, err := compiler.Compile("relax_neg", negSrc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	negFB := &ir.Feedback{ArrKinds: map[uint8]uint8{0: ir.ArrKindInt, 1: ir.ArrKindInt, 2: ir.ArrKindInt}}
+	negRegs := ir.OptimizeProto(negRoot.Protos[0], negFB, 6, 12, 32)
+	for _, r := range negRegs {
+		if len(r.Blocks) == 1 {
+			t.Fatalf("non-BCE conditional array store must NOT be if-converted into 1 block")
+		}
+	}
+}

@@ -574,6 +574,190 @@ func ifConvertPureDiamonds(reg *LoopRegion) bool {
 			}
 		}
 
+		// Case 4: 1-arm BCE-proven conditional int-array store (`if cond then a[j] = q end`)
+		// where parent blk already has a BCE=true OpLoadArrInt(a, j) with no intervening store
+		// to `a`, and the arm has zero OpSetVars (avoids hurting rare-taken multi-effect branches).
+		if tArm < 0 && fArm < 0 {
+			isEmptyBackedge := func(id int) bool {
+				b := reg.Blocks[id]
+				if b == nil || b.Term.Kind != TermBackedge {
+					return false
+				}
+				for k := range b.Insts {
+					if !b.Insts[k].Dead {
+						return false
+					}
+				}
+				return true
+			}
+			tryCondArrStore := func(armID, mergeID int, isTrueArm bool) bool {
+				if !canBeArm(armID, bi) {
+					return false
+				}
+				arm := reg.Blocks[armID]
+				if arm == nil || arm.InnerCopy != nil || arm.Term.PollPC != 0 || arm.Term.BatchPollPC != 0 {
+					return false
+				}
+				var nextTerm Term
+				if arm.Term.Kind == TermJump && arm.Term.Succ[0] == mergeID {
+					if isEmptyBackedge(mergeID) {
+						nextTerm = Term{Kind: TermBackedge, DeoptPC: blk.Term.DeoptPC}
+					} else {
+						nextTerm = Term{Kind: TermJump, Succ: [2]int{mergeID, -1}, DeoptPC: blk.Term.DeoptPC}
+					}
+				} else if arm.Term.Kind == TermBackedge && isEmptyBackedge(mergeID) {
+					nextTerm = Term{Kind: TermBackedge, DeoptPC: blk.Term.DeoptPC}
+				} else {
+					return false
+				}
+				var st *Inst
+				live := 0
+				for k := range arm.Insts {
+					in := &arm.Insts[k]
+					if in.Dead {
+						continue
+					}
+					live++
+					if live > 4 {
+						return false
+					}
+					switch in.Op {
+					case OpConstInt, OpGetVar, OpAddI, OpSubI, OpMulI, OpAddIImm, OpAndI, OpOrI, OpXorI:
+					case OpStoreArrInt:
+						if st != nil || !in.BCE || in.NumArgs != 3 {
+							return false
+						}
+						st = in
+					default:
+						return false
+					}
+				}
+				if st == nil || !noExternalUses(armID, -1) {
+					return false
+				}
+				// Resolve st's index ValID (or LoopVar if loaded via OpGetVar in arm).
+				stIdxVar := int32(-1)
+				for k := range arm.Insts {
+					in := &arm.Insts[k]
+					if !in.Dead && in.ID == st.Args[1] && in.Op == OpGetVar {
+						stIdxVar = in.AuxIdx
+						break
+					}
+				}
+				// Find matching BCE=true OpLoadArrInt(st.Args[0], sameIdx) in blk with no later store to st.Args[0].
+				var oldLD *Inst
+				blkGetVar := make(map[ValID]int32, 8)
+				blkVarClobbered := make(map[int32]bool, 4)
+				for k := range blk.Insts {
+					in := &blk.Insts[k]
+					if in.Dead {
+						continue
+					}
+					if in.Op == OpGetVar {
+						blkGetVar[in.ID] = in.AuxIdx
+					} else if in.Op == OpSetVar {
+						if oldLD != nil && stIdxVar >= 0 && in.AuxIdx == stIdxVar {
+							blkVarClobbered[in.AuxIdx] = true
+						}
+					} else if in.Op == OpStoreArrInt && in.Args[0] == st.Args[0] {
+						oldLD = nil
+					} else if in.Op == OpLoadArrInt && in.BCE && in.Args[0] == st.Args[0] {
+						if in.Args[1] == st.Args[1] {
+							oldLD = in
+						} else if stIdxVar >= 0 {
+							if v, ok := blkGetVar[in.Args[1]]; ok && v == stIdxVar {
+								oldLD = in
+							}
+						}
+					}
+				}
+				if oldLD == nil || (stIdxVar >= 0 && blkVarClobbered[stIdxVar]) {
+					return false
+				}
+				// Speculate pure scalar ops in arm before st, then emit OpSelectI + BCE OpStoreArrInt.
+				blkVarVal := make(map[int32]ValID, 8)
+				for k := range blk.Insts {
+					in := &blk.Insts[k]
+					if in.Dead {
+						continue
+					}
+					if in.Op == OpGetVar {
+						blkVarVal[in.AuxIdx] = in.ID
+					} else if in.Op == OpSetVar && in.NumArgs == 1 {
+						blkVarVal[in.AuxIdx] = in.Args[0]
+					}
+				}
+				valMap := make(map[ValID]ValID, len(arm.Insts))
+				for k := range arm.Insts {
+					in := &arm.Insts[k]
+					if in.Dead || in == st {
+						continue
+					}
+					if in.Op == OpGetVar {
+						if v, ok := blkVarVal[in.AuxIdx]; ok {
+							valMap[in.ID] = v
+						} else {
+							id := reg.newVal()
+							blk.Insts = append(blk.Insts, Inst{
+								ID:       id,
+								Op:       OpGetVar,
+								Type:     reg.Vars[in.AuxIdx].Type,
+								AuxIdx:   in.AuxIdx,
+								UpvalIdx: -1,
+								DeoptPC:  blk.Term.DeoptPC,
+							})
+							blkVarVal[in.AuxIdx] = id
+							valMap[in.ID] = id
+						}
+						continue
+					}
+					cp := *in
+					cp.ID = reg.newVal()
+					for a := 0; a < int(cp.NumArgs); a++ {
+						if mv, ok := valMap[cp.Args[a]]; ok {
+							cp.Args[a] = mv
+						}
+					}
+					blk.Insts = append(blk.Insts, cp)
+					valMap[in.ID] = cp.ID
+				}
+				newVal := st.Args[2]
+				if mv, ok := valMap[newVal]; ok {
+					newVal = mv
+				}
+				tVal, fVal := newVal, oldLD.ID
+				if !isTrueArm {
+					tVal, fVal = oldLD.ID, newVal
+				}
+				selID := reg.newVal()
+				blk.Insts = append(blk.Insts, Inst{
+					ID:       selID,
+					Op:       OpSelectI,
+					Type:     TInt,
+					Args:     [3]ValID{blk.Term.CondVal, tVal, fVal},
+					NumArgs:  3,
+					UpvalIdx: -1,
+					DeoptPC:  blk.Term.DeoptPC,
+				})
+				blk.Insts = append(blk.Insts, Inst{
+					ID:       reg.newVal(),
+					Op:       OpStoreArrInt,
+					Type:     TUnknown,
+					Args:     [3]ValID{oldLD.Args[0], oldLD.Args[1], selID},
+					NumArgs:  3,
+					BCE:      true,
+					UpvalIdx: -1,
+					DeoptPC:  blk.Term.DeoptPC,
+				})
+				blk.Term = nextTerm
+				converted = true
+				return true
+			}
+			if tryCondArrStore(tID, fID, true) || tryCondArrStore(fID, tID, false) {
+				continue
+			}
+		}
+
 		if tArm < 0 && fArm < 0 {
 			continue
 		}
