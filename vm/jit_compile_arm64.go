@@ -4926,9 +4926,11 @@ func (c *a64Baseline) emitSetTabUp(ipc int, w bytecode.Instruction) {
 	c.a.CMPImm(arm64.X1, uint32(tagNil))
 	c.a.BCond(arm64.EQ, c.cold(ipc))
 
+	lOwn := c.a.NewLabel()
+	lDone := c.a.NewLabel()
 	c.a.LDRB(arm64.X5, arm64.X4, jitICKind)
 	c.a.CMPImm(arm64.X5, uint32(icEnvSlot))
-	c.a.BCond(arm64.NE, c.cold(ipc))
+	c.a.BCond(arm64.NE, lOwn)
 	c.a.LDRW(arm64.X6, arm64.X4, jitICHolderRef)
 	c.a.LDRW(arm64.X7, arm64.X2, jitTblSelf)
 	c.a.CMPW(arm64.X6, arm64.X7)
@@ -4961,6 +4963,30 @@ func (c *a64Baseline) emitSetTabUp(ipc int, w bytecode.Instruction) {
 	c.a.Bind(lBarrierOK)
 	c.a.STP(arm64.X0, arm64.X1, arm64.X6, jitHNodeVal)
 	c.a.STRB(arm64.XZR, arm64.X2, jitTblTMFlags)
+	c.a.B(lDone)
+
+	// icOwnSlot fast path for shape-mode table upvalues (e.g. `u.x = u.x + x`).
+	c.a.Bind(lOwn)
+	c.a.CMPImm(arm64.X5, uint32(icOwnSlot))
+	c.a.BCond(arm64.NE, c.cold(ipc))
+	c.a.LDRW(arm64.X6, arm64.X2, jitTblShapeRef)
+	c.a.LDRW(arm64.X7, arm64.X4, jitICShapeRef)
+	c.a.CMPW(arm64.X6, arm64.X7)
+	c.a.BCond(arm64.NE, c.cold(ipc))
+	c.a.LDRW(arm64.X6, arm64.X4, jitICSlot)
+	c.emitTableSlotAddr(arm64.X2, arm64.X6, arm64.X7, arm64.X8)
+	c.a.LDR(arm64.X8, arm64.X7, jitValTag)
+	c.a.CMPImm(arm64.X8, uint32(tagNil))
+	c.a.BCond(arm64.EQ, c.cold(ipc))
+	lOwnBarrierOK := c.a.NewLabel()
+	c.a.SUBImm(arm64.X8, arm64.X1, uint32(tagFirstGC))
+	c.a.CMPImm(arm64.X8, uint32(tagLastGC-tagFirstGC))
+	c.a.BCond(arm64.HI, lOwnBarrierOK)
+	c.a.LDRB(arm64.X8, arm64.X2, jitTblMark)
+	c.branchBitSet(arm64.X8, jitMarkBlackBit, c.cold(ipc))
+	c.a.Bind(lOwnBarrierOK)
+	c.a.STP(arm64.X0, arm64.X1, arm64.X7, 0)
+	c.a.Bind(lDone)
 }
 
 // --- Calls, TailCalls & Returns (Flat Tail-Jump Native-to-Native Dispatch!) ---

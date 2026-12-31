@@ -408,6 +408,45 @@ return "ok"
 	assertTableICParity(t, code)
 }
 
+func TestJITSetTabUpOwnSlotParity(t *testing.T) {
+	code := `
+local maker = function(u)
+  return function(x)
+    u.x = u.x + x
+    return u.x
+  end
+end
+local q = {}
+local total = 0
+for k = 1, 4000 do
+  local f = maker({ x = k % 99 })
+  q[k % 100 + 1] = f
+  total = total + f(k % 7)
+end
+for i = 1, #q do
+  total = total + q[i](i)
+end
+-- GC write barrier test: store newly allocated table into black upvalue table via OP_SETTABUP.
+local holder = { ref = { v = 0 } }
+local setRef = function(t) holder.ref = t end
+collectgarbage("collect")
+for i = 1, 1000 do
+  setRef({ v = i })
+  if i % 50 == 0 then collectgarbage("step", 50) end
+end
+collectgarbage("collect")
+-- __newindex must still fire when own slot becomes nil!
+local niHits = 0
+local mu = setmetatable({ x = 1 }, { __newindex = function() niHits = niHits + 1 end })
+local setM = function(v) mu.x = v end
+for i = 1, 500 do setM(i) end
+mu.x = nil
+for i = 1, 200 do setM(i) end
+return total .. "|" .. holder.ref.v .. "|" .. niHits .. "|" .. tostring(mu.x)
+`
+	assertTableICParity(t, code)
+}
+
 func TestJITTableICStateSize(t *testing.T) {
 	if sz := unsafe.Sizeof(vm.State{}); sz > 880 {
 		t.Fatalf("sizeof(vm.State) = %d > 880", sz)

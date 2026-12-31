@@ -3329,9 +3329,26 @@ func (s *State) coldOpImpl(th *Thread, ev *frameEnv, ipc int, w bytecode.Instruc
 			}
 			key := s.asString(ev.consts[b])
 			if slot, ok := t.trySetExistingStr(s, key, val); ok {
-				if OptimizeEnabled && slot >= 0 && !t.isProto() && !val.IsNil() {
+				if OptimizeEnabled && !t.isProto() && !val.IsNil() {
 					if icSlots := ev.bp.icSlots; uint(pc-1) < uint(len(icSlots)) {
-						icAt(ev.bp.ic, icSlots[pc-1]).setEnvSlotFor(s, t, int32(slot), !t.hasMeta())
+						ic := icAt(ev.bp.ic, icSlots[pc-1])
+						if slot >= 0 {
+							ic.setEnvSlotFor(s, t, int32(slot), !t.hasMeta())
+						} else if t.shapeRef != arena.NullRef {
+							sk := key
+							if !sk.IsShort() {
+								sk = s.lookupExistingShortExt(sk)
+							}
+							if sk != nil {
+								sh := arena.AsSmall[Shape](s.arena, t.shapeRef)
+								if idx := sh.lookup(s, sk); idx >= 0 {
+									if ic.kind == icOwnSlot && ic.shapeRef != t.shapeRef {
+										ic.polySavePrimaryFor(s)
+									}
+									ic.setOwnSlotFor(sh, int32(idx), !t.hasMeta(), false, s.protoEpoch)
+								}
+							}
+						}
 					}
 				}
 				return coldContinue, pc, nil
