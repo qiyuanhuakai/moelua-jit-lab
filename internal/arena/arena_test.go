@@ -333,7 +333,8 @@ func TestProgressiveSlabGrowthAndSpareSafety(t *testing.T) {
 	}
 	a.Free(rBig1)
 	a.Free(rBig2)
-	if a.ActivePages() != 0 || a.BackingBytes() != arena.PageSize {
+	// The cached spare retains its 1-word (2-slot) zeroed bitmap, which BackingBytes counts.
+	if a.ActivePages() != 0 || a.BackingBytes() != arena.PageSize+8 {
 		t.Fatalf("expected 1 cached 64 KiB sparePage after freeing full page: pages=%d backing=%d",
 			a.ActivePages(), a.BackingBytes())
 	}

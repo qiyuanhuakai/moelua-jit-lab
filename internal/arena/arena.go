@@ -336,7 +336,7 @@ type Arena struct {
 	pages      [][]byte
 	pagePtrs   []unsafe.Pointer
 	pageMeta   []pageMeta
-	sparePages [8]smallSpare  // bounded LIFO cache of full 64 KiB pages + zeroed bitmaps (cap 1 when activePages == 0)
+	sparePages [8]smallSpare // bounded LIFO cache of full 64 KiB pages + zeroed bitmaps (cap min(8, max(1, activePages/2)); 1 when activePages == 0)
 	sparePageN int
 	spareSmall [2]smallSpare  // compact <= 2 KiB page cache while activePages > 0 (dropped on TrimIdle/ReleaseSpare/empty)
 	largeSpans []largeSpan    // 1-based directory of dedicated noscan spans (> MaxSmallSize)
@@ -444,7 +444,7 @@ func (a *Arena) ActiveLargeSpans() int { return int(a.activeLarge) }
 func (a *Arena) BackingBytes() int64 {
 	total := a.backingSlabBytes + a.sharedSlabBytes
 	for i := range a.sparePageN {
-		total += int64(len(a.sparePages[i].buf))
+		total += int64(len(a.sparePages[i].buf)) + int64(cap(a.sparePages[i].bits))*8
 	}
 	for i := range a.spareSmall {
 		total += int64(len(a.spareSmall[i].buf)) + int64(cap(a.spareSmall[i].bits))*8
@@ -1897,9 +1897,10 @@ func (a *Arena) unlinkAvail(pid uint32) {
 }
 
 // Free returns ref to the Arena. Freeing NullRef is a no-op.
-// When the last live slot in a 64 KiB page is freed, the entire page is reclaimed
-// (keeping at most one spare page to avoid boundary thrashing) and its []byte span
-// is returned to Go. Freeing a large span immediately releases its []byte back to Go.
+// When the last live slot in a page is freed, the entire page is reclaimed and its
+// []byte span is returned to Go, except for a small hysteresis cache of full 64 KiB
+// spare pages (+ zeroed bitmaps) bounded by min(8, max(1, activePages/2)) and
+// trimmed to at most one page once activePages reaches 0. Freeing a large span immediately releases its []byte back to Go.
 func (a *Arena) Free(ref ObjRef) {
 	if ref == NullRef {
 		return
@@ -2104,18 +2105,17 @@ func (a *Arena) reclaimEmptyPage(pid uint32, meta *pageMeta) (metaFreed int64) {
 		} else if a.curOwnerID() == 0 {
 			if a.activePages == 0 {
 				a.spareSmall = [2]smallSpare{}
-				for i := 1; i < a.sparePageN; i++ {
-					a.sparePages[i] = smallSpare{}
-				}
-				if a.sparePageN > 1 {
-					a.sparePageN = 1
-				}
+				a.trimSparePages(1)
 				if a.sparePageN == 0 && len(buf) == PageSize {
 					a.sparePages[0] = smallSpare{buf: buf, bits: oldBits}
 					a.sparePageN = 1
 				}
 			} else if len(buf) == PageSize {
-				if a.sparePageN < len(a.sparePages) {
+				// Dynamic hysteresis: idle/small States retain at most 1 spare page,
+				// busy States (16+ active pages) retain up to len(sparePages) == 8.
+				spareCap := min(len(a.sparePages), max(1, int(a.activePages)/2))
+				a.trimSparePages(spareCap)
+				if a.sparePageN < spareCap {
 					a.sparePages[a.sparePageN] = smallSpare{buf: buf, bits: oldBits}
 					a.sparePageN++
 				}
@@ -2139,7 +2139,24 @@ func (a *Arena) reclaimEmptyPage(pid uint32, meta *pageMeta) (metaFreed int64) {
 			}
 		}
 	}
+	if a.activePages == 0 {
+		// Invariant: an empty Arena retains at most one spare 64 KiB page, regardless of
+		// whether the last page was a shared-slab sub-page or a resource-owned page.
+		a.trimSparePages(1)
+	}
 	return metaFreed
+}
+
+// trimSparePages drops cached spare pages beyond n (LIFO top first), releasing
+// their buffers and bitmaps to Go. Spare pages are already excluded from
+// backingSlabBytes/bitmapBytes (and thus from MetadataBytes / the ledger), so
+// eviction needs no accounting adjustment.
+func (a *Arena) trimSparePages(n int) {
+	if a.sparePageN <= n {
+		return
+	}
+	clear(a.sparePages[n:a.sparePageN])
+	a.sparePageN = n
 }
 
 func (a *Arena) clearSlabSlot(wordOff uint16, meta *pageMeta) int64 {
