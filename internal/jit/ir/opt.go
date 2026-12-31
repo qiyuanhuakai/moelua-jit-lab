@@ -3945,37 +3945,29 @@ func elimDeadLoopVars(reg *LoopRegion) {
 		return
 	}
 	for pass := 0; pass < 4; pass++ {
-		changed := false
-		// Compute read-by-other: for each var v, whether any non-dead OpGetVar(v) feeds anything
-		// other than a pure self-update OpSetVar(v, f(GetVar(v))).
-		usedOutside := make([]bool, len(reg.Vars))
+		// Assign each ValID across the whole region an owner:
+		//   0    = unused
+		//   vi+1 = every use feeds pure self-update chain(s) for OpSetVar(vi, ...)
+		//   -1   = used externally (side effect, deopt, branch, terminator, or conflicting vars)
+		owner := make(map[ValID]int)
+		mark := func(id ValID, tag int) bool {
+			if id == NoVal || tag == 0 {
+				return false
+			}
+			prev := owner[id]
+			if prev == -1 || prev == tag {
+				return false
+			}
+			if prev == 0 {
+				owner[id] = tag
+			} else {
+				owner[id] = -1
+			}
+			return true
+		}
+		// 1. Seed owners from all OpSetVar, side-effecting / deoptable / void insts, and Terms.
 		for _, blk := range reg.Blocks {
-			def := make(map[ValID]*Inst, len(blk.Insts))
 			for i := range blk.Insts {
-				in := &blk.Insts[i]
-				if !in.Dead {
-					def[in.ID] = in
-				}
-			}
-			// Mark ValIDs that belong purely to a single SetVar(v, expr) chain where expr has no side effects.
-			pureForVar := make(map[ValID]int, len(blk.Insts))
-			uses := make(map[ValID]int, len(blk.Insts))
-			for i := range blk.Insts {
-				in := &blk.Insts[i]
-				if in.Dead {
-					continue
-				}
-				for k := uint8(0); k < in.NumArgs; k++ {
-					if in.Args[k] != NoVal {
-						uses[in.Args[k]]++
-					}
-				}
-			}
-			if blk.Term.Kind == TermCondBr && blk.Term.CondVal != NoVal {
-				uses[blk.Term.CondVal]++
-			}
-			// Walk backwards to tag values feeding only SetVar(v, ...) for one var v.
-			for i := len(blk.Insts) - 1; i >= 0; i-- {
 				in := &blk.Insts[i]
 				if in.Dead {
 					continue
@@ -3983,24 +3975,53 @@ func elimDeadLoopVars(reg *LoopRegion) {
 				if in.Op == OpSetVar {
 					vi := int(in.AuxIdx)
 					if vi >= 0 && vi < len(reg.Vars) {
-						pureForVar[in.Args[0]] = vi + 1 // +1 so 0 means unknown
+						mark(in.Args[0], vi+1)
+					} else {
+						mark(in.Args[0], -1)
 					}
 					continue
 				}
-				if uses[in.ID] == 1 {
-					if pv := pureForVar[in.ID]; pv > 0 && !hasSideEffect(in) && !canDeoptMidLoop(in) {
-						for k := uint8(0); k < in.NumArgs; k++ {
-							if a := in.Args[k]; a != NoVal {
-								if prev, ok := pureForVar[a]; !ok || prev == pv {
-									pureForVar[a] = pv
-								} else {
-									pureForVar[a] = -1
-								}
-							}
+				if in.ID == NoVal || hasSideEffect(in) || canDeoptMidLoop(in) {
+					for k := uint8(0); k < in.NumArgs; k++ {
+						mark(in.Args[k], -1)
+					}
+				}
+			}
+			if blk.Term.Kind == TermCondBr {
+				mark(blk.Term.CondVal, -1)
+			}
+			mark(blk.Term.BatchPollCnt, -1)
+			mark(blk.Term.BatchPollLo, -1)
+		}
+		// 2. Propagate owners backwards through pure instructions until fixed point.
+		//    Region-wide propagation handles cross-block uses and multi-use conflicts soundly.
+		prop := true
+		for prop {
+			prop = false
+			for _, blk := range reg.Blocks {
+				for i := len(blk.Insts) - 1; i >= 0; i-- {
+					in := &blk.Insts[i]
+					if in.Dead || in.Op == OpSetVar || in.ID == NoVal {
+						continue
+					}
+					if hasSideEffect(in) || canDeoptMidLoop(in) {
+						continue
+					}
+					o := owner[in.ID]
+					if o == 0 {
+						continue
+					}
+					for k := uint8(0); k < in.NumArgs; k++ {
+						if mark(in.Args[k], o) {
+							prop = true
 						}
 					}
 				}
 			}
+		}
+		// 3. Any OpGetVar(vi) whose owner is non-zero and != vi+1 is read outside vi's self-updates.
+		usedOutside := make([]bool, len(reg.Vars))
+		for _, blk := range reg.Blocks {
 			for i := range blk.Insts {
 				in := &blk.Insts[i]
 				if in.Dead || in.Op != OpGetVar {
@@ -4010,11 +4031,12 @@ func elimDeadLoopVars(reg *LoopRegion) {
 				if vi < 0 || vi >= len(reg.Vars) {
 					continue
 				}
-				if pureForVar[in.ID] != vi+1 {
+				if o := owner[in.ID]; o != 0 && o != vi+1 {
 					usedOutside[vi] = true
 				}
 			}
 		}
+		changed := false
 		for vi, lv := range reg.Vars {
 			if lv.LiveOut || lv.IsForIdx || lv.IsClosedUV || usedOutside[vi] {
 				continue
