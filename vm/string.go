@@ -275,6 +275,7 @@ type frozenStringTable struct {
 	longSeed    maphash.Seed
 	bloom       [256]uint64
 	longBloom   [64]uint64
+	ownsArena   bool // true for one-shot States that exclusively own frozenArena
 }
 
 const (
@@ -504,6 +505,10 @@ func (si *stringInterner) resizeBuckets(newSize int, allowEmergencyGC bool) bool
 // frozen long-string index inside bootArena into a compacted Arena snapshot for Template,
 // detaching bootArena from si.
 func (si *stringInterner) FreezeBootstrap(liveLongs []arena.ObjRef) (*arena.Arena, *frozenStringTable, error) {
+	return si.freezeBootstrap(liveLongs, true)
+}
+
+func (si *stringInterner) freezeBootstrap(liveLongs []arena.ObjRef, compact bool) (*arena.Arena, *frozenStringTable, error) {
 	want := minStrBuckets
 	for want < int(si.nuse)*2 && want <= maxStrBuckets/2 {
 		want <<= 1
@@ -539,6 +544,7 @@ func (si *stringInterner) FreezeBootstrap(liveLongs []arena.ObjRef) (*arena.Aren
 	}
 	ft := &frozenStringTable{
 		shortSeed: rand.Uint64(),
+		ownsArena: !compact,
 	}
 	shortMask := uint64(len(si.buckets) - 1)
 	for ref := si.bootAll; ref != arena.NullRef; {
@@ -596,8 +602,10 @@ func (si *stringInterner) FreezeBootstrap(liveLongs []arena.ObjRef) (*arena.Aren
 	bucketsRef := si.bucketsRef
 	bucketsLen := len(si.buckets)
 
-	strArena.CompactSnapshot()
-	strArena.UnbindLedger()
+	if compact {
+		strArena.CompactSnapshot()
+		strArena.UnbindLedger()
+	}
 	ft.buckets = arena.SliceFast[arena.ObjRef](strArena, bucketsRef, 0, bucketsLen)
 	if longBucketsRef != arena.NullRef {
 		ft.longBuckets = arena.SliceFast[arena.ObjRef](strArena, longBucketsRef, 0, longCap)
@@ -670,7 +678,8 @@ func (si *stringInterner) LiveDynamicShort() int {
 	return int(si.nuse)
 }
 
-// Close releases per-State string bucket storage (or bootArena if bootstrap aborted).
+// Close releases per-State string bucket storage (or bootArena if bootstrap aborted,
+// or frozenArena when exclusively owned by a one-shot State).
 func (si *stringInterner) Close() {
 	if si.bootArena != nil {
 		si.bootArena.Close()
@@ -679,6 +688,12 @@ func (si *stringInterner) Close() {
 	} else if si.arena != nil && si.bucketsRef != arena.NullRef {
 		si.arena.Free(si.bucketsRef)
 	}
+	if si.frozen != nil && si.frozen.ownsArena && si.frozenArena != nil {
+		si.frozenArena.Close()
+	}
+	si.frozenArena = nil
+	si.frozen = nil
+	si.tms = nil
 	si.bucketsRef = arena.NullRef
 	si.buckets = nil
 	si.nuse = 0

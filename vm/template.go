@@ -831,6 +831,67 @@ func cloneFromStdTemplate(mask LibMask, noEnv bool, memLimit int64, memRes Memor
 	return getStdTemplate(mask).Clone(noEnv, memLimit, memRes)
 }
 
+// NewOneShotStateWithLibs builds a single isolated Lua 5.5.1 State directly without
+// creating, compacting, caching, or cloning a reusable Template snapshot. Ideal for
+// single-State CLI processes where avoiding template compaction and copy reduces startup
+// latency. Its frozen bootstrap string arena remains exclusively owned by the returned
+// State and billed on its memory ledger until Close().
+func NewOneShotStateWithLibs(mask LibMask, noEnv bool, memLimit int64, memRes MemoryResource) (*State, error) {
+	mask = normalizeLibMask(mask)
+	b, err := newBootstrapStateWithLibs(mask, memLimit, memRes)
+	if err != nil {
+		return nil, err
+	}
+	liveLongs, extRefs, _ := scanTemplateObjects(b, b.collector.Snapshot())
+	var pendingExtReleases []externalString
+	if len(extRefs) > 0 {
+		extraLongs, derr := []arena.ObjRef(nil), error(nil)
+		pendingExtReleases, extraLongs, derr = detachTemplateExternalStrings(b, b.collector.Snapshot(), extRefs)
+		if derr != nil {
+			b.Close()
+			if isMemError(derr) {
+				return nil, newOutOfMemoryError()
+			}
+			return nil, derr
+		}
+		liveLongs = append(liveLongs, extraLongs...)
+	}
+	var tmRefs [tmCount]arena.ObjRef
+	for i := range tmCount {
+		if b.intern.tms[i] != nil {
+			tmRefs[i] = b.intern.tms[i].self
+		}
+	}
+	strArena, frozenStrings, err := b.intern.freezeBootstrap(liveLongs, false)
+	if err != nil {
+		b.Close()
+		runExtReleases(pendingExtReleases)
+		if isMemError(err) {
+			return nil, newOutOfMemoryError()
+		}
+		return nil, err
+	}
+	var tms [tmCount]*LuaString
+	for i := range tmCount {
+		if tmRefs[i] != arena.NullRef {
+			tms[i] = arena.AsFast[LuaString](strArena, tmRefs[i])
+		}
+	}
+	b.intern.frozenArena = strArena
+	b.intern.frozen = frozenStrings
+	b.intern.tms = &tms
+	b.intern.arena = b.arena
+	b.intern.collector = b.collector
+	b.intern.seed = newStrSeed()
+	runExtReleases(pendingExtReleases)
+
+	if err := b.InitCloneEnv(noEnv); err != nil {
+		b.Close()
+		return nil, err
+	}
+	return b, nil
+}
+
 const (
 	defaultLuaPath  = "./?.lua;./?/init.lua"
 	defaultLuaCPath = "./?.so;/usr/local/lib/lua/5.5/?.so"

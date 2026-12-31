@@ -234,7 +234,7 @@ type cliState struct {
 }
 
 func newCLIState(noEnv, jit bool) (*cliState, error) {
-	s, err := vm.NewStateWithLibs(vm.LibAll, noEnv, 0, nil)
+	s, err := vm.NewOneShotStateWithLibs(vm.LibAll, noEnv, 0, nil)
 	if err != nil {
 		return nil, err
 	}
