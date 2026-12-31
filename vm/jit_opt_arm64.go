@@ -3750,18 +3750,20 @@ func (e *a64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 					e.a.CBNZ(arm64.X13, e.deopt)
 				}
 			}
-			// Resolve slotsBase pointer once (inlineSlots or PtrSmall(slotsRef))!
+			// Resolve slotsBase pointer once (inlineSlots or PtrSmall(slotsRef)), deferring external path!
 			d := e.dstG(loc, arm64.X15)
 			e.a.LDRW(arm64.X13, tblR, jitTblStorageRef)
 			lExt := e.a.NewLabel()
 			lDone := e.a.NewLabel()
 			e.a.CBNZ(arm64.X13, lExt)
 			e.a.ADDImm(d, tblR, uint32(jitTblInlineSlots))
-			e.a.B(lDone)
-			e.a.Bind(lExt)
-			e.c.emitResolveSmall(arm64.X13, d, arm64.X14)
 			e.a.Bind(lDone)
 			e.storeG(loc, d)
+			e.c.deferred = append(e.c.deferred, func() {
+				e.a.Bind(lExt)
+				e.c.emitResolveSmall(arm64.X13, d, arm64.X14)
+				e.a.B(lDone)
+			})
 
 		case ir.OpGuardShapeDyn:
 			tblR := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
@@ -6864,6 +6866,15 @@ func (e *a64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []arm64.Label, lLo
 		}
 		e.c.deferred = append(e.c.deferred, func() {
 			e.a.Bind(lBatchPoll)
+			if isFor {
+				a := int(e.reg.ForBase)
+				remD := e.loadG(e.alloc.ValLoc[e.cntVal], arm64.X12)
+				e.a.LDR(arm64.X13, a64Ctx, jitCtxOptOuterRem)
+				e.a.ADD(arm64.X12, remD, arm64.X13)
+				e.a.SUBImm(arm64.X12, arm64.X12, 1)
+				e.c.storeReg(a, arm64.X12, arm64.XZR)
+				e.emitStoreForStepAndIdx(a)
+			}
 			e.emitMaterializeVars(false)
 			e.a.B(e.c.poll(batchPC))
 		})
@@ -6890,7 +6901,7 @@ func (e *a64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []arm64.Label, lLo
 			return
 		}
 		if e.reg.HasInnerWhile && targetBlk == e.reg.InnerWhileHeadBlk && blk.ID >= e.reg.InnerWhileHeadBlk {
-			if e.reg.InnerWhileConstIters > 0 {
+			if e.reg.InnerWhileConstIters > 0 || blk.Term.PollElided {
 				if targetBlk != blk.ID+1 {
 					e.a.B(blockLabels[targetBlk])
 				}
@@ -6946,7 +6957,7 @@ func (e *a64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []arm64.Label, lLo
 			})
 			return lWrap
 		}
-		if e.reg.HasInnerWhile && targetBlk == e.reg.InnerWhileHeadBlk && blk.ID >= e.reg.InnerWhileHeadBlk && e.reg.InnerWhileConstIters == 0 {
+		if e.reg.HasInnerWhile && targetBlk == e.reg.InnerWhileHeadBlk && blk.ID >= e.reg.InnerWhileHeadBlk && e.reg.InnerWhileConstIters == 0 && !blk.Term.PollElided {
 			lWrap := e.a.NewLabel()
 			lInnerPoll := e.a.NewLabel()
 			e.c.deferred = append(e.c.deferred, func() {
@@ -7021,7 +7032,7 @@ func (e *a64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []arm64.Label, lLo
 					e.emitCmpIImmOrReg(in.Args[0], in.Args[1], blk)
 					e.a.BCond(mapA64NegIntCond(in.AuxCond), blockLabels[falseBlk])
 					e.emitBlockInsts(e.reg.Blocks[trueBlk], -1, -1)
-					if e.reg.InnerWhileConstIters > 0 {
+					if e.reg.InnerWhileConstIters > 0 || e.reg.Blocks[trueBlk].Term.PollElided {
 						e.a.B(blockLabels[e.reg.InnerWhileHeadBlk])
 					} else {
 						lInnerPoll := e.a.NewLabel()

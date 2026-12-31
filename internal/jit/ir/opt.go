@@ -1530,6 +1530,8 @@ func hoistInnerWhileInvariantSlots(reg *LoopRegion) bool {
 	// arrLen <= 32, the inner loop executes at most 31 iterations, so reserving InnerWhileConstIters=32
 	// before entering hb prevents any mid-inner-loop poll exit (guaranteeing rmwExitBlk always runs).
 	var rmwExitBlk *Block
+	var batchEntryBlk, batchStepBlk *Block
+	var batchSubVal ValID = NoVal
 	rmwInnerIdxVar := -1
 	if uniformGuard != nil && outerIdxVar >= 0 && reg.Kind == LoopForInt && reg.HasConstStep && reg.ConstStep == 1 &&
 		(reg.InnerWhileConstIters == 0 || reg.InnerWhileConstIters <= 32) &&
@@ -1555,7 +1557,8 @@ func hoistInnerWhileInvariantSlots(reg *LoopRegion) bool {
 				stepID, exitID := loopBlk.Term.Succ[0], loopBlk.Term.Succ[1]
 				if stepID > 0 && stepID < len(reg.Blocks) && exitID > 0 && exitID < len(reg.Blocks) {
 					stepBlk, exitBlk := reg.Blocks[stepID], reg.Blocks[exitID]
-					// Verify exitBlk has loopBlk as its sole predecessor and ends in TermBackedge.
+					// Count predecessors of exitBlk (RMW promotion requires exitPreds == 1 && TermBackedge;
+					// exact BatchPoll only requires pure counted inner loop!).
 					exitPreds := 0
 					for _, blk := range reg.Blocks {
 						if blk == nil {
@@ -1566,8 +1569,7 @@ func hoistInnerWhileInvariantSlots(reg *LoopRegion) bool {
 							exitPreds++
 						}
 					}
-					if stepBlk != nil && exitBlk != nil && exitPreds == 1 &&
-						exitBlk.Term.Kind == TermBackedge && stepBlk.Term.Kind == TermJump && stepBlk.Term.Succ[0] == hbID {
+					if stepBlk != nil && exitBlk != nil && stepBlk.Term.Kind == TermJump && stepBlk.Term.Succ[0] == hbID {
 						// Find jVar initialized in entryBlk from a b0 var set to outerIdx + c (1 <= c <= 32),
 						// and verify hiV is bounded by OpGuardIntLELen(arrVal, hiPre) and cntVar = hiV - loV.
 						b0Defs := make(map[ValID]*Inst, len(b0.Insts))
@@ -1622,6 +1624,7 @@ func hoistInnerWhileInvariantSlots(reg *LoopRegion) bool {
 							}
 						}
 						candJ, candCnt := -1, -1
+						var candSub ValID = NoVal
 						if entrySafe && loV != NoVal && hiOK {
 							for i := range entryBlk.Insts {
 								in := &entryBlk.Insts[i]
@@ -1632,12 +1635,13 @@ func hoistInnerWhileInvariantSlots(reg *LoopRegion) bool {
 									candJ = int(in.AuxIdx)
 								} else if sub := eDefs[in.Args[0]]; sub != nil && sub.Op == OpSubI && sub.Args[0] == hiV && sub.Args[1] == loV && int(in.AuxIdx) != outerIdxVar {
 									candCnt = int(in.AuxIdx)
+									candSub = sub.ID
 								}
 							}
 						}
 						// Verify loopBlk checks cntVar != 0 / > 0, stepBlk does candJ += 1 & candCnt -= 1,
 						// and loopBlk/stepBlk/hb have zero mid-loop deopts or clobbers of candJ/candCnt.
-						if candJ >= 0 && candCnt >= 0 && candJ != candCnt {
+						if candJ >= 0 && candCnt >= 0 && candJ != candCnt && candSub != NoVal {
 							loopOK := true
 							lDefs := make(map[ValID]*Inst, len(loopBlk.Insts))
 							var lCmp *Inst
@@ -1728,14 +1732,30 @@ func hoistInnerWhileInvariantSlots(reg *LoopRegion) bool {
 								}
 							}
 							if hbSafe {
-								rmwExitBlk = exitBlk
-								rmwInnerIdxVar = candJ
+								if entryBlk.ID+1 == hbID && reg.InnerWhileConstIters == 0 && reg.InnerWhileHeadPC > 0 {
+									batchEntryBlk = entryBlk
+									batchStepBlk = stepBlk
+									batchSubVal = candSub
+								}
+								if exitPreds == 1 && exitBlk.Term.Kind == TermBackedge {
+									rmwExitBlk = exitBlk
+									rmwInnerIdxVar = candJ
+								}
 							}
 						}
 					}
 				}
 			}
 		}
+	}
+	// Attach exact runtime BatchPoll to pure counted inner for-loop entry (covers both awfy/NBody
+	// and game/nbody with exact trip-count reservation instead of overcharging 32 ticks/iter).
+	if batchEntryBlk != nil && batchStepBlk != nil && batchSubVal != NoVal {
+		batchEntryBlk.Term.BatchPollPC = reg.InnerWhileHeadPC
+		batchEntryBlk.Term.BatchPollCnt = batchSubVal
+		batchEntryBlk.Term.BatchPollTwoPtr = false
+		batchStepBlk.Term.PollElided = true
+		changed = true
 	}
 	_ = rmwInnerIdxVar
 
@@ -1933,7 +1953,7 @@ func hoistInnerWhileInvariantSlots(reg *LoopRegion) bool {
 				}
 				if len(promotedRMW) > 0 {
 					uniformGuard.ImmI |= 4 // require pairwise-distinct elements (len <= 32)
-					if reg.InnerWhileConstIters == 0 {
+					if reg.InnerWhileConstIters == 0 && (batchEntryBlk == nil || batchEntryBlk.Term.BatchPollPC == 0) {
 						reg.InnerWhileConstIters = 32
 					}
 					for j := i + 1; j < len(hb.Insts); j++ {
@@ -7705,6 +7725,14 @@ func runDCE(reg *LoopRegion) {
 		for _, blk := range reg.Blocks {
 			if blk.Term.Kind == TermCondBr && blk.Term.CondVal != NoVal {
 				markCh(blk.Term.CondVal)
+			}
+			if blk.Term.BatchPollPC > 0 {
+				if blk.Term.BatchPollCnt != NoVal {
+					markCh(blk.Term.BatchPollCnt)
+				}
+				if blk.Term.BatchPollLo != NoVal {
+					markCh(blk.Term.BatchPollLo)
+				}
 			}
 			for i := len(blk.Insts) - 1; i >= 0; i-- {
 				in := &blk.Insts[i]
