@@ -1334,6 +1334,8 @@ settab_app_generic:
 	JNE	exit_cold
 	CMPQ	DI, $TAG_NIL
 	JE	exit_cold
+	TESTQ	CX, CX
+	JE	exit_cold
 	LEAQ	-TAG_FIRST_GC(DI), DX
 	CMPQ	DX, $(TAG_LAST_GC-TAG_FIRST_GC)
 	JA	settab_app_gen_store

@@ -374,6 +374,7 @@ const (
 	jitTblFlagHashBit          = tblFlagHasHashBit
 	jitTblFlagIndexProxyBit    = 4
 	jitTblFlagProxyPoisonedBit = 5
+	jitTblExtraFlags           = int32(unsafe.Offsetof(Table{}.extraFlags))
 	jitTMNewIndexBit           = uint8(TMNewIndex)
 	jitTMEqBit                 = uint8(TMEq)
 	jitFramePCall              = uint8(framePCall)
@@ -403,6 +404,8 @@ const (
 	_ = uint((1 << jitTblFlagIndexProxyBit) - tblFlagIndexProxy)
 	_ = uint(tblFlagProxyPoisoned - (1 << jitTblFlagProxyPoisonedBit))
 	_ = uint((1 << jitTblFlagProxyPoisonedBit) - tblFlagProxyPoisoned)
+	_ = uint(jitTblExtraFlags - (jitTblArrCap + 4))
+	_ = uint((jitTblArrCap + 4) - jitTblExtraFlags)
 	_ = uint(jitSliceHeaderSize - 24)
 	_ = uint(24 - jitSliceHeaderSize)
 	_ = uint(-(jitCtxSize % 8))

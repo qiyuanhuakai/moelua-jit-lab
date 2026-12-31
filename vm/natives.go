@@ -1020,6 +1020,9 @@ func nativeTableCreate(s *State, args []Value) ([]Value, error) {
 	if err != nil {
 		return nil, err
 	}
+	if OptimizeEnabled && nseq > 0 && t.arrKind == arrGeneric && !t.hasHash() {
+		t.extraFlags |= tblExtraAutoSpec
+	}
 	return []Value{TableValue(t)}, nil
 }
 

@@ -1184,6 +1184,7 @@ settab_app_generic:
 	BNE	exit_cold
 	CMP	$TAG_NIL, R3
 	BEQ	exit_cold
+	CBZ	R5, exit_cold
 	SUB	$TAG_FIRST_GC, R3, R13
 	CMP	$(TAG_LAST_GC-TAG_FIRST_GC), R13
 	BHI	settab_app_gen_store

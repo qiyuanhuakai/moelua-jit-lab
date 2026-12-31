@@ -33,6 +33,10 @@ const (
 	tblFlagPkgFull       uint8 = 1 << 7 // full OS-enabled package table created/upgraded by openPackageLib(true)
 )
 
+const (
+	tblExtraAutoSpec uint8 = 1 << 0 // pre-allocated empty arrGeneric from table.create; specialize on first write
+)
+
 // hashNode is a 40-byte noscan Brent chained hash slot stored inside State.arena.
 // Node states mirror PUC-Rio Lua 5.5.1 lobject.h:Node:
 //   - Virgin free slot: key.IsNil() && val.IsNil() && next == 0
@@ -118,7 +122,8 @@ type Table struct {
 	storageRef  arena.ObjRef
 	arrLen      uint32   // 4B: active length of array part
 	arrCap      uint32   // 4B: element capacity of arrRef
-	_           uint32   // 4B: pad (keeps 80B Table layout and ASM/JIT offsets intact)
+	extraFlags  uint8    // 1B: internal table flags (tblExtra*)
+	_           [3]byte  // 3B: pad (keeps 80B Table layout and ASM/JIT offsets intact)
 	slotsLen    uint8    // 1B: active record slots (0..64)
 	slotsCap    uint8    // 1B: record slots capacity (2 when inline, <=64 when external)
 	arrKind     arrKind  // 1B: discriminator for arrRef
@@ -373,6 +378,7 @@ func (s *State) newTableInTx(tx *arena.ReserveTx, nseq, nrec int) (*Table, error
 	}
 	t := arena.AsSmall[Table](s.arena, ref)
 	t.self = ref
+	t.extraFlags = 0
 	t.inlineSlots[0] = NilValue()
 	t.inlineSlots[1] = NilValue()
 	if nseq > 0 {
@@ -425,6 +431,7 @@ func (s *State) initSmallRecord(ref arena.ObjRef) *Table {
 	t := arena.AsSmall[Table](s.arena, ref)
 	t.self = ref
 	t.shapeRef = s.shapes.rootRef
+	t.extraFlags = 0
 	t.slotsCap = 2
 	t.inlineSlots[0] = NilValue()
 	t.inlineSlots[1] = NilValue()
@@ -457,6 +464,7 @@ func (s *State) newDictTableMin(nrec, minCap int) (*Table, error) {
 		if err == nil {
 			t := arena.AsSmall[Table](s.arena, ref)
 			t.self = ref
+			t.extraFlags = 0
 			t.inlineSlots[0] = NilValue()
 			t.inlineSlots[1] = NilValue()
 			if t.setNodeVectorInTx(s, &tx, sz) {
@@ -1078,6 +1086,7 @@ func (t *Table) resizeTable(s *State, recomputeArr bool, newArrCap uint32, newHa
 		t.arrLen = 0
 		t.arrCap = 0
 		t.arrKind = arrEmpty
+		t.extraFlags &^= tblExtraAutoSpec
 	case arrActionAlloc:
 		if newArrKind != arrGeneric {
 			if oldArrRef != arena.NullRef && oldArrLen > 0 {
@@ -2143,6 +2152,32 @@ func (t *Table) promoteArrToGeneric(s *State, val Value) bool {
 		s.memExceeded = true
 		return false
 	}
+	if oldRef != arena.NullRef && s.arena.SlotSize(oldRef) >= capN*16 {
+		g := arena.SliceFast[Value](s.arena, oldRef, 0, capN)
+		switch oldKind {
+		case arrInt:
+			src := arena.SliceFast[int64](s.arena, oldRef, 0, n)
+			for i := n - 1; i >= 0; i-- {
+				g[i] = IntValue(src[i])
+			}
+		case arrFloat:
+			src := arena.SliceFast[float64](s.arena, oldRef, 0, n)
+			for i := n - 1; i >= 0; i-- {
+				g[i] = FloatValue(src[i])
+			}
+		case arrBool:
+			src := arena.SliceFast[bool](s.arena, oldRef, 0, n)
+			for i := n - 1; i >= 0; i-- {
+				g[i] = BoolValue(src[i])
+			}
+		}
+		if capN > n {
+			fillNil(g[n:])
+		}
+		t.arrCap = uint32(capN)
+		t.arrKind = arrGeneric
+		return true
+	}
 	var newRef arena.ObjRef
 	var tx arena.ReserveTx
 	for attempt := 0; ; attempt++ {
@@ -2220,6 +2255,7 @@ func (t *Table) arrGenericAllNonNil(a *arena.Arena) bool {
 }
 
 func (t *Table) writeGenericInCap(s *State, idx int64, val Value) {
+	t.extraFlags &^= tblExtraAutoSpec
 	oldLen := int(t.arrLen)
 	newLen := int(idx) + 1
 	t.arrLen = uint32(newLen)
@@ -2256,6 +2292,30 @@ func (t *Table) rawSetTypedInBounds(base unsafe.Pointer, idx uint64, val Value) 
 	return false
 }
 
+func (t *Table) specializeEmptyGeneric(a *arena.Arena, val Value) bool {
+	switch {
+	case val.IsInt():
+		t.arrKind = arrInt
+		t.hdr.Flags &^= tblFlagMayHaveNil
+		t.arrLen = 1
+		t.setArrIntAt(a, 0, val.Int())
+		return true
+	case val.IsFloat():
+		t.arrKind = arrFloat
+		t.hdr.Flags &^= tblFlagMayHaveNil
+		t.arrLen = 1
+		t.setArrFloatAt(a, 0, val.Float())
+		return true
+	case val.IsBool():
+		t.arrKind = arrBool
+		t.hdr.Flags &^= tblFlagMayHaveNil
+		t.arrLen = 1
+		t.setArrBoolAt(a, 0, val.IsTrue())
+		return true
+	}
+	return false
+}
+
 // RawSetInt sets integer key i -> val and returns any memory/close error directly.
 func (t *Table) RawSetInt(s *State, i int64, val Value) error {
 	if t.isProto() {
@@ -2287,6 +2347,12 @@ func (t *Table) RawSetInt(s *State, i int64, val Value) error {
 						return s.consumeMemErr()
 					}
 				case arrGeneric:
+					if n == 0 && t.extraFlags&tblExtraAutoSpec != 0 {
+						t.extraFlags &^= tblExtraAutoSpec
+						if !t.hasHash() && t.specializeEmptyGeneric(s.arena, val) {
+							return s.consumeMemErr()
+						}
+					}
 					t.arrLen = uint32(n + 1)
 					*t.arrValPtr(s.arena, idx) = val
 					s.tableBarrier(t, val)
@@ -2629,6 +2695,12 @@ func (t *Table) rawSetIntSlow(s *State, i int64, val Value) {
 					return
 				}
 				if idx < int64(t.arrCap) {
+					if idx == 0 && n == 0 && t.extraFlags&tblExtraAutoSpec != 0 {
+						t.extraFlags &^= tblExtraAutoSpec
+						if !t.hasHash() && t.specializeEmptyGeneric(s.arena, val) {
+							return
+						}
+					}
 					t.writeGenericInCap(s, idx, val)
 					return
 				}

@@ -2463,6 +2463,8 @@ func (c *x64Baseline) emitTblSetOOBHelper() {
 	c.a.JCC(amd64.NE, lCold)
 	c.a.CMPQImm(valTag, int32(tagNil))
 	c.a.JCC(amd64.E, lCold)
+	c.a.TESTL(amd64.RCX, amd64.RCX)
+	c.a.JCC(amd64.E, lCold)
 	lAppGenBarrierOK := c.a.NewLabel()
 	lAppGenDoBar := c.a.NewLabel()
 	c.a.LEAQ(amd64.R10, amd64.BaseDisp(valTag, -int32(tagFirstGC)))

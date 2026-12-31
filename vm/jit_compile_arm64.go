@@ -2399,6 +2399,7 @@ func (c *a64Baseline) emitTblSetOOBHelper() {
 	c.a.BCond(arm64.NE, lCold)
 	c.a.CMPImm(valTag, uint32(tagNil))
 	c.a.BCond(arm64.EQ, lCold)
+	c.a.CBZ(arm64.X4, lCold)
 	lAppGenBarrierOK := c.a.NewLabel()
 	lAppGenDoBar := c.a.NewLabel()
 	c.a.SUBImm(arm64.X7, valTag, uint32(tagFirstGC))

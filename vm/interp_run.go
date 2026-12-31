@@ -386,7 +386,7 @@ reloadFrame:
 						}
 					}
 					if !OptimizeEnabled || t.arrKind == arrGeneric {
-						if OptimizeEnabled && canAppend && !val.IsNil() {
+						if OptimizeEnabled && canAppend && !val.IsNil() && t.extraFlags&tblExtraAutoSpec == 0 {
 							t.arrLen = uint32(n + 1)
 							n++
 						}
