@@ -313,6 +313,8 @@ func compileBaselineNativeWithBudget(bp *boundProto, fb *ir.Feedback, canPublish
 		if ipc == 0 {
 			if plan := analyzePureBinRec(bp); plan != nil {
 				c.emitPureBinRecEntry(plan)
+			} else if plan2 := analyzePureBinRec2(bp); plan2 != nil {
+				c.emitPureBinRec2Entry(plan2)
 			}
 		}
 		if ref, ok := c.optByEntry[ipc]; ok {
@@ -7909,6 +7911,397 @@ func (c *a64Baseline) emitPureBinRecEntry(plan *pureBinRecPlan) {
 		c.a.LDR(arm64.X0, arm64.X9, 0)
 		emitAddDelta(arm64.X0, arm64.X0, plan.d1)
 		c.a.STP(arm64.X0, arm64.XZR, arm64.X9, call1Off+16)
+		c.a.MOVImm64(arm64.X11, uint64(plan.call1PC))
+		c.a.STR(arm64.X11, arm64.X8, jitCFPC)
+		c.a.B(c.cold(plan.call1PC))
+	})
+}
+
+// emitPureBinRec2Entry emits a fast explicit-stack native loop for verified
+// 2-parameter pure-integer binary self-recursive functions (plan != nil).
+// On guard miss (non-int args or rebound self upvalue) it falls through cleanly
+// to baseline pc=0. Uses th.stack for explicit frames (never Go hardware BL).
+func (c *a64Baseline) emitPureBinRec2Entry(plan *pureBinRec2Plan) {
+	stride := int32(c.bp.maxStack)
+	strideBytes := uint32(stride * 16)
+	call1Off := int32(plan.call1Reg * 16)
+	lFallback := c.a.NewLabel()
+
+	// Guard 1: R[0] and R[1] must both be tagInt (0).
+	c.a.LDR(arm64.X1, a64Regs, 8)
+	c.a.LDR(arm64.X2, a64Regs, 24)
+	c.a.ORR(arm64.X1, arm64.X1, arm64.X2)
+	c.a.CBNZ(arm64.X1, lFallback)
+
+	// Guard 2: upvalue[selfUpIdx] must be (tagClosure, curClRef).
+	c.a.CBZ(a64ClUpvals, lFallback)
+	c.a.LDRW(arm64.X2, a64ClUpvals, int32(plan.selfUpIdx*4))
+	c.emitResolveSmall(arm64.X2, arm64.X2, arm64.X3)
+	c.a.LDRW(arm64.X3, arm64.X2, jitUvOwnerRef)
+	lUvOpen := c.a.NewLabel()
+	lUvCheck := c.a.NewLabel()
+	c.a.CBNZ(arm64.X3, lUvOpen)
+	c.a.LDP(arm64.X0, arm64.X1, arm64.X2, jitUvClosed)
+	c.a.B(lUvCheck)
+	c.a.Bind(lUvOpen)
+	c.a.LDRW(arm64.X0, a64Ctx, jitCtxThSelf)
+	c.a.CMPW(arm64.X3, arm64.X0)
+	c.a.BCond(arm64.NE, lFallback)
+	c.a.LDRSW(arm64.X3, arm64.X2, jitUvStackIdx)
+	c.a.ADDShift(arm64.X3, a64Stack, arm64.X3, arm64.ShiftLSL, 4)
+	c.a.LDP(arm64.X0, arm64.X1, arm64.X3, 0)
+	c.a.Bind(lUvCheck)
+	c.a.CMPImm(arm64.X1, uint32(tagClosure))
+	c.a.BCond(arm64.NE, lFallback)
+	c.a.LDRW(arm64.X1, a64Ctx, jitCtxCurClRef)
+	c.a.CMPW(arm64.X0, arm64.X1)
+	c.a.BCond(arm64.NE, lFallback)
+
+	// Explicit software stack machine inside th.stack:
+	// X0 = a / ret, X1 = b, X2 = depth, X3 = sp, X4 = spLimit, X5 = maxFrames.
+	lHead := c.a.NewLabel()
+	lPush0 := c.a.NewLabel()
+	lPop := c.a.NewLabel()
+	lDone0 := c.a.NewLabel()
+	lMatPoll := c.a.NewLabel()
+	lMatCold := c.a.NewLabel()
+	lMat := c.a.NewLabel()
+
+	c.a.LDR(arm64.X6, a64Ctx, jitCtxTh)
+	c.a.LDR(arm64.X5, arm64.X6, jitThFramesCap)
+	c.a.LDR(arm64.X7, arm64.X6, jitThNFrame)
+	c.a.SUB(arm64.X5, arm64.X5, arm64.X7)
+	c.a.LDR(arm64.X4, arm64.X6, jitThStackLen)
+	c.a.SUBImm(arm64.X4, arm64.X4, uint32(stride+stackSlack))
+	c.a.ADDShift(arm64.X4, a64Stack, arm64.X4, arm64.ShiftLSL, 4)
+	c.a.MOV(arm64.X3, a64Regs)
+	c.a.MOVZ(arm64.X2, 0, 0)
+	c.a.LDR(arm64.X0, a64Regs, 0)
+	c.a.LDR(arm64.X1, a64Regs, 16)
+
+	emitCmpClause := func(aReg, bReg arm64.Reg, cl selfRec2Clause) {
+		lhs := aReg
+		if cl.lhsReg == 1 {
+			lhs = bReg
+		}
+		if cl.isReg {
+			rhs := aReg
+			if cl.rhsReg == 1 {
+				rhs = bReg
+			}
+			c.a.CMP(lhs, rhs)
+		} else if cl.imm >= 0 && cl.imm <= 4095 {
+			c.a.CMPImm(lhs, uint32(cl.imm))
+		} else {
+			c.a.MOVImm64(arm64.X15, uint64(cl.imm))
+			c.a.CMP(lhs, arm64.X15)
+		}
+	}
+	emitClauseTrue := func(cl selfRec2Clause, target arm64.Label) {
+		switch cl.cmp {
+		case selfRec2EQ:
+			c.a.BCond(arm64.EQ, target)
+		case selfRec2LT:
+			c.a.BCond(arm64.LT, target)
+		case selfRec2LE:
+			c.a.BCond(arm64.LE, target)
+		case selfRec2GT:
+			c.a.BCond(arm64.GT, target)
+		case selfRec2GE:
+			c.a.BCond(arm64.GE, target)
+		}
+	}
+	emitClauseFalse := func(cl selfRec2Clause, target arm64.Label) {
+		switch cl.cmp {
+		case selfRec2EQ:
+			c.a.BCond(arm64.NE, target)
+		case selfRec2LT:
+			c.a.BCond(arm64.GE, target)
+		case selfRec2LE:
+			c.a.BCond(arm64.GT, target)
+		case selfRec2GT:
+			c.a.BCond(arm64.LE, target)
+		case selfRec2GE:
+			c.a.BCond(arm64.LT, target)
+		}
+	}
+	emitNotBase := func(aReg, bReg arm64.Reg, notBaseTarget arm64.Label) {
+		if plan.numClauses == 1 {
+			emitCmpClause(aReg, bReg, plan.clauses[0])
+			emitClauseFalse(plan.clauses[0], notBaseTarget)
+			return
+		}
+		lIsBase := c.a.NewLabel()
+		for i := 0; i < plan.numClauses-1; i++ {
+			emitCmpClause(aReg, bReg, plan.clauses[i])
+			emitClauseTrue(plan.clauses[i], lIsBase)
+		}
+		last := plan.clauses[plan.numClauses-1]
+		emitCmpClause(aReg, bReg, last)
+		emitClauseFalse(last, notBaseTarget)
+		c.a.Bind(lIsBase)
+	}
+	emitAddDelta := func(dst, src arm64.Reg, d int64) {
+		if d == 0 {
+			if dst != src {
+				c.a.MOV(dst, src)
+			}
+		} else if d > 0 {
+			c.a.ADDImm(dst, src, uint32(d))
+		} else {
+			c.a.SUBImm(dst, src, uint32(-d))
+		}
+	}
+	emitCombine := func(dst, lhs, rhs arm64.Reg) {
+		switch plan.combine {
+		case selfRecAdd:
+			c.a.ADD(dst, lhs, rhs)
+		case selfRecSub:
+			c.a.SUB(dst, lhs, rhs)
+		case selfRecMul:
+			c.a.MUL(dst, lhs, rhs)
+		}
+	}
+
+	c.a.Bind(lHead)
+	lNotBase := c.a.NewLabel()
+	emitNotBase(arm64.X0, arm64.X1, lNotBase)
+	switch plan.baseRet {
+	case selfRec2BaseConst:
+		c.a.MOVImm64(arm64.X0, uint64(plan.baseConstVal))
+	case selfRec2BaseArg1:
+		c.a.MOV(arm64.X0, arm64.X1)
+	}
+	c.a.B(lPop)
+
+	c.a.Bind(lNotBase)
+	c.a.SUBSImm(a64Poll, a64Poll, 1)
+	c.a.BCond(arm64.LE, lMatPoll)
+	c.a.CMP(arm64.X2, arm64.X5)
+	c.a.BCond(arm64.GE, lMatCold)
+	c.a.CMP(arm64.X3, arm64.X4)
+	c.a.BCond(arm64.GE, lMatCold)
+
+	// Leaf-pair short-circuit.
+	emitAddDelta(arm64.X6, arm64.X0, plan.da1)
+	emitAddDelta(arm64.X7, arm64.X1, plan.db1)
+	emitNotBase(arm64.X6, arm64.X7, lPush0)
+	if plan.baseRet == selfRec2BaseArg0 {
+		c.a.MOV(arm64.X8, arm64.X6)
+	} else if plan.baseRet == selfRec2BaseArg1 {
+		c.a.MOV(arm64.X8, arm64.X7)
+	}
+	emitAddDelta(arm64.X6, arm64.X0, plan.da2)
+	emitAddDelta(arm64.X7, arm64.X1, plan.db2)
+	emitNotBase(arm64.X6, arm64.X7, lPush0)
+	if plan.baseRet == selfRec2BaseConst {
+		c.a.MOVImm64(arm64.X0, uint64(plan.combineVal(plan.baseConstVal, plan.baseConstVal)))
+	} else {
+		rhs := arm64.X6
+		if plan.baseRet == selfRec2BaseArg1 {
+			rhs = arm64.X7
+		}
+		emitCombine(arm64.X0, arm64.X8, rhs)
+		if plan.addConst != 0 {
+			emitAddDelta(arm64.X0, arm64.X0, plan.addConst)
+		}
+	}
+	c.a.B(lPop)
+
+	c.a.Bind(lPush0)
+	c.a.STP(arm64.X0, arm64.XZR, arm64.X3, 0) // savedA = a, site = 0
+	c.a.STR(arm64.X1, arm64.X3, 16)            // savedB = b
+	c.a.ADDImm(arm64.X3, arm64.X3, strideBytes)
+	c.a.ADDImm(arm64.X2, arm64.X2, 1)
+	emitAddDelta(arm64.X0, arm64.X0, plan.da1)
+	emitAddDelta(arm64.X1, arm64.X1, plan.db1)
+	c.a.B(lHead)
+
+	c.a.Bind(lPop)
+	c.a.CBZ(arm64.X2, lDone0)
+	c.a.SUBImm(arm64.X3, arm64.X3, strideBytes)
+	c.a.SUBImm(arm64.X2, arm64.X2, 1)
+	c.a.LDR(arm64.X6, arm64.X3, 8)
+	lPopSite1 := c.a.NewLabel()
+	c.a.CBNZ(arm64.X6, lPopSite1)
+	c.a.STR(arm64.X0, arm64.X3, call1Off)
+	c.a.MOVZ(arm64.X6, 1, 0)
+	c.a.STR(arm64.X6, arm64.X3, 8)
+	c.a.LDR(arm64.X0, arm64.X3, 0)
+	c.a.LDR(arm64.X1, arm64.X3, 16)
+	emitAddDelta(arm64.X0, arm64.X0, plan.da2)
+	emitAddDelta(arm64.X1, arm64.X1, plan.db2)
+	c.a.ADDImm(arm64.X3, arm64.X3, strideBytes)
+	c.a.ADDImm(arm64.X2, arm64.X2, 1)
+	c.a.B(lHead)
+
+	c.a.Bind(lPopSite1)
+	c.a.LDR(arm64.X6, arm64.X3, call1Off)
+	emitCombine(arm64.X0, arm64.X6, arm64.X0)
+	if plan.addConst != 0 {
+		emitAddDelta(arm64.X0, arm64.X0, plan.addConst)
+	}
+	c.a.B(lPop)
+
+	c.a.Bind(lFallback)
+
+	c.deferred = append(c.deferred, func() {
+		c.a.Bind(lDone0)
+		c.storeReg(0, arm64.X0, arm64.XZR)
+		c.emitReturn1(0)
+
+		c.a.Bind(lMatPoll)
+		c.a.MOVZ(arm64.X13, 0, 0) // isCold = 0
+		c.a.B(lMat)
+		c.a.Bind(lMatCold)
+		c.a.MOVZ(arm64.X13, 1, 0) // isCold = 1
+
+		c.a.Bind(lMat)
+		c.a.STP(arm64.X0, arm64.XZR, arm64.X3, 0)
+		c.a.STP(arm64.X1, arm64.XZR, arm64.X3, 16)
+		lMatHaveDepth := c.a.NewLabel()
+		c.a.CBNZ(arm64.X2, lMatHaveDepth)
+		c.a.CBZ(arm64.X13, c.poll(0))
+		c.a.LDRW(arm64.X6, a64Ctx, jitCtxCurClRef)
+		c.a.MOVZ(arm64.X7, uint16(tagClosure), 0)
+		c.a.STP(arm64.X6, arm64.X7, arm64.X3, call1Off)
+		emitAddDelta(arm64.X0, arm64.X0, plan.da1)
+		emitAddDelta(arm64.X1, arm64.X1, plan.db1)
+		c.a.STP(arm64.X0, arm64.XZR, arm64.X3, call1Off+16)
+		c.a.STP(arm64.X1, arm64.XZR, arm64.X3, call1Off+32)
+		c.a.B(c.cold(plan.call1PC))
+
+		c.a.Bind(lMatHaveDepth)
+		c.a.STR(arm64.X13, a64Ctx, jitCtxOptSpill)
+		c.a.LDR(arm64.X6, a64Ctx, jitCtxBase)   // curBase
+		c.a.LDR(arm64.X8, a64Ctx, jitCtxCurCF)  // curCF
+		c.a.MOV(arm64.X9, a64Regs)              // frameSP
+		c.a.LDRW(arm64.X10, a64Ctx, jitCtxCurClRef)
+
+		// Frame i = 0 (preserve origCF's funcIdx/nresults/oldPC/kind; update pc only).
+		c.a.LDR(arm64.X11, arm64.X9, 8)
+		c.a.STR(arm64.XZR, arm64.X9, 8)
+		c.a.STR(arm64.XZR, arm64.X9, 24)
+		lF0Site1 := c.a.NewLabel()
+		lF0Done := c.a.NewLabel()
+		c.a.CBNZ(arm64.X11, lF0Site1)
+		c.a.MOVImm64(arm64.X11, uint64(plan.call1PC+1))
+		c.a.STR(arm64.X11, arm64.X8, jitCFPC)
+		c.a.ADDImm(arm64.X7, arm64.X6, uint32(plan.call1Reg))
+		c.a.B(lF0Done)
+		c.a.Bind(lF0Site1)
+		c.a.MOVImm64(arm64.X11, uint64(plan.call2PC+1))
+		c.a.STR(arm64.X11, arm64.X8, jitCFPC)
+		c.a.STR(arm64.XZR, arm64.X9, call1Off+8)
+		c.a.ADDImm(arm64.X7, arm64.X6, uint32(plan.call2Reg))
+		c.a.Bind(lF0Done)
+
+		c.a.ADDImm(arm64.X6, arm64.X6, uint32(stride))
+		c.a.ADDImm(arm64.X8, arm64.X8, uint32(jitCFSize))
+		c.a.ADDImm(arm64.X9, arm64.X9, strideBytes)
+		c.a.MOVZ(arm64.X12, 1, 0) // i = 1
+
+		c.a.MOVImm64(arm64.X13, ^uint64(0))
+		c.a.MOVZ(arm64.X14, 1, 0)
+		c.a.MOVImm64(arm64.X15, uint64(plan.call1PC+1))
+		c.a.MOVImm64(arm64.X4, uint64(plan.call2PC+1))
+
+		lMatLoop := c.a.NewLabel()
+		lMatTop := c.a.NewLabel()
+		c.a.Bind(lMatLoop)
+		c.a.CMP(arm64.X12, arm64.X2)
+		c.a.BCond(arm64.GE, lMatTop)
+
+		lCF0Clean := c.a.NewLabel()
+		c.a.LDRB(arm64.X11, arm64.X8, jitCFDirty)
+		c.a.CBZ(arm64.X11, lCF0Clean)
+		for off := int32(0); off+16 <= jitCFSize; off += 16 {
+			c.a.STP(arm64.XZR, arm64.XZR, arm64.X8, off)
+		}
+		if jitCFSize%16 != 0 {
+			c.a.STR(arm64.XZR, arm64.X8, jitCFSize-8)
+		}
+		c.a.Bind(lCF0Clean)
+		c.a.STRW(arm64.X10, arm64.X8, jitCFClRef)
+		c.a.STR(arm64.X6, arm64.X8, jitCFBase)
+		c.a.STR(arm64.X7, arm64.X8, jitCFFuncIdx)
+		c.a.STR(arm64.X14, arm64.X8, jitCFNResults)
+		c.a.STR(arm64.X13, arm64.X8, jitCFOldPC)
+
+		c.a.LDR(arm64.X11, arm64.X9, 8)
+		c.a.STR(arm64.XZR, arm64.X9, 8)
+		c.a.STR(arm64.XZR, arm64.X9, 24)
+		lFiSite1 := c.a.NewLabel()
+		lFiDone := c.a.NewLabel()
+		c.a.CBNZ(arm64.X11, lFiSite1)
+		c.a.STR(arm64.X15, arm64.X8, jitCFPC)
+		c.a.ADDImm(arm64.X7, arm64.X6, uint32(plan.call1Reg))
+		c.a.B(lFiDone)
+		c.a.Bind(lFiSite1)
+		c.a.STR(arm64.X4, arm64.X8, jitCFPC)
+		c.a.STR(arm64.XZR, arm64.X9, call1Off+8)
+		c.a.ADDImm(arm64.X7, arm64.X6, uint32(plan.call2Reg))
+		c.a.Bind(lFiDone)
+
+		c.a.ADDImm(arm64.X6, arm64.X6, uint32(stride))
+		c.a.ADDImm(arm64.X8, arm64.X8, uint32(jitCFSize))
+		c.a.ADDImm(arm64.X9, arm64.X9, strideBytes)
+		c.a.ADDImm(arm64.X12, arm64.X12, 1)
+		c.a.B(lMatLoop)
+
+		// Top frame i == depth (already has R[0]=(a,0), R[1]=(b,0)).
+		c.a.Bind(lMatTop)
+		lCFTopClean := c.a.NewLabel()
+		c.a.LDRB(arm64.X11, arm64.X8, jitCFDirty)
+		c.a.CBZ(arm64.X11, lCFTopClean)
+		for off := int32(0); off+16 <= jitCFSize; off += 16 {
+			c.a.STP(arm64.XZR, arm64.XZR, arm64.X8, off)
+		}
+		if jitCFSize%16 != 0 {
+			c.a.STR(arm64.XZR, arm64.X8, jitCFSize-8)
+		}
+		c.a.Bind(lCFTopClean)
+		c.a.STRW(arm64.X10, arm64.X8, jitCFClRef)
+		c.a.STR(arm64.X6, arm64.X8, jitCFBase)
+		c.a.STR(arm64.X7, arm64.X8, jitCFFuncIdx)
+		c.a.STR(arm64.XZR, arm64.X8, jitCFPC)
+		c.a.STR(arm64.X14, arm64.X8, jitCFNResults)
+		c.a.STR(arm64.X13, arm64.X8, jitCFOldPC)
+
+		// Update Thread watermarks & jitExecCtx.
+		c.a.LDR(arm64.X0, a64Ctx, jitCtxTh)
+		c.a.LDR(arm64.X11, a64Ctx, jitCtxCI)
+		c.a.ADD(arm64.X11, arm64.X11, arm64.X2) // newCI = origCI + depth
+		c.a.ADDImm(arm64.X12, arm64.X11, 1)
+		c.a.STR(arm64.X12, arm64.X0, jitThNFrame)
+		c.a.LDR(arm64.X13, arm64.X0, jitThHighFrames)
+		lMatHFOK := c.a.NewLabel()
+		c.a.CMP(arm64.X12, arm64.X13)
+		c.a.BCond(arm64.LE, lMatHFOK)
+		c.a.STR(arm64.X12, arm64.X0, jitThHighFrames)
+		c.a.Bind(lMatHFOK)
+		c.a.ADDImm(arm64.X12, arm64.X6, uint32(stride))
+		c.a.STR(arm64.X12, arm64.X0, jitThTop)
+		c.a.LDR(arm64.X13, arm64.X0, jitThHighStack)
+		lMatHSOK := c.a.NewLabel()
+		c.a.CMP(arm64.X12, arm64.X13)
+		c.a.BCond(arm64.LE, lMatHSOK)
+		c.a.STR(arm64.X12, arm64.X0, jitThHighStack)
+		c.a.Bind(lMatHSOK)
+		c.a.STR(arm64.X8, a64Ctx, jitCtxCurCF)
+		c.a.STR(arm64.X11, a64Ctx, jitCtxCI)
+		c.a.STR(arm64.X6, a64Ctx, jitCtxBase)
+		c.a.MOV(a64Regs, arm64.X9)
+		c.a.LDR(arm64.X13, a64Ctx, jitCtxOptSpill)
+		c.a.CBZ(arm64.X13, c.poll(0))
+		c.a.MOVZ(arm64.X7, uint16(tagClosure), 0)
+		c.a.STP(arm64.X10, arm64.X7, arm64.X9, call1Off)
+		c.a.LDR(arm64.X0, arm64.X9, 0)
+		c.a.LDR(arm64.X1, arm64.X9, 16)
+		emitAddDelta(arm64.X0, arm64.X0, plan.da1)
+		emitAddDelta(arm64.X1, arm64.X1, plan.db1)
+		c.a.STP(arm64.X0, arm64.XZR, arm64.X9, call1Off+16)
+		c.a.STP(arm64.X1, arm64.XZR, arm64.X9, call1Off+32)
 		c.a.MOVImm64(arm64.X11, uint64(plan.call1PC))
 		c.a.STR(arm64.X11, arm64.X8, jitCFPC)
 		c.a.B(c.cold(plan.call1PC))

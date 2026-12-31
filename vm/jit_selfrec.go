@@ -276,3 +276,334 @@ func analyzePureBinRec(bp *boundProto) *pureBinRecPlan {
 		call2Reg:     fn2,
 	}
 }
+
+type selfRec2Cmp uint8
+
+const (
+	selfRec2EQ selfRec2Cmp = iota
+	selfRec2LT
+	selfRec2LE
+	selfRec2GT
+	selfRec2GE
+)
+
+type selfRec2BaseRet uint8
+
+const (
+	selfRec2BaseConst selfRec2BaseRet = iota
+	selfRec2BaseArg0
+	selfRec2BaseArg1
+)
+
+type selfRec2Clause struct {
+	cmp    selfRec2Cmp
+	isReg  bool
+	lhsReg uint8 // 0 or 1
+	rhsReg uint8 // 0 or 1 (only when isReg)
+	imm    int64 // signed immediate (only when !isReg)
+}
+
+// pureBinRec2Plan describes a verified 2-param, non-vararg, <=1-upvalue (self-closure only)
+// pure-integer binary self-recursive function:
+//
+//	if c1 [or c2 [or c3]] then return (baseConst | a | b) end
+//	return self(a + da1, b + db1) <combine> self(a + da2, b + db2) + addConst
+//
+// All arithmetic wraps modulo 2^64 (exact PUC Lua 5.5.1 int64 semantics); poll checks
+// and stack/frame overflow materialize exact Lua CallFrames and fall back to baseline/Go.
+type pureBinRec2Plan struct {
+	clauses      [3]selfRec2Clause
+	numClauses   int
+	baseRet      selfRec2BaseRet
+	baseConstVal int64
+	da1, db1     int64
+	da2, db2     int64
+	combine      selfRecCombine
+	addConst     int64
+	selfUpIdx    int
+	call1PC      int
+	call2PC      int
+	call1Reg     int
+	call2Reg     int
+}
+
+func (p *pureBinRec2Plan) combineVal(x, y int64) int64 {
+	var r int64
+	switch p.combine {
+	case selfRecAdd:
+		r = x + y
+	case selfRecSub:
+		r = x - y
+	case selfRecMul:
+		r = x * y
+	default:
+		r = x + y
+	}
+	return r + p.addConst
+}
+
+func parseSelfRec2Clause(w bytecode.Instruction) (selfRec2Clause, bool) {
+	switch w.Op() {
+	case bytecode.OP_EQI:
+		if w.A() > 1 {
+			return selfRec2Clause{}, false
+		}
+		return selfRec2Clause{cmp: selfRec2EQ, lhsReg: uint8(w.A()), imm: int64(w.SB())}, true
+	case bytecode.OP_LTI:
+		if w.A() > 1 {
+			return selfRec2Clause{}, false
+		}
+		return selfRec2Clause{cmp: selfRec2LT, lhsReg: uint8(w.A()), imm: int64(w.SB())}, true
+	case bytecode.OP_LEI:
+		if w.A() > 1 {
+			return selfRec2Clause{}, false
+		}
+		return selfRec2Clause{cmp: selfRec2LE, lhsReg: uint8(w.A()), imm: int64(w.SB())}, true
+	case bytecode.OP_GTI:
+		if w.A() > 1 {
+			return selfRec2Clause{}, false
+		}
+		return selfRec2Clause{cmp: selfRec2GT, lhsReg: uint8(w.A()), imm: int64(w.SB())}, true
+	case bytecode.OP_GEI:
+		if w.A() > 1 {
+			return selfRec2Clause{}, false
+		}
+		return selfRec2Clause{cmp: selfRec2GE, lhsReg: uint8(w.A()), imm: int64(w.SB())}, true
+	case bytecode.OP_EQ:
+		if w.A() > 1 || w.B() > 1 || w.A() == w.B() {
+			return selfRec2Clause{}, false
+		}
+		return selfRec2Clause{cmp: selfRec2EQ, isReg: true, lhsReg: uint8(w.A()), rhsReg: uint8(w.B())}, true
+	case bytecode.OP_LT:
+		if w.A() > 1 || w.B() > 1 || w.A() == w.B() {
+			return selfRec2Clause{}, false
+		}
+		return selfRec2Clause{cmp: selfRec2LT, isReg: true, lhsReg: uint8(w.A()), rhsReg: uint8(w.B())}, true
+	case bytecode.OP_LE:
+		if w.A() > 1 || w.B() > 1 || w.A() == w.B() {
+			return selfRec2Clause{}, false
+		}
+		return selfRec2Clause{cmp: selfRec2LE, isReg: true, lhsReg: uint8(w.A()), rhsReg: uint8(w.B())}, true
+	default:
+		return selfRec2Clause{}, false
+	}
+}
+
+// analyzePureBinRec2 matches pure 2-parameter binary integer self-recursive functions.
+// Returns nil on any unsupported opcode, extra upvalue, vararg, or unsafe shape.
+func analyzePureBinRec2(bp *boundProto) *pureBinRec2Plan {
+	if bp == nil || bp.proto == nil || bp.isVararg || bp.numParams != 2 {
+		return nil
+	}
+	p := bp.proto
+	if len(p.Upvalues) > 1 || len(p.Code) < 14 || len(p.Code) > 36 || int(bp.maxStack) < 6 || int(bp.maxStack) > 250 {
+		return nil
+	}
+	code := p.Code
+	nextReal := func(pc int) int {
+		for pc < len(code) && isMMBin(code[pc].Op()) {
+			pc++
+		}
+		return pc
+	}
+
+	// 1. Base condition: 1..3 disjunction clauses on R[0], R[1]:
+	//    clause_0 (K=true) -> JMP basePC
+	//    ...
+	//    clause_last (K=false) -> JMP recPC
+	//    basePC: (LOADI r, c; RETURN1 r) | RETURN1 0 | RETURN1 1
+	//    recPC: ...
+	var clauses [3]selfRec2Clause
+	numClauses := 0
+	var trueJmpTargets [3]int
+	numTrueJmps := 0
+	pc := nextReal(0)
+	recPC := -1
+	for numClauses < 3 {
+		if pc >= len(code) {
+			return nil
+		}
+		w := code[pc]
+		cl, ok := parseSelfRec2Clause(w)
+		if !ok {
+			return nil
+		}
+		pcJmp := nextReal(pc + 1)
+		if pcJmp >= len(code) || code[pcJmp].Op() != bytecode.OP_JMP {
+			return nil
+		}
+		target := pcJmp + 1 + code[pcJmp].SJ()
+		clauses[numClauses] = cl
+		numClauses++
+		if w.K() {
+			// True branch jumps to basePC; fallthrough evaluates next OR clause.
+			trueJmpTargets[numTrueJmps] = target
+			numTrueJmps++
+			pc = nextReal(pcJmp + 1)
+		} else {
+			// False branch jumps to recPC; fallthrough is basePC.
+			recPC = target
+			pc = nextReal(pcJmp + 1)
+			break
+		}
+	}
+	if recPC < 0 || pc >= recPC || recPC >= len(code) {
+		return nil
+	}
+	basePC := pc
+	for i := 0; i < numTrueJmps; i++ {
+		if trueJmpTargets[i] != basePC {
+			return nil
+		}
+	}
+
+	var baseRet selfRec2BaseRet
+	var baseConstVal int64
+	if code[basePC].Op() == bytecode.OP_RETURN1 && (code[basePC].A() == 0 || code[basePC].A() == 1) {
+		if code[basePC].A() == 0 {
+			baseRet = selfRec2BaseArg0
+		} else {
+			baseRet = selfRec2BaseArg1
+		}
+		if nextReal(basePC+1) != recPC {
+			return nil
+		}
+	} else if code[basePC].Op() == bytecode.OP_LOADI {
+		retReg := code[basePC].A()
+		baseRet = selfRec2BaseConst
+		baseConstVal = int64(code[basePC].SBx())
+		pcRet := nextReal(basePC + 1)
+		if pcRet >= len(code) || code[pcRet].Op() != bytecode.OP_RETURN1 || code[pcRet].A() != retReg {
+			return nil
+		}
+		if nextReal(pcRet+1) != recPC {
+			return nil
+		}
+	} else {
+		return nil
+	}
+
+	// Helper to match R[dst] = R[src] + delta via ADDI or MOVE (delta=0).
+	matchArgDelta := func(pc int, dst, src int) (int64, int, bool) {
+		if pc >= len(code) {
+			return 0, 0, false
+		}
+		w := code[pc]
+		switch w.Op() {
+		case bytecode.OP_ADDI:
+			if w.A() == dst && w.B() == src {
+				return int64(w.SC()), nextReal(pc + 1), true
+			}
+		case bytecode.OP_MOVE:
+			if w.A() == dst && w.B() == src {
+				return 0, nextReal(pc + 1), true
+			}
+		}
+		return 0, 0, false
+	}
+
+	// 2. Recursive branch:
+	//    GETUPVAL fn1, u
+	//    arg1_0 = R[0] + da1
+	//    arg1_1 = R[1] + db1
+	//    CALL     fn1, 3, 2
+	//    GETUPVAL fn2, u
+	//    arg2_0 = R[0] + da2
+	//    arg2_1 = R[1] + db2
+	//    CALL     fn2, 3, 2
+	//    ADD/SUB/MUL res, fn1, fn2
+	//    [ADDI res, res, addConst]
+	//    RETURN1  res
+	pc = nextReal(recPC)
+	if pc >= len(code) || code[pc].Op() != bytecode.OP_GETUPVAL {
+		return nil
+	}
+	fn1 := code[pc].A()
+	upIdx := code[pc].B()
+	if fn1 < 2 || fn1 > 28 || fn1+2 >= int(bp.maxStack) || upIdx >= len(p.Upvalues) {
+		return nil
+	}
+	da1, pc, ok := matchArgDelta(nextReal(pc+1), fn1+1, 0)
+	if !ok {
+		return nil
+	}
+	db1, pc, ok := matchArgDelta(pc, fn1+2, 1)
+	if !ok {
+		return nil
+	}
+	if pc >= len(code) || code[pc].Op() != bytecode.OP_CALL || code[pc].A() != fn1 || code[pc].B() != 3 || code[pc].C() != 2 {
+		return nil
+	}
+	call1PC := pc
+
+	pc = nextReal(pc + 1)
+	if pc >= len(code) || code[pc].Op() != bytecode.OP_GETUPVAL || code[pc].B() != upIdx {
+		return nil
+	}
+	fn2 := code[pc].A()
+	if fn2 < 2 || fn2 == fn1 || fn2+2 >= int(bp.maxStack) {
+		return nil
+	}
+	da2, pc, ok := matchArgDelta(nextReal(pc+1), fn2+1, 0)
+	if !ok {
+		return nil
+	}
+	db2, pc, ok := matchArgDelta(pc, fn2+2, 1)
+	if !ok {
+		return nil
+	}
+	if pc >= len(code) || code[pc].Op() != bytecode.OP_CALL || code[pc].A() != fn2 || code[pc].B() != 3 || code[pc].C() != 2 {
+		return nil
+	}
+	call2PC := pc
+
+	pc = nextReal(pc + 1)
+	if pc >= len(code) {
+		return nil
+	}
+	wComb := code[pc]
+	if wComb.B() != fn1 || wComb.C() != fn2 {
+		return nil
+	}
+	var comb selfRecCombine
+	switch wComb.Op() {
+	case bytecode.OP_ADD:
+		comb = selfRecAdd
+	case bytecode.OP_SUB:
+		comb = selfRecSub
+	case bytecode.OP_MUL:
+		comb = selfRecMul
+	default:
+		return nil
+	}
+	resReg := wComb.A()
+	var addConst int64
+
+	pc = nextReal(pc + 1)
+	if pc < len(code) && code[pc].Op() == bytecode.OP_ADDI && code[pc].B() == resReg {
+		addConst = int64(code[pc].SC())
+		resReg = code[pc].A()
+		pc = nextReal(pc + 1)
+	}
+	if pc >= len(code) || code[pc].Op() != bytecode.OP_RETURN1 || code[pc].A() != resReg {
+		return nil
+	}
+
+	return &pureBinRec2Plan{
+		clauses:      clauses,
+		numClauses:   numClauses,
+		baseRet:      baseRet,
+		baseConstVal: baseConstVal,
+		da1:          da1,
+		db1:          db1,
+		da2:          da2,
+		db2:          db2,
+		combine:      comb,
+		addConst:     addConst,
+		selfUpIdx:    upIdx,
+		call1PC:      call1PC,
+		call2PC:      call2PC,
+		call1Reg:     fn1,
+		call2Reg:     fn2,
+	}
+}
