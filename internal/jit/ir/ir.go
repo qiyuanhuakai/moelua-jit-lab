@@ -181,6 +181,7 @@ const (
 	OpLoadSlotFloat      // Args[0] = TShapeObj (slotsBase); AuxIdx = slotIdx; guard tagFloat
 	OpLoadSlotNumFloat   // Args[0] = TShapeObj (slotsBase), opt Args[1] = TTable (poly fallback); AuxIdx = slotIdx; ImmI2 = keyConstIdx+1; widen tagInt->float64
 	OpGuardMetaIndexLeaf   // Args[0] = TTable; AuxU32 = shapeRef; AuxIdx = icSlot; ImmI = slot (-1 absent, >=0 tagNil); ImmI2 = protoIdx; ImmU = constBits; yields TFloat/TInt
+	OpLoadProtoField       // Args[0] = TTable; AuxIdx = icSlot; ImmI = allowIntWiden (1 for numFloat); ImmI2 = keyConstIdx+1; guards icProtoVal or unpoisoned metaProxy walk -> TFloat/TInt
 	OpGuardMetaNewIndexInc // Args[0] = TTable, opt Args[1] = TFloat/TInt (own-slot store when slot>=0 && !=tagNil); AuxU32 = shapeRef; AuxIdx = icSlot; ImmI = slot; ImmI2 = protoIdx; ImmU = uint64(delta)
 	OpLoadSlotInt    // Args[0] = TShapeObj (slotsBase); AuxIdx = slotIdx; guard tagInt
 	OpLoadSlotTable  // Args[0] = TShapeObj (slotsBase); AuxIdx = slotIdx; guard tagTable -> *Table
@@ -621,6 +622,7 @@ type FieldFeedback struct {
 	NoMeta        bool
 	OwnNilSafe    bool // true when icOwnSlot had noMeta || (protoAbsent && epoch == protoEpoch)
 	IsMetaIndex    bool
+	IsProtoVal     bool
 	IsMetaNewIndex bool
 	MetaPoly       bool
 	MetaShapeRef    uint32

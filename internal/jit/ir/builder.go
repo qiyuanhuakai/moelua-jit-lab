@@ -2589,7 +2589,7 @@ func (b *loopBuilder) buildDefFloatAnalysis(blocks ...*Block) (map[ValID]*Inst, 
 				switch in.Op {
 				case OpConstFloat:
 					res = !b.intConstFloat[cur]
-				case OpUnboxFloat, OpGuardUpvalFlt, OpLoadArrFloat, OpLoadArrGenericFloat, OpLoadSlotFloat, OpLoadSlotNumFloat, OpGuardMetaIndexLeaf, OpDivF, OpSqrtF:
+				case OpUnboxFloat, OpGuardUpvalFlt, OpLoadArrFloat, OpLoadArrGenericFloat, OpLoadSlotFloat, OpLoadSlotNumFloat, OpGuardMetaIndexLeaf, OpLoadProtoField, OpDivF, OpSqrtF:
 					res = true
 				case OpNegF, OpAbsF:
 					res = dfs(in.Args[0])
@@ -3998,6 +3998,27 @@ func (b *loopBuilder) lowerGetField(blk *Block, a, tblSlot uint8, pc int) bool {
 	tblV, ok := b.fieldReceiver(blk, tblSlot, pc)
 	if !ok {
 		return false
+	}
+	if ic.IsProtoVal {
+		typ := TFloat
+		allowWiden := int64(0)
+		if ic.ValKind == FieldInt {
+			typ = TInt
+		} else if ic.ConstIdxPlus1 > 0 && b.isFloatConsumedOnly(pc, a, b.cand.EndPC) {
+			allowWiden = 1
+		}
+		res := b.emitBody(blk, Inst{
+			Op:      OpLoadProtoField,
+			Type:    typ,
+			Args:    [3]ValID{tblV, NoVal, NoVal},
+			NumArgs: 1,
+			AuxIdx:  ic.MetaICSlot,
+			ImmI:    allowWiden,
+			ImmI2:   int64(ic.ConstIdxPlus1),
+			DeoptPC: pc,
+		})
+		b.writeSlot(blk, a, res, pc)
+		return true
 	}
 	if ic.IsMetaIndex {
 		typ := TInt

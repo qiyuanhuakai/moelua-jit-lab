@@ -228,7 +228,7 @@ func isInvariantPreheaderGuard(op ir.Op) bool {
 	case ir.OpUnboxTable, ir.OpGuardTableArr, ir.OpLenTable, ir.OpGuardShape,
 		ir.OpLoadSlotFloat, ir.OpLoadSlotNumFloat, ir.OpLoadSlotInt, ir.OpLoadSlotTable,
 		ir.OpGuardValArr, ir.OpGuardSlotTag, ir.OpGuardSlotCalleePro,
-		ir.OpGuardMetaIndexLeaf, ir.OpGuardMetaNewIndexInc,
+		ir.OpGuardMetaIndexLeaf, ir.OpLoadProtoField, ir.OpGuardMetaNewIndexInc,
 		ir.OpGuardProtoEpoch, ir.OpGuardICCalleeAbs,
 		ir.OpGuardCalleePro, ir.OpGuardCalleeClosedInt, ir.OpGuardCalleeUpvalArr,
 		ir.OpGuardArrUniformShape, ir.OpUnboxStr, ir.OpGuardStrLen,

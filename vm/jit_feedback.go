@@ -169,6 +169,24 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 				}
 			}
 			fb.FieldICs[pc] = ff
+		} else if op == bytecode.OP_GETFIELD && ic.kind == icProtoVal && ic.shapeRef != arena.NullRef &&
+			(ic.noMeta || ic.epoch == s.protoEpoch) && (ic.val.IsFloat() || ic.val.IsInt()) {
+			if fb.FieldICs == nil {
+				fb.FieldICs = make(map[int]ir.FieldFeedback, 8)
+			}
+			vk := ir.FieldInt
+			if ic.val.IsFloat() {
+				vk = ir.FieldFloat
+			}
+			fb.FieldICs[pc] = ir.FieldFeedback{
+				ShapeRef:      uint32(ic.shapeRef),
+				ValKind:       vk,
+				ConstIdxPlus1: uint16(p.Code[pc].C() + 1),
+				NoMeta:        ic.noMeta,
+				ProtoEpoch:    ic.epoch,
+				IsProtoVal:    true,
+				MetaICSlot:    int32(slot),
+			}
 		} else if op == bytecode.OP_GETFIELD && ic.kind == icMetaIndex && ic.shapeRef != arena.NullRef && ic.epoch == s.protoEpoch && ic.val.IsClosure() {
 			if bits, isFlt, okM := s.matchPureConstReturnClosure(ic.val); okM {
 				if fb.FieldICs == nil {

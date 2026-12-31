@@ -224,6 +224,70 @@ func TestJITPolyShapeAndNumFloatPUCParity(t *testing.T) {
 			local c = f(t, 1)
 			return a .. "|" .. b .. "|" .. c
 		`},
+		{"meta_index_proto_table_fresh_and_invalidations", `
+			local function sum_proto(n)
+				local proto = {x = 1.5}
+				local o = setmetatable({}, {__index = proto})
+				local s = 0.0
+				for i = 1, n do s = s + o.x end
+				return s
+			end
+			local r1 = sum_proto(20000)
+			local r2 = sum_proto(20000)
+			local r3 = sum_proto(20000)
+			local function sum_obj(o, n)
+				local s = 0.0
+				for i = 1, n do s = s + o.x end
+				return s
+			end
+			local p1 = {x = 1.5}
+			local p2 = {x = 4.25}
+			local mt = {__index = p1}
+			local o = setmetatable({}, mt)
+			local a = sum_obj(o, 20000)
+			-- Mutate proto field in place (protoEpoch must invalidate!)
+			p1.x = 2.5
+			local b = sum_obj(o, 2000)
+			-- Shadow with own field
+			o.x = 9.0
+			local c = sum_obj(o, 2000)
+			-- Delete own field (tagNil must delegate to proto again!)
+			o.x = nil
+			local d = sum_obj(o, 2000)
+			-- Mutate mt.__index in place (poisonIndexProxy must invalidate!)
+			mt.__index = p2
+			local e = sum_obj(o, 2000)
+			-- Chained prototype delegation when p2.x becomes nil
+			local gp = {x = 7.5}
+			setmetatable(p2, {__index = gp})
+			p2.x = nil
+			local f = sum_obj(o, 2000)
+			-- Int widening from proto field
+			gp.x = 3
+			local g = sum_obj(o, 2000)
+			return string.format("%.17g|%.17g|%.17g|%.17g|%.17g|%.17g|%.17g|%.17g|%.17g|%.17g",
+				r1, r2, r3, a, b, c, d, e, f, g)
+		`},
+		{"meta_index_proto_table_int_and_mutating_loop", `
+			local function sum_int(o, n)
+				local s = 0
+				for i = 1, n do s = s + o.k end
+				return math.type(s) .. ":" .. tostring(s)
+			end
+			local proto = {k = 7}
+			local o = setmetatable({}, {__index = proto})
+			local r1 = sum_int(o, 20000)
+			proto.k = 11
+			local r2 = sum_int(o, 5000)
+			-- Self-indexed class table (non-proxy Box.__index = Box)
+			local Box = {k = 5}
+			Box.__index = Box
+			local b = setmetatable({}, Box)
+			local r3 = sum_int(b, 20000)
+			Box.k = 9
+			local r4 = sum_int(b, 5000)
+			return r1 .. "|" .. r2 .. "|" .. r3 .. "|" .. r4
+		`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -225,8 +225,10 @@ const (
 	jitHNodeNext     = int32(unsafe.Offsetof(hashNode{}.next))
 
 	// Shape layout for polymorphic GETFIELD/SETFIELD chain walks
+	jitShapeFlags     = int32(unsafe.Offsetof(Shape{}.hdr) + unsafe.Offsetof(arena.GCHeader{}.Flags))
 	jitShapeKeyVal    = int32(unsafe.Offsetof(Shape{}.keyVal))
 	jitShapeParentRef = int32(unsafe.Offsetof(Shape{}.parentRef))
+	jitShapeMetaRef   = int32(unsafe.Offsetof(Shape{}.metaRef))
 	jitShapeIndexRef  = int32(unsafe.Offsetof(Shape{}.indexRef))
 	jitShapeSlot      = int32(unsafe.Offsetof(Shape{}.slot))
 	jitShapeLength    = int32(unsafe.Offsetof(Shape{}.length))

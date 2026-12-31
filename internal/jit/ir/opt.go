@@ -2968,7 +2968,7 @@ func canDeoptMidLoop(in *Inst) bool {
 		return in.ImmI != 0
 	case OpIDivI, OpModI:
 		return !in.BCE
-	case OpLoadSlotFloat, OpLoadSlotNumFloat, OpLoadSlotInt, OpGuardMetaIndexLeaf:
+	case OpLoadSlotFloat, OpLoadSlotNumFloat, OpLoadSlotInt, OpGuardMetaIndexLeaf, OpLoadProtoField:
 		return !in.BCE
 	case OpLoadArrInt, OpLoadArrFloat, OpLoadArrGenericFloat, OpLoadArrBool, OpStoreArrInt, OpStoreArrFlt, OpStoreArrGenericFlt, OpStoreArrBool:
 		return !in.BCE
@@ -3445,7 +3445,7 @@ func runBlockCSE(reg *LoopRegion) {
 				// because two Lua registers may alias the same backing Table at runtime.
 				clear(memSeen)
 			case OpLoadArrInt, OpLoadArrFloat, OpLoadArrGenericFloat, OpLoadArrBool, OpLoadArrTable,
-				OpLoadSlotFloat, OpLoadSlotNumFloat, OpLoadSlotInt, OpLoadSlotTable, OpGuardValArr, OpGuardMetaIndexLeaf:
+				OpLoadSlotFloat, OpLoadSlotNumFloat, OpLoadSlotInt, OpLoadSlotTable, OpGuardValArr, OpGuardMetaIndexLeaf, OpLoadProtoField:
 				k := cseKey{op: in.Op, typ: in.Type, a0: in.Args[0], a1: in.Args[1], auxIdx: in.AuxIdx}
 				if prev, ok := memSeen[k]; ok {
 					remap[in.ID] = prev
@@ -4072,7 +4072,7 @@ func runLICM(reg *LoopRegion) {
 						changed = true
 					}
 				case OpLoadArrTable, OpGuardShape, OpLoadSlotTable, OpLoadSlotFloat, OpLoadSlotNumFloat, OpLoadSlotInt, OpGuardValArr,
-					OpGuardSlotCalleePro, OpGuardSlotTag, OpGuardProtoEpoch, OpGuardICCalleeAbs, OpGuardMetaIndexLeaf:
+					OpGuardSlotCalleePro, OpGuardSlotTag, OpGuardProtoEpoch, OpGuardICCalleeAbs, OpGuardMetaIndexLeaf, OpLoadProtoField:
 					if !hoistReadOnly {
 						continue
 					}

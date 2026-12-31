@@ -849,6 +849,195 @@ func (e *a64OptEmit) emitGuardMetaIndexCore(tblR arm64.Reg, shapeRef uint32, icS
 	e.a.BCond(arm64.NE, fail)
 }
 
+func (e *a64OptEmit) emitLoadProtoField(tblR arm64.Reg, loc ir.RegLoc, hasLoc bool, icSlot, constIdx int32, wantFloat, allowWiden bool, fail arm64.Label) {
+	lProxyWalk := e.a.NewLabel()
+	lCheckVal := e.a.NewLabel()
+	lDone := e.a.NewLabel()
+
+	// Save *Table in optVecTmp so fast path and proxy fallback can freely use X12..X17.
+	e.a.STR(tblR, a64Ctx, jitCtxOptVecTmp)
+
+	// Fast path: check warmed icProtoVal in bp.ic[icSlot].
+	e.a.LDR(arm64.X13, a64Ctx, jitCtxCurBP)
+	e.a.LDR(arm64.X13, arm64.X13, jitBPIC)
+	e.a.MOVImm64(arm64.X14, uint64(int64(icSlot)*int64(jitICSize)))
+	e.a.ADD(arm64.X13, arm64.X13, arm64.X14)
+	e.a.LDRB(arm64.X14, arm64.X13, jitICKind)
+	e.a.CMPImm(arm64.X14, uint32(icProtoVal))
+	e.a.BCond(arm64.NE, lProxyWalk)
+	e.a.LDRW(arm64.X14, tblR, jitTblShapeRef)
+	e.a.LDRW(arm64.X15, arm64.X13, jitICShapeRef)
+	e.a.CMPW(arm64.X14, arm64.X15)
+	e.a.BCond(arm64.NE, lProxyWalk)
+	lEpochOK := e.a.NewLabel()
+	e.a.LDRB(arm64.X14, arm64.X13, jitICNoMeta)
+	e.a.CBNZ(arm64.X14, lEpochOK)
+	e.a.LDR(arm64.X14, arm64.X13, jitICEpoch)
+	e.a.LDR(arm64.X15, a64Ctx, jitCtxProtoEpoch)
+	e.a.CMP(arm64.X14, arm64.X15)
+	e.a.BCond(arm64.NE, lProxyWalk)
+	e.a.Bind(lEpochOK)
+	e.a.LDP(arm64.X13, arm64.X14, arm64.X13, jitICVal) // X13=bits, X14=tag
+	e.a.B(lCheckVal)
+
+	// Fallback: dynamic unpoisoned metaProxy walk (handles fresh proto tables across calls).
+	e.a.Bind(lProxyWalk)
+	if constIdx < 0 || e.alloc.UsedSpills > 30 {
+		e.a.B(fail)
+	} else {
+		e.a.LDR(arm64.X12, a64Ctx, jitCtxOptVecTmp) // X12 = *Table (receiver)
+		e.a.LDRB(arm64.X13, arm64.X12, jitTblFlags)
+		e.a.MOVZ(arm64.X14, uint16((1<<jitTblFlagIsProtoBit)|(1<<jitTblFlagHashBit)), 0)
+		e.a.TST(arm64.X13, arm64.X14)
+		e.a.BCond(arm64.NE, fail)
+		e.a.LDRW(arm64.X13, arm64.X12, jitTblMetaRef)
+		e.a.CBZ(arm64.X13, fail)
+		e.a.LDRW(arm64.X13, arm64.X12, jitTblShapeRef)
+		e.a.CBZ(arm64.X13, fail)
+		e.c.emitResolveSmall(arm64.X13, arm64.X13, arm64.X14) // X13 = *Shape (receiver)
+		e.a.LDRB(arm64.X14, arm64.X13, jitShapeFlags)
+		e.a.MOVZ(arm64.X15, uint16(shapeFlagMetaProxy|shapeFlagMetaProxyPoisoned), 0)
+		e.a.AND(arm64.X14, arm64.X14, arm64.X15)
+		e.a.CMPImm(arm64.X14, uint32(shapeFlagMetaProxy))
+		e.a.BCond(arm64.NE, fail)
+		// Save protoRef = sh.metaRef in optSpill[30].
+		e.a.LDRW(arm64.X14, arm64.X13, jitShapeMetaRef)
+		e.a.CBZ(arm64.X14, fail)
+		e.a.STR(arm64.X14, a64Ctx, jitCtxOptSpill+30*8)
+
+		// Load key = consts[constIdx] into X14=bits, X15=tag.
+		e.a.LDR(arm64.X14, a64Ctx, jitCtxConsts)
+		e.a.MOVImm64(arm64.X15, uint64(int64(constIdx)*16))
+		e.a.ADD(arm64.X14, arm64.X14, arm64.X15)
+		e.a.LDP(arm64.X14, arm64.X15, arm64.X14, 0)
+
+		// Verify key is absent (or tagNil) on receiver. Fast skip if receiver shape length == 0.
+		lCheckProto := e.a.NewLabel()
+		e.a.LDRB(arm64.X16, arm64.X13, jitShapeLength)
+		e.a.CBZ(arm64.X16, lCheckProto)
+
+		e.a.LDRW(arm64.X13, arm64.X12, jitTblShapeRef)
+		e.a.MOVZ(arm64.X17, 32, 0)
+		lOwnWalk := e.a.NewLabel()
+		lOwnNext := e.a.NewLabel()
+		lOwnFound := e.a.NewLabel()
+		e.a.Bind(lOwnWalk)
+		e.a.CBZ(arm64.X13, lCheckProto)
+		e.a.SUBSImm(arm64.X17, arm64.X17, 1)
+		e.a.BCond(arm64.LT, fail)
+		e.c.emitResolveSmall(arm64.X13, arm64.X13, arm64.X16) // X13 = *Shape
+		e.a.LDR(arm64.X16, arm64.X13, jitShapeKeyVal+jitValTag)
+		e.a.CMP(arm64.X16, arm64.X15)
+		e.a.BCond(arm64.NE, lOwnNext)
+		e.a.LDR(arm64.X16, arm64.X13, jitShapeKeyVal+jitValBits)
+		e.a.CMP(arm64.X16, arm64.X14)
+		e.a.BCond(arm64.EQ, lOwnFound)
+		e.a.Bind(lOwnNext)
+		e.a.LDRW(arm64.X13, arm64.X13, jitShapeParentRef)
+		e.a.B(lOwnWalk)
+		e.a.Bind(lOwnFound)
+		e.a.LDRB(arm64.X16, arm64.X13, jitShapeSlot)
+		e.a.CMPImm(arm64.X16, 128)
+		e.a.BCond(arm64.HS, fail)
+		e.a.LDRW(arm64.X17, arm64.X12, jitTblSlotsLen)
+		e.a.CMPW(arm64.X16, arm64.X17)
+		e.a.BCond(arm64.HS, fail)
+		e.a.LDRW(arm64.X17, arm64.X12, jitTblStorageRef)
+		lOwnExt := e.a.NewLabel()
+		lOwnBase := e.a.NewLabel()
+		e.a.CBNZ(arm64.X17, lOwnExt)
+		e.a.ADDImm(arm64.X13, arm64.X12, uint32(jitTblInlineSlots))
+		e.a.B(lOwnBase)
+		e.a.Bind(lOwnExt)
+		e.c.emitResolveSmall(arm64.X17, arm64.X13, arm64.X17)
+		e.a.Bind(lOwnBase)
+		e.a.ADDShift(arm64.X13, arm64.X13, arm64.X16, arm64.ShiftLSL, 4)
+		e.a.LDR(arm64.X16, arm64.X13, jitValTag)
+		e.a.CMPImm(arm64.X16, uint32(tagNil))
+		e.a.BCond(arm64.NE, fail)
+
+		// Now resolve proto = *Table(optSpill[30]) and look up constIdx in proto's shape chain.
+		// X14=keyBits, X15=keyTag are still live!
+		e.a.Bind(lCheckProto)
+		e.a.LDR(arm64.X12, a64Ctx, jitCtxOptSpill+30*8)
+		e.c.emitResolveSmall(arm64.X12, arm64.X12, arm64.X16) // X12 = *Table (proto)
+		e.a.LDRB(arm64.X13, arm64.X12, jitTblFlags)
+		e.a.MOVZ(arm64.X16, uint16(1<<jitTblFlagHashBit), 0)
+		e.a.TST(arm64.X13, arm64.X16)
+		e.a.BCond(arm64.NE, fail)
+		e.a.LDRW(arm64.X13, arm64.X12, jitTblShapeRef)
+		e.a.MOVZ(arm64.X17, 32, 0)
+		lPWalk := e.a.NewLabel()
+		lPNext := e.a.NewLabel()
+		lPFound := e.a.NewLabel()
+		e.a.Bind(lPWalk)
+		e.a.CBZ(arm64.X13, fail)
+		e.a.SUBSImm(arm64.X17, arm64.X17, 1)
+		e.a.BCond(arm64.LT, fail)
+		e.c.emitResolveSmall(arm64.X13, arm64.X13, arm64.X16) // X13 = *Shape
+		e.a.LDR(arm64.X16, arm64.X13, jitShapeKeyVal+jitValTag)
+		e.a.CMP(arm64.X16, arm64.X15)
+		e.a.BCond(arm64.NE, lPNext)
+		e.a.LDR(arm64.X16, arm64.X13, jitShapeKeyVal+jitValBits)
+		e.a.CMP(arm64.X16, arm64.X14)
+		e.a.BCond(arm64.EQ, lPFound)
+		e.a.Bind(lPNext)
+		e.a.LDRW(arm64.X13, arm64.X13, jitShapeParentRef)
+		e.a.B(lPWalk)
+		e.a.Bind(lPFound)
+		e.a.LDRB(arm64.X14, arm64.X13, jitShapeSlot)
+		e.a.CMPImm(arm64.X14, 128)
+		e.a.BCond(arm64.HS, fail)
+		e.a.LDRW(arm64.X15, arm64.X12, jitTblSlotsLen)
+		e.a.CMPW(arm64.X14, arm64.X15)
+		e.a.BCond(arm64.HS, fail)
+		e.a.LDRW(arm64.X15, arm64.X12, jitTblStorageRef)
+		lPExt := e.a.NewLabel()
+		lPBase := e.a.NewLabel()
+		e.a.CBNZ(arm64.X15, lPExt)
+		e.a.ADDImm(arm64.X12, arm64.X12, uint32(jitTblInlineSlots))
+		e.a.B(lPBase)
+		e.a.Bind(lPExt)
+		e.c.emitResolveSmall(arm64.X15, arm64.X12, arm64.X16)
+		e.a.Bind(lPBase)
+		e.a.ADDShift(arm64.X12, arm64.X12, arm64.X14, arm64.ShiftLSL, 4)
+		e.a.LDP(arm64.X13, arm64.X14, arm64.X12, 0) // X13=bits, X14=tag
+	}
+
+	// lCheckVal: X13=bits, X14=tag
+	e.a.Bind(lCheckVal)
+	if wantFloat {
+		lNotFlt := e.a.NewLabel()
+		e.a.CMPImm(arm64.X14, uint32(tagFloat))
+		e.a.BCond(arm64.NE, lNotFlt)
+		if hasLoc {
+			d := e.dstF(loc, arm64.D24)
+			e.a.FMOVToF(d, arm64.X13)
+			e.storeF(loc, d)
+		}
+		e.a.B(lDone)
+		e.a.Bind(lNotFlt)
+		if allowWiden {
+			e.a.CMPImm(arm64.X14, uint32(tagInt))
+			e.a.BCond(arm64.NE, fail)
+			if hasLoc {
+				d := e.dstF(loc, arm64.D24)
+				e.a.SCVTF(d, arm64.X13)
+				e.storeF(loc, d)
+			}
+		} else {
+			e.a.B(fail)
+		}
+	} else {
+		e.a.CMPImm(arm64.X14, uint32(tagInt))
+		e.a.BCond(arm64.NE, fail)
+		if hasLoc {
+			e.storeG(loc, arm64.X13)
+		}
+	}
+	e.a.Bind(lDone)
+}
+
 func (e *a64OptEmit) emitPreheader(defaultFail arm64.Label) {
 	for i := range e.reg.Preheader {
 		in := &e.reg.Preheader[i]
@@ -1716,6 +1905,9 @@ func (e *a64OptEmit) emitPreheader(defaultFail arm64.Label) {
 					e.storeG(loc, arm64.X13)
 				}
 			}
+		case ir.OpLoadProtoField:
+			tblR := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
+			e.emitLoadProtoField(tblR, loc, hasLoc, in.AuxIdx, int32(in.ImmI2-1), in.Type == ir.TFloat, in.ImmI != 0, fail)
 		case ir.OpLoadSlotNumFloat:
 			baseR := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
 			lDone := e.a.NewLabel()
@@ -3079,6 +3271,10 @@ func (e *a64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 			} else {
 				e.storeG(loc, arm64.X13)
 			}
+
+		case ir.OpLoadProtoField:
+			tblR := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
+			e.emitLoadProtoField(tblR, loc, true, in.AuxIdx, int32(in.ImmI2-1), in.Type == ir.TFloat, in.ImmI != 0, e.deopt)
 
 		case ir.OpGuardMetaNewIndexInc:
 			valID := ir.NoVal
@@ -4680,7 +4876,7 @@ func canA64Unroll(reg *ir.LoopRegion) int {
 			return 0
 		}
 		switch in.Op {
-		case ir.OpIDivI, ir.OpModI, ir.OpLenTable, ir.OpLoadArrTable, ir.OpGuardShape, ir.OpLoadSlotTable, ir.OpGuardValArr, ir.OpGuardSlotTag, ir.OpGuardSlotCalleePro, ir.OpGuardMetaIndexLeaf, ir.OpGuardMetaNewIndexInc, ir.OpNewTableSmall, ir.OpStoreArrTable:
+		case ir.OpIDivI, ir.OpModI, ir.OpLenTable, ir.OpLoadArrTable, ir.OpGuardShape, ir.OpLoadSlotTable, ir.OpGuardValArr, ir.OpGuardSlotTag, ir.OpGuardSlotCalleePro, ir.OpGuardMetaIndexLeaf, ir.OpLoadProtoField, ir.OpGuardMetaNewIndexInc, ir.OpNewTableSmall, ir.OpStoreArrTable:
 			return 0
 		case ir.OpLoadSlotFloat, ir.OpLoadSlotNumFloat, ir.OpLoadSlotInt, ir.OpLoadArrInt, ir.OpLoadArrFloat, ir.OpLoadArrGenericFloat, ir.OpLoadArrBool, ir.OpStoreArrInt, ir.OpStoreArrFlt, ir.OpStoreArrGenericFlt, ir.OpStoreArrBool:
 			if !in.BCE {
