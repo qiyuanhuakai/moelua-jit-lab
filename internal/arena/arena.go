@@ -336,7 +336,8 @@ type Arena struct {
 	pages      [][]byte
 	pagePtrs   []unsafe.Pointer
 	pageMeta   []pageMeta
-	sparePage  []byte         // 1-page hysteresis cache (always PageSize) to avoid thrashing
+	sparePages [8]smallSpare  // bounded LIFO cache of full 64 KiB pages + zeroed bitmaps (cap 1 when activePages == 0)
+	sparePageN int
 	spareSmall [2]smallSpare  // compact <= 2 KiB page cache while activePages > 0 (dropped on TrimIdle/ReleaseSpare/empty)
 	largeSpans []largeSpan    // 1-based directory of dedicated noscan spans (> MaxSmallSize)
 	ledger     *Ledger        // optional per-State accounting & limit ledger
@@ -442,8 +443,8 @@ func (a *Arena) ActiveLargeSpans() int { return int(a.activeLarge) }
 // (standalone active slab pages + retained shared flat slab + cached spare pages/bitmaps + active large spans).
 func (a *Arena) BackingBytes() int64 {
 	total := a.backingSlabBytes + a.sharedSlabBytes
-	if a.sparePage != nil {
-		total += int64(len(a.sparePage))
+	for i := range a.sparePageN {
+		total += int64(len(a.sparePages[i].buf))
 	}
 	for i := range a.spareSmall {
 		total += int64(len(a.spareSmall[i].buf)) + int64(cap(a.spareSmall[i].bits))*8
@@ -1756,9 +1757,25 @@ func (a *Arena) allocPage(cls uint8) (uint32, error) {
 	var liveBits []uint64
 	var ownerID uint32
 	if a.curOwnerID() == 0 {
-		if pageBytes == PageSize && len(a.sparePage) == PageSize {
-			buf = a.sparePage
-			a.sparePage = nil
+		if pageBytes == PageSize && a.sparePageN > 0 {
+			pick := -1
+			for i := a.sparePageN - 1; i >= 0; i-- {
+				if len(a.sparePages[i].bits) == bitWords && cap(a.sparePages[i].bits) == bitWords {
+					pick = i
+					break
+				}
+			}
+			if pick >= 0 {
+				buf = a.sparePages[pick].buf
+				liveBits = a.sparePages[pick].bits
+				a.sparePageN--
+				a.sparePages[pick] = a.sparePages[a.sparePageN]
+				a.sparePages[a.sparePageN] = smallSpare{}
+			} else {
+				a.sparePageN--
+				buf = a.sparePages[a.sparePageN].buf
+				a.sparePages[a.sparePageN] = smallSpare{}
+			}
 		} else if pageBytes <= smallSpareMaxBytes {
 			pick := -1
 			for i := range a.spareSmall {
@@ -2087,12 +2104,20 @@ func (a *Arena) reclaimEmptyPage(pid uint32, meta *pageMeta) (metaFreed int64) {
 		} else if a.curOwnerID() == 0 {
 			if a.activePages == 0 {
 				a.spareSmall = [2]smallSpare{}
-				if a.sparePage == nil && len(buf) == PageSize {
-					a.sparePage = buf
+				for i := 1; i < a.sparePageN; i++ {
+					a.sparePages[i] = smallSpare{}
+				}
+				if a.sparePageN > 1 {
+					a.sparePageN = 1
+				}
+				if a.sparePageN == 0 && len(buf) == PageSize {
+					a.sparePages[0] = smallSpare{buf: buf, bits: oldBits}
+					a.sparePageN = 1
 				}
 			} else if len(buf) == PageSize {
-				if a.sparePage == nil {
-					a.sparePage = buf
+				if a.sparePageN < len(a.sparePages) {
+					a.sparePages[a.sparePageN] = smallSpare{buf: buf, bits: oldBits}
+					a.sparePageN++
 				}
 			} else if isInitialSmall {
 				var spareBits []uint64
@@ -2359,7 +2384,8 @@ func Slice[T any](a *Arena, ref ObjRef, byteOff, n int) []T {
 
 // ReleaseSpare drops cached empty spare pages back to Go.
 func (a *Arena) ReleaseSpare() {
-	a.sparePage = nil
+	clear(a.sparePages[:a.sparePageN])
+	a.sparePageN = 0
 	a.spareSmall = [2]smallSpare{}
 }
 
@@ -2565,7 +2591,8 @@ func (a *Arena) shrinkLargeSpans() bool {
 // 64 KiB pages to Go's shared mheap and do not stay latched at 64 KiB slabs after
 // transient allocation spikes have been collected.
 func (a *Arena) TrimIdle() {
-	a.sparePage = nil
+	clear(a.sparePages[:a.sparePageN])
+	a.sparePageN = 0
 	a.spareSmall = [2]smallSpare{}
 	var active [NumClasses]uint8
 	curOwner := a.curOwnerID()
@@ -2637,7 +2664,8 @@ func (a *Arena) Close() {
 	a.largeShrink = shrinkHint{}
 	a.pageShrinkState = shrinkInactive
 	a.largeShrinkState = shrinkInactive
-	a.sparePage = nil
+	clear(a.sparePages[:a.sparePageN])
+	a.sparePageN = 0
 	a.spareSmall = [2]smallSpare{}
 	a.largeSpans = nil
 	a.freeLarge = 0
