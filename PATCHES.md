@@ -1,6 +1,6 @@
-# MoeLua JIT Lab 补丁总览与技术说明（`v0.3.8`–`v0.3.24`）
+# MoeLua JIT Lab 补丁总览与技术说明（`v0.3.8`–`v0.3.25`）
 
-> 本文按**时间顺序**完整汇总本仓库从 `v0.3.8` 至 `v0.3.24`（`3aa52f9`）的全部 **211 项补丁**（编号 `1`–`211`），逐项说明其实现机制、意义与作用。  
+> 本文按**时间顺序**完整汇总本仓库从 `v0.3.8` 至 `v0.3.25`（`6e99f45`）的全部 **247 项补丁**（编号 `1`–`247`），逐项说明其实现机制、意义与作用。  
 > 上游基准：原基于 `yuchanns/moelua` `9dfa7c2`，自 **`v0.3.23`** 起合入 `9dfa7c2..4f8d5cd`（`v0.2.0-alpha.3`）并切换至新基线 **`4f8d5cd`**。
 
 ## 演进总览与里程碑
@@ -21,12 +21,13 @@
 | **`v0.3.22`** | `185–194` | `5df7a49`–`0c2780c` | 10 | `v0.3.22` | `MOVSD → MOVAPD`、SRA/`5..8` 预塑形、字段 `*Table` 复用、4× 浮点归约、**R7 Stage 3** |
 | **`v0.3.23`** | `195` | `c194857` | 1 | `v0.3.23` | 三路合并上游 `9dfa7c2..4f8d5cd`（`v0.2.0-alpha.3`）并切换新基线 `4f8d5cd` |
 | **`v0.3.24`** | `196–211` | `6f7c8eb`–`3aa52f9` | 16 | `v0.3.24` | 文档完善、冷启动/内存瘦身与精简/批处理 CLI、全面正确性审计修复（含 ARM64 跨平台蹦床自测） |
+| **`v0.3.25`** | `212–247` | `a38c358`–`6e99f45` | 36 | `v0.3.25` | 条件错误叶 `pcall` 内联、R7 二进浮点、懒编译蹦床助手、`__index` `OpLoadProtoField`、字典表 `icEnvSlot`、2 路多态可变 `OP_SELF`、2 参二元自递归、尾剥离 BCE、SSE2 `OpSelectF` 与 11 项审计加固（103 项中位数 `4.00× → 8.83×`） |
 
 > 说明：本文中涉及 ARM64 的补丁均完成了 `GOOS=linux GOARCH=arm64` 交叉 `vet`/`build`、宿主端发射校验（`emit_check`）以及 `v0.3.24` 新增的跨平台 ARM64 蹦床与逻辑立即数/LR 守卫自测（`vm/jit_arm64_trampoline_test.go`，可直接在 AMD64 与 ARM64 宿主上运行），但**尚未在真实 ARM64 硬件上原生执行**。
 
 ---
 
-## 全部补丁时间线（`1`–`211`）
+## 全部补丁时间线（`1`–`247`）
 
 ### 1. `v0.3.8`：Arena 内联分配、表/Shape IC、Tier-1/Tier-2 框架与首批循环优化（`1`–`60`）
 
@@ -295,6 +296,42 @@
 | 209 | `4df930d` | — | 正确性/IR | **在 `findUnusedFusedCmpConst` 与 `matchSpilledArrIntSwap` 守卫 `BatchPoll` 使用（L2）**：阻止死常量/数组加载消除误删被 `blk.Term.BatchPollCnt`/`BatchPollLo` 引用的值；新增 `vm/jit_audit_v0324_ir_test.go` 覆盖 C3/H2/L2 全回归与正例校验 |
 | 210 | `4c3619b` | — | 正确性/VM | **在 `vm/table.go` 全部 5 处 `arrGeneric` `nil` 写入路径设置 `tblFlagMayHaveNil`（H1）**：覆盖 `RawSetInt` 快路径、`rawSetIntSlow` 三种类型化数组提升路径与 `trySetExistingInt`，修复热 Tier-2 `OpLenTable` 与 PUC Lua 5.5.1 的长度分歧 |
 | 211 | `3aa52f9` | `v0.3.24` | 正确性/VM | **在 `tryFastStringCharOpen`/`tryFastStringCharUnpack`/`tryFastStringSub`（`C!=0`）恢复 `th.top` 并在 `tryFastTableUnpack` 调用 `noteStack`（M1）**：修复快路径残留过高栈顶导致的高水位清理与 GC 扫描隐患；新增 `vm/jit_audit_v0324_vm_test.go` 覆盖 H1/M1 对拍与 GC 终结器回归 |
+| 212 | `a38c358` | — | 文档 | **导出全量 103 项对比图 `docs/assets/bench-all-103.svg` 并在 `README.md`/`PATCHES.md` 补充 JIT 热点探针与诊断体系说明**：修正基准表列头口径并汇总全部 103 项基准资产 |
+| 213 | `97f5a0b` | — | 反馈/JIT | **不变守卫 2-strike `preheader_fail` 暂阻并在 Tier-2 升级重置 `blockedFor`（AMD64+ARM64）**：消除 `extra/shape_fallback` 高频无效 OSR（`preheader_fail` `12,294 → 7`） |
+| 214 | `7c9ff02` | — | IR/上值 | **在 `OpGuardCalleeClosedInt` 放行同帧未别名开放上值（AMD64+ARM64）**：消除 `closure_upval` 全部 `262,133` 次 `preheader_fail`（`B 1.87× → 39.06×`） |
+| 215 | `01045c3` | — | IR/元表 | **新增 Tier-2 原型表 `__index` 字段读取 `OpLoadProtoField` 并支持 LICM 外提（AMD64+ARM64）**：严格绑定 `protoEpoch`/形状/元表守卫，使 `meta_index` 惩罚由 `14.15×` 降至 `~1.1×`（`B 1.22× → 86.55×`） |
+| 216 | `51df116` | — | 表/IC | **为 `OP_SETTABUP` 填充并执行 `icOwnSlot` 快路径（AMD64+ARM64）**：消除 `mixed12/object_pool` 封闭表上值写入的 `24,297` 次 Go 冷退出 |
+| 217 | `1fef2f5` | — | `pcall`/IR | **将 Tier-2 纯叶 `pcall` 内联泛化至条件 `error(const, 0)` 叶函数（AMD64+ARM64）**：零抛错 SSA 降级（`ok=false, v=const`），严格守卫规范内建 `error` 与 `level==0`；直接推动 `audit12/pcall_mixed` `2.44× → 35.41×`、`mixed12/skip_bad` `2.29× → 36.28×` |
+| 218 | `d0d1b6b` | — | 算法 R7 | **在 R7 `PeriodicSeq` 浮点求和支持精确二进缩放浮点（AMD64+ARM64）**：以 `K ∈ {2^16, 1.0}` 零误差缩放覆盖非整数二进小数（严格拒非二进/`-0.0`/`NaN`/`Inf`），`audit-ext/modk` `B 4.09× → 48.67×` |
+| 219 | `3df8c75` | — | 蹦床/启动 | **按需懒编译 7 个重量级表/元表/字典蹦床助手（AMD64+ARM64）**：拆分为 `getJITExtraHelpers()`，仅在原型实际调用时编译，降低冷编译体积与耗时（`micro/pcall` `5.84× → 7.44×`、`micro/call` `8.89× → 14.42×`） |
+| 220 | `5202a82` | — | 正确性/IR | **加固条件错误叶 `pcall` 校验、循环携带槽与空前驱合并**：移除 `cArg==1/2` 提前返回确保校验 `CmpPC` 与 `[SkipPC, RetPC)`；拒绝循环携带 `a+1` 异构错误常量；空前驱也记录 `condErrSeen[succBlk]=true`（含 3 项 PUC 5.5.1 回归） |
+| 221 | `2690a2d` | — | 闭包/算术 | **单态 `*Proto` 闭包数组叶内联、统一上值快照与快速非负/梅森取模（AMD64+ARM64）**：新增 `OpLoadArrClosure`/`OpGuardArrUniformClosure`/`OpLoadUniformClosureUV`，解除 `audit12/events` 间接调用瓶颈 |
+| 222 | `c8401dd` | — | OOP/多态 | **动态 IC 与 2 路多态可变 `OP_SELF` 叶方法内联（AMD64+ARM64）**：支持自有槽 `OP_SETFIELD` 写 `self` 与 2 类对象菱形分派，推动 `mixed12/moving_box` `1.17× → 11.29×`、`audit12/polymorphic` `1.12× → 5.91×` |
+| 223 | `e1a0638` | — | 正确性/IR | **修复 `OpLoadUniformClosureUV` 预首部跳 `fail` 与 `markWrittenShapes` 支配性**：避免从预首部误跳 `e.deopt`；分离 `block0NonNil` 与块内 `seenNonNil` 防非支配读误抑 `__newindex` 守卫 |
+| 224 | `16eed34` | — | 递归/后端 | **新增 2 参纯二元整数自递归快速路径 `pureBinRec2Plan`（AMD64+ARM64）**：硬件栈直呼并支持叶对短路与溢出/轮询完整帧物化，`audit12/recursive` `2.02× → 9.40×` |
+| 225 | `c08b907` | — | IR/BCE | **跨 `OpSetVar` 传播被支配数组 BCE**：在 `runDominatedStoreAndInnerWhileBCE` 追踪 `(arr, LoopVar)` 等价性 |
+| 226 | `75440e3` | — | IR/控制流 | **合并共享单一头部的多回边 `LoopWhile` 循环**：解锁 Lua 5.5 跳转线索化的 `while ... if/else` 独立与嵌套循环 |
+| 227 | `b9344e2` | — | IR/选择 | **将小型纯标量菱形 `if-conversion` 为无分支 `OpSelectI`**：减少短分支预测失败 |
+| 228 | `1dcbb65` | — | 表/后端 | **为 `OpLoadArrInt` 新增线外哈希键 `0` 快路径（AMD64+ARM64）**：在 `idx==0` 且其余访问已 BCE 证明时直查 `nodes[0]`，消除 `knapsack` 540 次末轮去优化 |
+| 229 | `b1cde19` | — | IR/后端 | **新增二分查找 `InnerWhile` BCE、GPR `OpSelectI`/`OpCmpI` 合并与原地 `CMOVQ`**：`mixed12/prefix_search` `1.06× → 3.28×` |
+| 230 | `7abd328` | — | IR/后端 | **外提内层 `while` 只读字段、槽位精确 CSE 与 BCE 槽位标签写消除（AMD64+ARM64）**：减少 `NBody` 等嵌套循环冗余重载与标签写入 |
+| 231 | `288cee1` | — | IR/后端 | **提升上三角 `RMW` 浮点槽（带两两互异守卫 `len<=32`）与内层轮询预留（AMD64+ARM64）**：保持外层循环寄存器驻留并修正直落发射 |
+| 232 | `37f75bb` | — | 浮点/后端 | **新增无分支 SSE2 `OpSelectF`、比较-选择融合与 BCE 浮点数组 SIB 直寻址（AMD64+ARM64）**：严格保留 `NaN`/`-0.0` 语义 |
+| 233 | `60222b9` | — | IR/选择 | **将 BCE 已证明的单臂条件整数数组写入 `if-conversion` 为无分支 `OpSelectI` + 存储** |
+| 234 | `6b27857` | — | 正确性/IR | **前置 `RMW` 退出写回并加固 `tryCondArrStore` 别名与索引追踪**：防内层后读取旧值及别名数组/更新索引误覆写 |
+| 235 | `3dc4008` | — | 正确性/IR | **集成 `OpLoadProtoField` CSE 失效与被调用者 `error` 预首部守卫**：消除跨作者合入接缝隐患 |
+| 236 | `3b0f5dd` | — | 正确性/IR | **为 `Term.CondVal` 访问补齐 `TermCondBr` 守卫**：修复 `goto.lua` `NextVal==0` 引发的 panic |
+| 237 | `43e5e2d` | — | 清理 | **区分懒编译扩展助手偏移量命名与核心蹦床偏移量**：避免符号歧义 |
+| 238 | `6646466` | — | IR/寄存器 | **下沉 `select` 比较、优先分配热点预首部/变量并扩展死输入 GPR/FP 复用**：`scimark/MC` 提速至 `8.38×` |
+| 239 | `308bfd9` | — | IR/BCE | **新增递减循环移位偏移加载尾迭代剥离 `TailPeelBCE` 与直写 `dstG` `OpLoadArrInt`（AMD64+ARM64）**：剥离 `j==weight` 边界迭代使热循环零越界/键 0 检查，`mixed12/knapsack` `6.60× → 11.06×` |
+| 240 | `e39efc6` | — | IR/轮询 | **为计数内层循环添加精确 `BatchPoll` 并收紧 `OpGuardArrUniformShape`/`OpGuardShape`/`OpLoadArrTable`（AMD64+ARM64）**：以精确 `hi-lo+1` 替代固定 32-tick 预扣，`awfy/NBody` 达 `8.03×` |
+| 241 | `e87422f` | — | 性能修复 | **中途 Tier-2 升级时不清空 `ctx.blockedFor`**：修复 `game/spectralnorm` 回退（`1.20× → 1.68×`，反超 `v0.3.23`） |
+| 242 | `a5911b7` | — | 表/IC | **为字典模式 `OP_GETFIELD` 与 `OP_SELF` 新增 `icEnvSlot` 快路径（AMD64+ARM64）**：消除 `v0.3.24` 紧凑字典标准库导致的 150k–210k 字典冷退出，`mixed12/pixel_blend` `0.95× → 8.83×`、`path_components` `1.59× → 8.26×`、`audit12/stencil` `1.02× → 1.31×` |
+| 243 | `f5bc09b` | — | 算术/IR | **强度削减循环索引取模 `strengthReduceIdxMod` 并添加 `[0, 2k)` `OpModI` 快路径（AMD64+ARM64）** |
+| 244 | `7dd14dc` | — | 正确性/AMD64 | **修复 `OpGuardTabUpPCall` 预首部守卫踩踏 `R11`（`x64OptGPRs[5]`）**：改存 `*ICEntry` 至 `jitCtxOptVecTmp` |
+| 245 | `944db22` | — | IR/多态 | **动态 1/2-Shape 统一表数组 BCE（`runUniformDynShapeBCE`）与 `OpCmpShapeDyn` 分支融合（AMD64+ARM64）**：`mixed12/moving_box` `5.62× → 11.29×`、`audit12/polymorphic` `4.78× → 5.91×` |
+| 246 | `21d94e7` | — | 正确性/IR | **加固 `runUniformDynShapeBCE` 的 `varFromArr` 溯源与 2-Shape 菱形表身份检查**：防止非数组初值或双元素加载误消除守卫 |
+| 247 | `6e99f45` | `v0.3.25` | 正确性/字符串 | **守卫 `emitPeriodicStrByte` 非 2 幂周期有符号 `int64` 回绕（AMD64+ARM64）**：修复由 `6646466` 暴露的预存回绕缺陷（`audit-v0314/edge/wrap_*.lua`）并补齐 PUC 5.5.1 回归测试 |
 
 ---
 
@@ -310,15 +347,15 @@
 | **`AlgR4`** | `p68-r4` (`1467ab5`) | 精确浮点重复归约（迁自 `#58`/`#60`） | `O(1)` / 周期折算 | 严格保持 IEEE-754 逐次舍入、负零、NaN 与无穷语义 |
 | **`AlgR5`** | `p69-r5` (`4892c47`) | 只读稠密 `int64` 数组重复归约 | `O(nm) → O(n)` | 证明跨遍无别名写、孔洞、弱表、元方法及回调干扰 |
 | **`AlgR6`** | `v0.3.18` (`5995201`) | 周期覆盖写环形数组尾段保留 | 尾段 `K(P)` | `P=2^k` 时 `K=P`，否则 **`K=2P-1`**（防有符号回绕取模错误） |
-| **`AlgR7`** | `v0.3.20`–`v0.3.24` | 通用周期序列归约（单/查表/双序列 `lcm<=4096`） | 扫描 `O(P)` / 归约 `O(1)` | 支持任意正整数/运行时 `P`、正反向与步进、`StrByte`/`TArrInt`/`TArrFloat`/`lut`；非 2 幂 `int64` 无回绕守卫；浮点严格拒 `NaN`/`-0.0`；拒绝含未匹配非 BCE `OpModI` 循环（`f484b4c`） |
+| **`AlgR7`** | `v0.3.20`–`v0.3.25` | 通用周期序列归约（单/查表/双序列 `lcm<=4096`） | 扫描 `O(P)` / 归约 `O(1)` | 支持任意正整数/运行时 `P`、正反向与步进、`StrByte`/`TArrInt`/`TArrFloat`/`lut`；精确二进缩放浮点求和（`d0d1b6b`）；非 2 幂 `int64` 无回绕守卫（含 `emitPeriodicStrByte` `6e99f45`）；浮点严格拒 `NaN`/`-0.0`；拒绝含未匹配非 BCE `OpModI` 循环（`f484b4c`） |
 
 ## JIT 性能热点探针与诊断方法
 
-仓库中全部 211 项补丁的发现、归因与回归验证均依托独立的「探针与诊断闭环」（正式计时与插桩诊断进程严格分离）：
+仓库中全部 247 项补丁的发现、归因与回归验证均依托独立的「探针与诊断闭环」（正式计时与插桩诊断进程严格分离）：
 
 - **全量 103 项基准与探针矩阵**：包含 `upstream` 61 项（`awfy` 14 + `game` 6 + `scimark` 5 + `own` 4 + `micro` 3 + **`pair` 16 项成对语言特征探针** + **`extra` 13 项边界专项探针**）、`audit12` 12 项外部合成负载、`mixed12` 12 项独立混合任务与 `heldout` 18 项留出泛化集（含 2 项负样本）。其中 `pair/*` 覆盖 `field`、`nested`、`call`、`method`、`intrinsic`、`slice`、`alloc`、`stride` 8 组 A/B 对照，用 `extra_cost = (JIT_B / JIT_A) / (默认_B / 默认_A)` 隔离单一特征成本。
 - **Go `-overlay` 零指令原生 CPU 热点采样**：外部 Lab 工具在编译期记录 `bytecode`、`loop_preheader`、`loop_vec`、`loop_scalar`、`loop_epilogue`、`loop_poll`、`loop_deopt`、`cold`、`poll`、`trampoline` 地址区间（不向 JIT 代码插入额外指令），将 CPU profile 叶子 PC 映射至源码行与循环子区，驱动自动瓶颈分诊（`cold_exit_bound`、`gc_bound`、`native_callback_bound`）。
 - **冷退出上下文、源码行号与独立堆探针**：在独立诊断进程采集 `native_to_go_by_opcode`、细分 `exit_context`、Lua 行号/PC 级冷退出位置（`sites`）、Tier-2 编译/拒绝/去优化计数与进程级 Go 堆分配/GC 计数（`heap`）。
 - **仓库内置遥测与验证**：提供 `MOELUA_JIT_ALG`（`all`/`off`/`dry`/逐规则）与 `AlgStats`/`AlgDiag`、`vm/jit_feedback.go` 类型与 `preheader` 失败反馈、SHA-256 离线 PGO 缓存、`cmd/benchcmp` 子进程峰值 RSS 探针、454 项 PUC Lua 5.5.1 自动差分模糊器及跨平台 ARM64 蹦床自测；外部 Python/Go `-overlay` 工具与离线看板保留在仓库外以保持 Go 模块零额外依赖。
 
-**验证汇总（`v0.3.24`）**：`go test -count=1 ./...` 全包 PASS（含 `LUA55_TESTES`、**454 项 `R1..R7` 自动差分模糊 0 差异**、新增 `vm/jit_arm64_trampoline_test.go` / `vm/jit_audit_v0324_ir_test.go` / `vm/jit_audit_v0324_vm_test.go`、以及 `cmd/moelua-slim` / `cmd/moelua-batch` `-race`）、4 个构建标签全通过、`GOOS=linux GOARCH=arm64` 交叉 `go vet`/`go build` 全通过、`audit-v0317`/`audit-v0314`/`audit-v038` 与 `v0.3.24` PUC Lua 5.5.1 对拍全 0 差异。
+**验证汇总（`v0.3.25`）**：`go test -count=1 ./...` 全包 PASS（含 `LUA55_TESTES`、**454+ 项 `R1..R7` 自动差分模糊 0 差异**、`TestARM64*`、全部 `v0.3.24`/`v0.3.25` 回归测试及 `cmd/moelua-slim`/`cmd/moelua-batch` `-race`）、4 个构建标签全通过、`GOOS=linux GOARCH=arm64` 交叉 `go vet`/`go build` 全通过、`build_check.py` **16/16**、`emit_check.py` **100% PASS**（含 ARM64 共享蹦床校验）、历史 76 脚本 × 3 模式（228/228）PUC Lua 5.5.1 对拍全 0 差异；锁核 `CPU 15` 全 103 项中位数达 **`8.8252×`**（**`56/103 ≥ 8.0×`**，几何平均 **`16.3945×`**）。
