@@ -849,6 +849,104 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 					}
 				}
 			} else {
+				// 1. SetVar destination coalescing for GPR OpSelectI: both AMD64 (CMOVQ via RAX)
+				//    and ARM64 (CSEL) read all 3 inputs before writing loc, so writing directly
+				//    into a pinned GPR LoopVar avoids spills and extra MOVs.
+				if in.Op == OpSelectI {
+					lu := lastUse[in.ID]
+					setIdx := -1
+					dstVar := -1
+					for j := idx + 1; j <= lu && j < len(blk.Insts); j++ {
+						sj := &blk.Insts[j]
+						if sj.Dead {
+							continue
+						}
+						if sj.Op == OpSetVar && sj.Args[0] == in.ID {
+							vi := int(sj.AuxIdx)
+							if vi >= 0 && vi < len(res.VarLoc) && !res.VarLoc[vi].IsFP && res.VarLoc[vi].Phys >= 0 {
+								setIdx = j
+								dstVar = vi
+							}
+							break
+						}
+					}
+					if setIdx >= 0 {
+						vr := res.VarLoc[dstVar]
+						safe := true
+						for j := 0; j < idx; j++ {
+							gj := &blk.Insts[j]
+							if gj.Dead || gj.ID == NoVal {
+								continue
+							}
+							if res.ValLoc[gj.ID] == vr && lastUse[gj.ID] > idx {
+								safe = false
+								break
+							}
+						}
+						if safe {
+							for j := idx + 1; j < setIdx; j++ {
+								mj := &blk.Insts[j]
+								if mj.Dead {
+									continue
+								}
+								if mj.Op == OpGetVar && int(mj.AuxIdx) == dstVar {
+									safe = false
+									break
+								}
+								if canDeoptMidLoop(mj) {
+									safe = false
+									break
+								}
+							}
+						}
+						if safe {
+							endCheck := lu
+							if endCheck >= len(blk.Insts) {
+								endCheck = len(blk.Insts) - 1
+							}
+							for j := idx + 1; j <= endCheck; j++ {
+								if j == setIdx {
+									continue
+								}
+								mj := &blk.Insts[j]
+								if !mj.Dead && mj.Op == OpSetVar && int(mj.AuxIdx) == dstVar {
+									safe = false
+									break
+								}
+							}
+						}
+						if safe {
+							res.ValLoc[in.ID] = vr
+							continue
+						}
+					}
+				}
+				// 2. Dead-input GPR reuse for OpCmpI: both AMD64 and ARM64 read both operands
+				//    before writing the boolean result, so reusing a dying input GPR avoids spills.
+				if in.Op == OpCmpI {
+					reused := false
+					for k := uint8(0); k < in.NumArgs; k++ {
+						a := in.Args[k]
+						if a == NoVal {
+							continue
+						}
+						if aLoc, ok := active[a]; ok && !aLoc.IsFP && aLoc.Phys >= 0 && lastUse[a] == idx {
+							delete(active, a)
+							loc = aLoc
+							res.ValLoc[in.ID] = loc
+							if lastUse[in.ID] > idx {
+								active[in.ID] = loc
+							} else {
+								gprBusy[loc.Phys] = false
+							}
+							reused = true
+							break
+						}
+					}
+					if reused {
+						continue
+					}
+				}
 				for r := 0; r < numGPR; r++ {
 					if !gprBusy[r] {
 						gprBusy[r] = true

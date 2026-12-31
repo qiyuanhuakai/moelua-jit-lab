@@ -481,6 +481,9 @@ return bsearch_sum
 				if !in.Dead && in.Op == ir.OpSelectI {
 					selects++
 				}
+				if !in.Dead && in.Op == ir.OpLoadArrInt && !in.BCE {
+					t.Fatalf("expected binary-search OpLoadArrInt(a, mid) to have BCE=true")
+				}
 			}
 		}
 	}

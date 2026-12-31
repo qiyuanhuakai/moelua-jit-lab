@@ -65,6 +65,7 @@ func OptimizeRegionWithConfig(reg *LoopRegion, algFlags AlgFlags, algSink *AlgRe
 			elimDeadLoopVars(reg)
 			runDCE(reg)
 		}
+		detectBinarySearchInnerWhile(reg)
 		detectSeqAppend(reg)
 		runInnerForUnroll2(reg)
 	}
@@ -781,6 +782,215 @@ func ifConvertPureDiamonds(reg *LoopRegion) bool {
 	}
 	reg.Blocks = newBlocks
 	return true
+}
+
+// detectBinarySearchInnerWhile recognizes a 2-block halving binary-search inner while loop:
+//
+//	b0: lo = const >= 1; hi = #arr; goto hb
+//	hb: if lo < hi goto body else goto exit
+//	body: mid = (lo + hi) >> 1; ... arr[mid] ...;
+//	      lo = select(c, lo, mid+1); hi = select(c, mid, hi); goto hb
+//
+// Because 1 <= lo < hi <= #arr on every body entry and (hi - lo) strictly halves each iteration:
+//   - 1 <= mid < #arr holds on every iteration (OpLoadArr*(arr, mid) is BCE=true), and
+//   - the inner loop executes at most 63 iterations (InnerWhileConstIters = 64 hoists poll out).
+func detectBinarySearchInnerWhile(reg *LoopRegion) {
+	if reg == nil || !reg.HasInnerWhile || len(reg.Blocks) < 3 {
+		return
+	}
+	hbID := reg.InnerWhileHeadBlk
+	if hbID <= 0 || hbID >= len(reg.Blocks) {
+		return
+	}
+	b0 := reg.Blocks[0]
+	hb := reg.Blocks[hbID]
+	if b0 == nil || hb == nil || b0.Term.Kind != TermJump || b0.Term.Succ[0] != hbID || hb.Term.Kind != TermCondBr {
+		return
+	}
+	// Check hb compares varLo < varHi (no writes in hb).
+	for i := range hb.Insts {
+		if !hb.Insts[i].Dead && hb.Insts[i].Op == OpSetVar {
+			return
+		}
+	}
+	cmp := findLiveDefInBlock(hb, hb.Term.CondVal)
+	if cmp == nil || cmp.Op != OpCmpI || cmp.NumArgs != 2 {
+		return
+	}
+	aDef := findLiveDefInBlock(hb, cmp.Args[0])
+	bDef := findLiveDefInBlock(hb, cmp.Args[1])
+	if aDef == nil || bDef == nil || aDef.Op != OpGetVar || bDef.Op != OpGetVar || aDef.AuxIdx == bDef.AuxIdx {
+		return
+	}
+	var varLo, varHi int32
+	var bodyID int
+	switch cmp.AuxCond {
+	case CmpLT:
+		varLo, varHi, bodyID = aDef.AuxIdx, bDef.AuxIdx, hb.Term.Succ[0]
+	case CmpGE:
+		varLo, varHi, bodyID = aDef.AuxIdx, bDef.AuxIdx, hb.Term.Succ[1]
+	case CmpGT:
+		varLo, varHi, bodyID = bDef.AuxIdx, aDef.AuxIdx, hb.Term.Succ[0]
+	case CmpLE:
+		varLo, varHi, bodyID = bDef.AuxIdx, aDef.AuxIdx, hb.Term.Succ[1]
+	default:
+		return
+	}
+	if bodyID <= 0 || bodyID >= len(reg.Blocks) || bodyID == hbID {
+		return
+	}
+	body := reg.Blocks[bodyID]
+	if body == nil || body.Term.Kind != TermJump || body.Term.Succ[0] != hbID {
+		return
+	}
+	// Ensure b0 is the sole non-body predecessor of hb.
+	for bi, blk := range reg.Blocks {
+		if blk == nil || bi == 0 || bi == bodyID {
+			continue
+		}
+		if (blk.Term.Kind == TermJump && blk.Term.Succ[0] == hbID) ||
+			(blk.Term.Kind == TermCondBr && (blk.Term.Succ[0] == hbID || blk.Term.Succ[1] == hbID)) {
+			return
+		}
+	}
+	// Check b0 initializes varLo = const >= 1 and varHi = OpLenTable(arrID) / OpLoadArrLen(arrID).
+	preDef := make(map[ValID]*Inst, len(reg.Preheader))
+	for i := range reg.Preheader {
+		if !reg.Preheader[i].Dead {
+			preDef[reg.Preheader[i].ID] = &reg.Preheader[i]
+		}
+	}
+	var loInit, hiInit ValID = NoVal, NoVal
+	for i := range b0.Insts {
+		in := &b0.Insts[i]
+		if !in.Dead && in.Op == OpSetVar && in.NumArgs == 1 {
+			if in.AuxIdx == varLo {
+				loInit = in.Args[0]
+			} else if in.AuxIdx == varHi {
+				hiInit = in.Args[0]
+			}
+		}
+	}
+	if loInit == NoVal || hiInit == NoVal {
+		return
+	}
+	loDef := findLiveDefInBlock(b0, loInit)
+	if loDef == nil {
+		loDef = preDef[loInit]
+	}
+	if loDef == nil || loDef.Op != OpConstInt || loDef.ImmI < 1 {
+		return
+	}
+	hiDef := findLiveDefInBlock(b0, hiInit)
+	if hiDef == nil {
+		hiDef = preDef[hiInit]
+	}
+	if hiDef == nil || (hiDef.Op != OpLenTable && hiDef.Op != OpLoadArrLen) {
+		return
+	}
+	var arrID ValID = NoVal
+	if hiDef.NumArgs == 1 {
+		if arrPre := preDef[hiDef.Args[0]]; arrPre != nil && arrPre.Op == OpGuardTableArr {
+			arrID = arrPre.ID
+		}
+	} else if hiDef.Op == OpLenTable && hiDef.NumArgs == 0 {
+		for i := range reg.Preheader {
+			pi := &reg.Preheader[i]
+			if !pi.Dead && pi.Op == OpGuardTableArr && pi.NumArgs == 0 &&
+				pi.Slot == hiDef.Slot && pi.UpvalIdx == hiDef.UpvalIdx {
+				arrID = pi.ID
+				break
+			}
+		}
+	}
+	if arrID == NoVal {
+		return
+	}
+	// Verify body updates varLo and varHi strictly once via halving mid = (lo + hi) >> 1.
+	bDefs := make(map[ValID]*Inst, len(body.Insts))
+	loWrites, hiWrites := 0, 0
+	var loVal, hiVal ValID = NoVal, NoVal
+	for i := range body.Insts {
+		in := &body.Insts[i]
+		if in.Dead {
+			continue
+		}
+		bDefs[in.ID] = in
+		if in.Op == OpSetVar && in.NumArgs == 1 {
+			if in.AuxIdx == varLo {
+				loWrites++
+				loVal = in.Args[0]
+			} else if in.AuxIdx == varHi {
+				hiWrites++
+				hiVal = in.Args[0]
+			}
+		}
+	}
+	if loWrites != 1 || hiWrites != 1 {
+		return
+	}
+	selLo := bDefs[loVal]
+	selHi := bDefs[hiVal]
+	if selLo == nil || selHi == nil || selLo.Op != OpSelectI || selHi.Op != OpSelectI || selLo.Args[0] != selHi.Args[0] {
+		return
+	}
+	isGetVar := func(id ValID, vi int32) bool {
+		d := bDefs[id]
+		return d != nil && d.Op == OpGetVar && d.AuxIdx == vi
+	}
+	isMidDef := func(midID ValID) bool {
+		md := bDefs[midID]
+		if md == nil || md.Op != OpSarI || md.ImmI != 1 || md.NumArgs != 1 {
+			return false
+		}
+		ad := bDefs[md.Args[0]]
+		if ad == nil || ad.Op != OpAddI || ad.NumArgs != 2 {
+			return false
+		}
+		return (isGetVar(ad.Args[0], varLo) && isGetVar(ad.Args[1], varHi)) ||
+			(isGetVar(ad.Args[0], varHi) && isGetVar(ad.Args[1], varLo))
+	}
+	isMidPlus1 := func(id, midID ValID) bool {
+		d := bDefs[id]
+		if d == nil {
+			return false
+		}
+		if d.Op == OpAddIImm && d.NumArgs == 1 && d.Args[0] == midID && d.ImmI == 1 {
+			return true
+		}
+		return false
+	}
+	var midID ValID = NoVal
+	if isGetVar(selLo.Args[1], varLo) && isGetVar(selHi.Args[2], varHi) {
+		candMid := selHi.Args[1]
+		if isMidDef(candMid) && isMidPlus1(selLo.Args[2], candMid) {
+			midID = candMid
+		}
+	} else if isGetVar(selLo.Args[2], varLo) && isGetVar(selHi.Args[1], varHi) {
+		candMid := selHi.Args[2]
+		if isMidDef(candMid) && isMidPlus1(selLo.Args[1], candMid) {
+			midID = candMid
+		}
+	}
+	if midID == NoVal {
+		return
+	}
+	// Proven: 1 <= mid < arrLen on every body iter (a[mid] is BCE=true).
+	// Note: do NOT set a fixed conservative InnerWhileConstIters=64 here because
+	// actual trip count is ceil(log2(#arr)) (often 8..12); overcharging poll by 64
+	// per outer iteration causes unnecessary Tier-2 poll exits to Go.
+	for i := range body.Insts {
+		in := &body.Insts[i]
+		if in.Dead {
+			continue
+		}
+		switch in.Op {
+		case OpLoadArrInt, OpLoadArrFloat, OpLoadArrGenericFloat, OpLoadArrBool:
+			if in.Args[0] == arrID && in.Args[1] == midID {
+				in.BCE = true
+			}
+		}
+	}
 }
 
 // detectInnerRowSOR recognizes `v[x] = om4*((vp[x]+vn[x])+(v[x-1]+v[x+1])) + om1*v[x]`

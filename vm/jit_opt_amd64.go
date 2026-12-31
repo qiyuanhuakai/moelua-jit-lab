@@ -3240,10 +3240,25 @@ func (e *x64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 			vR := e.loadG(e.alloc.ValLoc[in.Args[1]], amd64.RAX)
 			e.a.MOVQStore(amd64.BaseDisp(uvR, 0), vR)
 		case ir.OpSelectI:
-			cR := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RCX)
+			cLoc := e.alloc.ValLoc[in.Args[0]]
+			tLoc := e.alloc.ValLoc[in.Args[1]]
+			fLoc := e.alloc.ValLoc[in.Args[2]]
+			cR := e.loadG(cLoc, amd64.RCX)
+			if loc.Phys >= 0 && loc == tLoc && loc != cLoc {
+				fR := e.loadG(fLoc, amd64.RDX)
+				e.a.TESTQ(cR, cR)
+				e.a.CMOVQ(amd64.E, x64OptGPRs[loc.Phys], fR)
+				continue
+			}
+			if loc.Phys >= 0 && loc == fLoc && loc != cLoc {
+				tR := e.loadG(tLoc, amd64.RDX)
+				e.a.TESTQ(cR, cR)
+				e.a.CMOVQ(amd64.NE, x64OptGPRs[loc.Phys], tR)
+				continue
+			}
 			e.a.TESTQ(cR, cR)
-			tR := e.loadG(e.alloc.ValLoc[in.Args[1]], amd64.RAX)
-			fR := e.loadG(e.alloc.ValLoc[in.Args[2]], amd64.RDX)
+			tR := e.loadG(tLoc, amd64.RAX)
+			fR := e.loadG(fLoc, amd64.RDX)
 			if tR != amd64.RAX {
 				e.a.MOVQ(amd64.RAX, tR)
 			}
