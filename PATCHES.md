@@ -312,4 +312,13 @@
 | **`AlgR6`** | `v0.3.18` (`5995201`) | 周期覆盖写环形数组尾段保留 | 尾段 `K(P)` | `P=2^k` 时 `K=P`，否则 **`K=2P-1`**（防有符号回绕取模错误） |
 | **`AlgR7`** | `v0.3.20`–`v0.3.24` | 通用周期序列归约（单/查表/双序列 `lcm<=4096`） | 扫描 `O(P)` / 归约 `O(1)` | 支持任意正整数/运行时 `P`、正反向与步进、`StrByte`/`TArrInt`/`TArrFloat`/`lut`；非 2 幂 `int64` 无回绕守卫；浮点严格拒 `NaN`/`-0.0`；拒绝含未匹配非 BCE `OpModI` 循环（`f484b4c`） |
 
+## JIT 性能热点探针与诊断方法
+
+仓库中全部 211 项补丁的发现、归因与回归验证均依托独立的「探针与诊断闭环」（正式计时与插桩诊断进程严格分离）：
+
+- **全量 103 项基准与探针矩阵**：包含 `upstream` 61 项（`awfy` 14 + `game` 6 + `scimark` 5 + `own` 4 + `micro` 3 + **`pair` 16 项成对语言特征探针** + **`extra` 13 项边界专项探针**）、`audit12` 12 项外部合成负载、`mixed12` 12 项独立混合任务与 `heldout` 18 项留出泛化集（含 2 项负样本）。其中 `pair/*` 覆盖 `field`、`nested`、`call`、`method`、`intrinsic`、`slice`、`alloc`、`stride` 8 组 A/B 对照，用 `extra_cost = (JIT_B / JIT_A) / (默认_B / 默认_A)` 隔离单一特征成本。
+- **Go `-overlay` 零指令原生 CPU 热点采样**：外部 Lab 工具在编译期记录 `bytecode`、`loop_preheader`、`loop_vec`、`loop_scalar`、`loop_epilogue`、`loop_poll`、`loop_deopt`、`cold`、`poll`、`trampoline` 地址区间（不向 JIT 代码插入额外指令），将 CPU profile 叶子 PC 映射至源码行与循环子区，驱动自动瓶颈分诊（`cold_exit_bound`、`gc_bound`、`native_callback_bound`）。
+- **冷退出上下文、源码行号与独立堆探针**：在独立诊断进程采集 `native_to_go_by_opcode`、细分 `exit_context`、Lua 行号/PC 级冷退出位置（`sites`）、Tier-2 编译/拒绝/去优化计数与进程级 Go 堆分配/GC 计数（`heap`）。
+- **仓库内置遥测与验证**：提供 `MOELUA_JIT_ALG`（`all`/`off`/`dry`/逐规则）与 `AlgStats`/`AlgDiag`、`vm/jit_feedback.go` 类型与 `preheader` 失败反馈、SHA-256 离线 PGO 缓存、`cmd/benchcmp` 子进程峰值 RSS 探针、454 项 PUC Lua 5.5.1 自动差分模糊器及跨平台 ARM64 蹦床自测；外部 Python/Go `-overlay` 工具与离线看板保留在仓库外以保持 Go 模块零额外依赖。
+
 **验证汇总（`v0.3.24`）**：`go test -count=1 ./...` 全包 PASS（含 `LUA55_TESTES`、**454 项 `R1..R7` 自动差分模糊 0 差异**、新增 `vm/jit_arm64_trampoline_test.go` / `vm/jit_audit_v0324_ir_test.go` / `vm/jit_audit_v0324_vm_test.go`、以及 `cmd/moelua-slim` / `cmd/moelua-batch` `-race`）、4 个构建标签全通过、`GOOS=linux GOARCH=arm64` 交叉 `go vet`/`go build` 全通过、`audit-v0317`/`audit-v0314`/`audit-v038` 与 `v0.3.24` PUC Lua 5.5.1 对拍全 0 差异。

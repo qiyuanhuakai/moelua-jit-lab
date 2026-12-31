@@ -2,6 +2,10 @@
 
 [中文](#中文) | [English](#english)
 
+<p align="center">
+  <img src="docs/assets/bench-all-103.svg" alt="MoeLua JIT Lab — Full 103-Benchmark Speedup vs Upstream (4f8d5cd)" width="100%" />
+</p>
+
 ---
 
 <a id="中文"></a>
@@ -13,6 +17,7 @@
 - **当前版本**：**`v0.3.24`**，已同步上游 [`yuchanns/moelua`](https://github.com/yuchanns/moelua) **`4f8d5cd`**（`v0.2.0-alpha.3` + README 基准图更新）。
 - **补丁历史**：按时间顺序汇总全部 **211 项补丁**（`1`–`211`，覆盖 `v0.3.8`–`v0.3.24`），详见 **[`PATCHES.md`](PATCHES.md)**。
 - **优化原则**：严格从 SSA 数据依赖、控制流、类型、数学不变量与副作用证明推导优化，禁止依赖基准名称、变量名称、脚本哈希或特定测试常量；无法证明等价时安全回退至原有执行路径。
+- **热点探针与诊断**：以 **103 项独立 Lua 基准**（含 8 组成对特征探针 `pair/*` 与 13 项边界专项 `extra/*`）结合 Go `-overlay` 零指令原生 CPU 采样、冷退出/源码行号/堆分配诊断与引擎内置 `AlgStats`/`AlgDiag` 遥测构成优化闭环，详见下文 [JIT 性能热点探针与诊断体系](#jit-性能热点探针与诊断体系)。
 
 ### 核心优化
 
@@ -43,12 +48,31 @@
 - **冷启动、内存与精简 CLI（`v0.3.24`）**：`NewOneShotStateWithLibs` 单 `State` 直接构建、零闭包 `CollectorHooks` 接口、紧凑字典标准库表（消除一次性模块 `Shape`）、`moeluanojit` 构建剥离 JIT/PGO 依赖、`math/rand/v2` 替代 `crypto/rand` 初始化随机盐，以及无外部依赖非交互入口 `cmd/moelua-slim` 与复用 `Template` 的批处理执行器 `cmd/moelua-batch`。
 - **排序与 Go 嵌入**：无分支 NaN 池化 11 位 `radixSortFloat64Checked`（`>= 512`，小数组/含 NaN/受限模式回退至上游 Lua 5.5 `auxsort`）、纯严格 `OP_LT` 比较器快路径，以及零额外分配 `Call0` / `Call1Int` / `Call1Float` / `CallInto` 宿主调用接口。
 
-### 基准测试（`v0.3.23` vs 上游 `4f8d5cd` & PUC Lua 5.5.1）
+### JIT 性能热点探针与诊断体系
 
-测试环境：Windows/AMD64，Intel Core Ultra 9 275HX，固定逻辑核 `CPU 15`，`GOMAXPROCS=1`，Go 1.27.5，`N=524288`（`upstream`/`audit12`/`mixed12`/`heldout` 为 `reps=7`，`from22`/`upstream_algoff` 为 `reps=5`）：
+本项目的每一项补丁均由「探针隔离 → 原生热点定位 → 诊断归因 → 回归验证」闭环驱动，将正式计时与插桩诊断严格分离：
 
-| 套件 / 子集 | 用例数 | `v0.3.23` vs `4f8d5cd` | 中位数 | `self_geo` (`opt_off/opt`) | `vs PUC 5.5.1` | 批量合计 `sum(ops*med_ms)` | `<1×` |
+1. **可控语言特征探针（`pair/*` 16 项与 `extra/*` 13 项）**：
+   - **成对特征探针（`pair/*`）**：包含 8 组 Lua 5.1 兼容对照（`field` 不变字段读取、`nested` 嵌套字段、`call` 数值叶函数、`method` `SELF` 方法调用、`intrinsic` `math.sqrt` 别名、`slice` 单字符切片取字节、`alloc` 短命表构造、`stride` 数组步长 1 vs 2）。每对通过 `extra_cost = (JIT_B / JIT_A) / (默认_B / 默认_A)` 精准隔离单个语言特征开销。
+   - **专项边界探针（`extra/*`）**：覆盖字段更新/别名、多槽、动态接收者、间接字段、混合循环、逃逸分配、条件分支累加、`pcall` 返回值、形态回退（`shape_fallback`）及 `__newindex` 代理等场景；全部探针均校验精确数值结果并对照 PUC Lua 5.5.1。
+2. **零指令开销原生机器码 CPU 热点采样**：
+   - 配套外部 Lab 工具通过 Go `-overlay` 在**编译期**记录每段机器码边界（`bytecode`、`loop_preheader`、`loop_vec`、`loop_scalar`、`loop_epilogue`、`loop_poll`、`loop_deopt`、`cold`、`poll`、`trampoline`），**不向 JIT 机器码插入任何额外指令**。
+   - 将 Go CPU profile 叶子 PC 映射回对应字节码行号与循环子区，并结合自动瓶颈分诊（`cold_exit_bound`、`gc_bound`、`native_callback_bound` 等）排序优化优先级。
+3. **冷退出上下文、源码位置与独立堆探针**：
+   - 在独立于正式计时的诊断进程中采集按操作码汇总的 `native_to_go_by_opcode`、细粒度 `exit_context`（`SETFIELD` / `SELF` / `NEWTABLE` / `TAILCALL` / `CLOSURE` / `CALL` / 位运算）、Lua 函数首行 / 行号 / PC 级冷退出位置（`sites`）、Tier-2 编译与去优化计数（`region` / `tier2` / `build_reject` / `opt_reject` / `regalloc_reject` / `for_resume` / `preheader_pass` / `body_deopt`），以及进程级 Go 堆分配与 GC 次数（`heap`）。
+4. **引擎内置遥测与验证闭环**：
+   - 仓库内置 `MOELUA_JIT_ALG`（`all` / `off` / `dry` / 逐规则）与 `AlgStats` / `AlgDiag`（识别 / 发射 / 执行 / 拒绝 / 回退遥测）、`vm/jit_feedback.go` 类型与 `preheader` 失败反馈、SHA-256 离线 PGO 缓存、`cmd/benchcmp` 独立子进程峰值 RSS 探针、454 项 PUC Lua 5.5.1 自动差分模糊测试，以及跨平台 ARM64 蹦床自测。
+   - 外部 Python / Go `-overlay` 热点探针与离线看板工具保留在仓库之外，以维持 Go 模块零额外依赖。
+
+### 基准测试（`v0.3.23` vs 上游 `4f8d5cd`）
+
+当前基准资产总计 **103 项独立 Lua 运行时基准**：`upstream` **61 项**（`awfy` 14 + `game` 6 + `scimark` 5 + `own` 4 + `micro` 3 + `pair` 16 + `extra` 13）、`audit12` **12 项**（外部合成负载）、`mixed12` **12 项**（独立混合任务）与 `heldout` **18 项**（留出泛化集，含 2 个预期负样本）；另配 `upstream_algoff`（同 61 项算法开关关闭消融）、`from22`（同 61 项上游合入校验）、冷启动/内存基准与 Go 零分配嵌入微基准（独立计量）。
+
+测试环境：Windows/AMD64，Intel Core Ultra 9 275HX，固定逻辑核 `CPU 15`，`GOMAXPROCS=1`，Go 1.27.5，`N=524288`（`upstream`/`audit12`/`mixed12`/`heldout` 为 `reps=7`，`from22`/`upstream_algoff` 为 `reps=5`）。全 103 项逐项对比图见本文顶部 [`docs/assets/bench-all-103.svg`](docs/assets/bench-all-103.svg)：
+
+| 套件 / 子集 | 用例数 | `v0.3.23` vs `4f8d5cd` | 中位数 | `self_geo` (`opt_off/opt`) | `vs 上游解释器 (off/opt)` | 批量合计 `sum(ops*med_ms)` | `<1×` |
 |---|---:|---:|---:|---:|---:|---:|---|
+| **`全部 103 项`** | 103 | **`13.0978×`** | `3.9997×` | — | — | — | `2`（负样本） |
 | **`upstream`（全部）** | 61 | **`31.8253×`** | `12.8053×` | **`45.3579×`** | **`48.7134×`** | `6432.73 → 2820.82 ms`（`2.2804×`） | `0` |
 | `up-32`（排除 `pair`/`extra`） | 32 | **`2.5520×`** | `1.9469×` | `3.2061×` | `3.6580×` | `6210.13 → 2820.53 ms`（`2.2018×`） | `0` |
 | `non-micro-29` | 29 | **`2.2304×`** | `1.8395×` | `2.8408×` | `3.2774×` | `6174.10 → 2817.02 ms`（`2.1917×`） | `0` |
@@ -116,6 +140,7 @@ GOOS=linux GOARCH=arm64 go vet ./... && GOOS=linux GOARCH=arm64 go build ./...
 - **Current version**: **`v0.3.24`**, synced with upstream [`yuchanns/moelua`](https://github.com/yuchanns/moelua) **`4f8d5cd`** (`v0.2.0-alpha.3` + README benchmark update).
 - **Patch history**: all **211 patches** in chronological order (`1`–`211`, covering `v0.3.8`–`v0.3.24`), fully documented in **[`PATCHES.md`](PATCHES.md)**.
 - **Design principle**: derive optimizations strictly from SSA data dependencies, control flow, types, mathematical invariants, and side-effect proofs — never from benchmark names, variable names, script hashes, or hard-coded test constants. When equivalence cannot be proved, fall back safely to the original execution path.
+- **Hotspot probes & diagnostics**: guided by **103 distinct Lua benchmarks** (including 8 paired feature probes `pair/*` and 13 targeted edge probes `extra/*`), Go `-overlay` zero-instruction native CPU profiling, cold-exit / source-line / Go-heap diagnostic runs, and in-repo `AlgStats` / `AlgDiag` telemetry — see [JIT Performance Hotspot Probes & Diagnostics](#jit-performance-hotspot-probes--diagnostics).
 
 ### Key Optimizations
 
@@ -146,12 +171,31 @@ All algorithmic replacements share a read-only analysis plan (`internal/jit/ir`)
 - **Cold-Start, Footprint & Slim CLI (`v0.3.24`)**: direct single-State `NewOneShotStateWithLibs`, zero-closure `CollectorHooks` interface, compact dict stdlib tables eliminating one-off module `Shape`s, `moeluanojit` dependency pruning, `math/rand/v2` salt seeding (replacing `crypto/rand`), zero-external-dep non-interactive `cmd/moelua-slim`, and `Template`-reusing `cmd/moelua-batch`.
 - **Sorting & Zero-Alloc Go Embedding**: branchless-NaN pooled 11-bit `radixSortFloat64Checked` (`>= 512`, falling back to upstream Lua 5.5 `auxsort` for small/NaN/guarded paths), pure strict `OP_LT` comparator fast paths, and zero-allocation `Call0` / `Call1Int` / `Call1Float` / `CallInto` host entry points.
 
-### Benchmarks (`v0.3.23` vs Upstream `4f8d5cd` & PUC Lua 5.5.1)
+### JIT Performance Hotspot Probes & Diagnostics
 
-Measured on Windows/AMD64 (Intel Core Ultra 9 275HX, pinned logical `CPU 15`, `GOMAXPROCS=1`, Go 1.27.5, `N=524288`, `reps=7` for `upstream`/`audit12`/`mixed12`/`heldout` and `reps=5` for `from22`/`upstream_algoff`):
+Every patch is driven by a strict "isolate via probe → pinpoint native hotspot → attribute exits → verify parity" loop, keeping timed runs completely separate from diagnostic instrumentation:
 
-| Suite / Subset | Cases | `v0.3.23` vs `4f8d5cd` | Median | `self_geo` (`opt_off/opt`) | `vs PUC 5.5.1` | Batch Sum `sum(ops*med_ms)` | `<1×` |
+1. **Controlled Language-Feature Probes (`pair/*` 16 cases & `extra/*` 13 cases)**:
+   - **Paired probes (`pair/*`)**: 8 Lua 5.1-compatible A/B pairs (`field`, `nested`, `call`, `method`, `intrinsic`, `slice`, `alloc`, `stride`) isolating single-feature overhead via `extra_cost = (JIT_B / JIT_A) / (interp_B / interp_A)`.
+   - **Targeted edge probes (`extra/*`)**: 13 workloads covering field update/aliasing, many slots, changing receivers, indirect arrays, mixed loops, escaping allocations, branched accumulation, `pcall` return values, `shape_fallback`, and `__newindex` proxies — all checked against exact PUC Lua 5.5.1 outputs.
+2. **Zero-Instruction-Overhead Native CPU Hotspot Profiling**:
+   - External lab tooling uses Go `-overlay` to record compile-time machine-code spans (`bytecode`, `loop_preheader`, `loop_vec`, `loop_scalar`, `loop_epilogue`, `loop_poll`, `loop_deopt`, `cold`, `poll`, `trampoline`) **without emitting any extra instructions into JIT code**.
+   - Go CPU profile leaf PCs are mapped back to source lines and loop sub-regions, feeding automatic bottleneck triage (`cold_exit_bound`, `gc_bound`, `native_callback_bound`, etc.).
+3. **Cold-Exit Context, Source-Line & Heap Probes**:
+   - Dedicated diagnostic subprocesses collect `native_to_go_by_opcode`, fine-grained `exit_context` (`SETFIELD` / `SELF` / `NEWTABLE` / `TAILCALL` / `CLOSURE` / `CALL` / bitwise), function-line / line / PC cold-exit `sites`, Tier-2 compile/reject/deopt counters (`region`, `tier2`, `build_reject`, `opt_reject`, `regalloc_reject`, `for_resume`, `preheader_pass`, `body_deopt`), and Go `heap` allocation/GC counters.
+4. **In-Repo Telemetry & Verification Loop**:
+   - Built into the repo: `MOELUA_JIT_ALG` (`all` / `off` / `dry` / per-rule) with `AlgStats` / `AlgDiag` (recognized / emitted / executed / rejected / fallback counters), `vm/jit_feedback.go` type and `preheader` failure feedback, SHA-256 offline PGO cache, `cmd/benchcmp` isolated subprocess peak-RSS probe, the 454-case PUC Lua 5.5.1 differential fuzzer, and cross-platform ARM64 trampoline self-tests.
+   - External Python / Go `-overlay` probe scripts and offline HTML dashboards remain outside the repo to keep the Go module dependency-free.
+
+### Benchmarks (`v0.3.23` vs Upstream `4f8d5cd`)
+
+The full benchmark suite totals **103 distinct Lua runtime benchmarks**: `upstream` **61** (`awfy` 14 + `game` 6 + `scimark` 5 + `own` 4 + `micro` 3 + `pair` 16 + `extra` 13), `audit12` **12** (external synthetic), `mixed12` **12** (independent mixed), and `heldout` **18** (generalization set, including 2 expected negative controls). Additional ablation/verification runs include `upstream_algoff` (same 61 with `MOELUA_JIT_ALG=off`), `from22` (same 61 merge check), cold-start/memory benchmarks, and zero-alloc Go embedding microbenchmarks.
+
+Measured on Windows/AMD64 (Intel Core Ultra 9 275HX, pinned logical `CPU 15`, `GOMAXPROCS=1`, Go 1.27.5, `N=524288`, `reps=7` for `upstream`/`audit12`/`mixed12`/`heldout` and `reps=5` for `from22`/`upstream_algoff`). See the full 103-benchmark chart at the top of this README ([`docs/assets/bench-all-103.svg`](docs/assets/bench-all-103.svg)):
+
+| Suite / Subset | Cases | `v0.3.23` vs `4f8d5cd` | Median | `self_geo` (`opt_off/opt`) | `vs Upstream Interp (off/opt)` | Batch Sum `sum(ops*med_ms)` | `<1×` |
 |---|---:|---:|---:|---:|---:|---:|---|
+| **`All 103`** | 103 | **`13.0978×`** | `3.9997×` | — | — | — | `2` (neg. controls) |
 | **`upstream` (all)** | 61 | **`31.8253×`** | `12.8053×` | **`45.3579×`** | **`48.7134×`** | `6432.73 → 2820.82 ms` (`2.2804×`) | `0` |
 | `up-32` (excl. `pair`/`extra`) | 32 | **`2.5520×`** | `1.9469×` | `3.2061×` | `3.6580×` | `6210.13 → 2820.53 ms` (`2.2018×`) | `0` |
 | `non-micro-29` | 29 | **`2.2304×`** | `1.8395×` | `2.8408×` | `3.2774×` | `6174.10 → 2817.02 ms` (`2.1917×`) | `0` |
