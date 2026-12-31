@@ -2154,7 +2154,7 @@ func (s *State) openIOLib() (*Table, error) {
 	mark := s.PinTempMark()
 	defer s.UnpinTemp(mark)
 
-	ioTbl, err := s.NewTable(0, 16)
+	ioTbl, err := s.newStdLibTable(16)
 	if err != nil {
 		return nil, err
 	}
@@ -2211,7 +2211,7 @@ func (s *State) openIOLib() (*Table, error) {
 	if err := s.setStaticFunc(fileMTVal, &stdFileMetaToString); err != nil {
 		return fail(err)
 	}
-	fileMethods, err := s.NewTable(0, 10)
+	fileMethods, err := s.newStdLibTable(16)
 	if err != nil {
 		return fail(err)
 	}
@@ -4303,7 +4303,7 @@ func nativeIOLines(s *State, args []Value) ([]Value, error) {
 // --- os library ---
 
 func (s *State) initOSLib() (*Table, error) {
-	osTbl, err := s.NewTable(0, 12)
+	osTbl, err := s.newStdLibTable(16)
 	if err != nil {
 		return nil, err
 	}

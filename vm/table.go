@@ -431,18 +431,17 @@ func (s *State) initSmallRecord(ref arena.ObjRef) *Table {
 	return t
 }
 
-// newDictTable allocates a table directly in dict mode (ideal for _ENV / globals).
-func (s *State) newDictTable(nrec int) *Table {
-	if nrec < 16 {
-		nrec = 16
+// newDictTableMin allocates a table directly in dict mode with at least minCap hash slots.
+func (s *State) newDictTableMin(nrec, minCap int) (*Table, error) {
+	if nrec < minCap {
+		nrec = minCap
 	}
 	sz := hashSizeFor(int64(nrec))
 	for attempt := 0; ; attempt++ {
 		var tx arena.ReserveTx
 		if s.allocCanFail() {
 			if sz > arena.MaxAllocSize/int(unsafe.Sizeof(hashNode{})) {
-				s.memExceeded = true
-				return nil
+				return nil, s.memError()
 			}
 			var sizes [3]int
 			sizes[0] = int(unsafe.Sizeof(Table{}))
@@ -451,8 +450,7 @@ func (s *State) newDictTable(nrec int) *Table {
 			var err error
 			tx, err = s.beginReplaceTxWithRoots(sizes[:], nil, 0, 0, NilValue(), NilValue(), NilValue())
 			if err != nil {
-				s.memExceeded = true
-				return nil
+				return nil, err
 			}
 		}
 		ref, err := s.collector.AllocInTx(&tx, int(unsafe.Sizeof(Table{})), gcKindTable)
@@ -463,16 +461,31 @@ func (s *State) newDictTable(nrec int) *Table {
 			t.inlineSlots[1] = NilValue()
 			if t.setNodeVectorInTx(s, &tx, sz) {
 				tx.Release(&s.mem)
-				return t
+				return t, nil
 			}
 		}
 		s.memExceeded = false
 		if s.retryMemResourceTx(attempt, &tx, NilValue(), NilValue(), NilValue(), nil) {
 			continue
 		}
+		return nil, s.memError()
+	}
+}
+
+// newStdLibTable allocates a compact dict-mode table for standard library modules
+// to avoid creating dozens of one-off intermediate Shape objects (128 B each).
+func (s *State) newStdLibTable(nrec int) (*Table, error) {
+	return s.newDictTableMin(nrec, 4)
+}
+
+// newDictTable allocates a table directly in dict mode (ideal for _ENV / globals).
+func (s *State) newDictTable(nrec int) *Table {
+	t, err := s.newDictTableMin(nrec, 16)
+	if err != nil {
 		s.memExceeded = true
 		return nil
 	}
+	return t
 }
 
 func fillNil(vs []Value) {

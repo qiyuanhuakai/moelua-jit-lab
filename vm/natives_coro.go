@@ -20,7 +20,7 @@ var stdCoroFuncs = [...]NativeFunc{
 }
 
 func (s *State) initCoroLib() (*Table, error) {
-	coro, err := s.NewTable(0, 10)
+	coro, err := s.newStdLibTable(8)
 	if err != nil {
 		return nil, err
 	}

@@ -106,7 +106,7 @@ var stdDebugFuncs = [...]NativeFunc{
 }
 
 func (s *State) initDebugLib() (*Table, error) {
-	dbg, err := s.NewTable(0, 16)
+	dbg, err := s.newStdLibTable(16)
 	if err != nil {
 		return nil, err
 	}

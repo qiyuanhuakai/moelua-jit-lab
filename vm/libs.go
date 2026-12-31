@@ -611,7 +611,11 @@ create:
 		err error
 	)
 	if dict {
-		t, err = s.newEmptyDictTable()
+		if nrec > 0 {
+			t, err = s.newStdLibTable(nrec)
+		} else {
+			t, err = s.newEmptyDictTable()
+		}
 	} else {
 		t, err = s.NewTable(0, nrec)
 	}
@@ -770,7 +774,7 @@ func (s *State) requireLibWith(name string, staticLoader *NativeFunc, dynLoader 
 			return NilValue(), false, fmt.Errorf("moelua: registry unavailable")
 		}
 		var err error
-		loadedVal, err = s.getSubTable(TableValue(reg), "_LOADED", 16)
+		loadedVal, _, err = s.getSubTableStatus(TableValue(reg), "_LOADED", 0, true)
 		if err != nil {
 			return NilValue(), false, err
 		}
@@ -1337,7 +1341,7 @@ func (s *State) openBaseFileLib() error {
 }
 
 func (s *State) initMathLib() (*Table, error) {
-	mathTbl, err := s.NewTable(0, 32)
+	mathTbl, err := s.newStdLibTable(32)
 	if err != nil {
 		return nil, err
 	}
@@ -1381,7 +1385,7 @@ func (s *State) initMathLib() (*Table, error) {
 }
 
 func (s *State) initTableLib() (*Table, error) {
-	tableTbl, err := s.NewTable(0, 12)
+	tableTbl, err := s.newStdLibTable(8)
 	if err != nil {
 		return nil, err
 	}
@@ -1403,7 +1407,7 @@ func (s *State) openStringLib() (*Table, error) {
 	mark := s.PinTempMark()
 	defer s.UnpinTemp(mark)
 
-	strTbl, err := s.NewTable(0, 20)
+	strTbl, err := s.newStdLibTable(32)
 	if err != nil {
 		return nil, err
 	}
@@ -1432,7 +1436,7 @@ func (s *State) openStringLib() (*Table, error) {
 		return fail(err)
 	}
 
-	strMeta, err := s.NewTable(0, 12)
+	strMeta, err := s.newStdLibTable(8)
 	if err != nil {
 		return fail(err)
 	}
@@ -1460,7 +1464,7 @@ func (s *State) openStringLib() (*Table, error) {
 }
 
 func (s *State) initUTF8Lib() (*Table, error) {
-	utf8Tbl, err := s.NewTable(0, 8)
+	utf8Tbl, err := s.newStdLibTable(8)
 	if err != nil {
 		return nil, err
 	}
@@ -1524,7 +1528,7 @@ func (s *State) openPackageLib(allowOS bool) (*Table, error) {
 	mark := s.PinTempMark()
 	defer s.UnpinTemp(mark)
 
-	pkg, err := s.NewTable(0, 10)
+	pkg, err := s.newStdLibTable(8)
 	if err != nil {
 		return nil, err
 	}
@@ -1622,7 +1626,7 @@ func (s *State) openPackageLib(allowOS bool) (*Table, error) {
 		return fail(err)
 	}
 	loadedMark := s.PinTempMark()
-	loadedVal, err := s.getSubTable(TableValue(reg), "_LOADED", 16)
+	loadedVal, _, err := s.getSubTableStatus(TableValue(reg), "_LOADED", 0, true)
 	if err != nil {
 		return fail(err)
 	}
