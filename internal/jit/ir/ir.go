@@ -198,9 +198,11 @@ const (
 	OpGuardUpvalStrSub  // UpvalIdx = upval idx; guard == staticNative(strSubIdx)
 	OpGuardRegPCall     // Slot = Lua reg; guard == staticNative(pcallIdx)
 	OpGuardUpvalPCall   // UpvalIdx = upval idx; guard == staticNative(pcallIdx)
-	OpGuardTabUpPCall   // UpvalIdx = _ENV uv idx; AuxIdx = icSlot; guard icEnvSlot -> staticNative(pcallIdx)
-	OpGuardRegError     // Slot = Lua reg; guard == staticNative(errorIdx)
-	OpGuardUpvalError   // UpvalIdx = upval idx; guard == staticNative(errorIdx)
+	OpGuardTabUpPCall        // UpvalIdx = _ENV uv idx; AuxIdx = icSlot; guard icEnvSlot -> staticNative(pcallIdx)
+	OpGuardRegError          // Slot = Lua reg; guard == staticNative(errorIdx)
+	OpGuardUpvalError        // UpvalIdx = upval idx; guard == staticNative(errorIdx)
+	OpGuardCalleeUpvalError  // Args[0] = callee *Closure, AuxIdx = uvIdx, ImmI = openCallerSlot (-1 if closed/outer); guard == staticNative(errorIdx)
+	OpGuardCalleeTabUpError  // Args[0] = callee *Closure, UpvalIdx = uvIdx, AuxIdx = envNodeSlot, AuxU32 = keyStrRef, ImmI = openCallerSlot; guard _ENV[key] == staticNative(errorIdx)
 
 	// Unboxed non-external string access (zero-alloc byte loads & fused byte(sub(s,k,k))).
 	OpUnboxStr    // Slot = Lua reg (or UpvalIdx >= 0 if from upval); guard tagString && !external -> *LuaString (TStr)
@@ -667,6 +669,25 @@ const (
 	CalleeUpvalArrGenericFloat
 )
 
+// CondErrLeafPlan describes a small, non-vararg Lua leaf function of the form:
+//
+//	[pure scalar prefix]
+//	if <pure_cond> then error(const_val, 0) end
+//	return <pure_expr>
+//
+// where error resolves to the canonical builtin error (verified by preheader guard),
+// level == 0 (no source-location prefix), and ErrConst is normalized identically to
+// PUC Lua 5.5.1 (nil / 0-arg -> "<no error object>").
+type CondErrLeafPlan struct {
+	CmpPC       int               // PC of compare/test instruction guarding error block
+	SkipPC      int               // PC of normal return suffix (target of CmpPC+1 OP_JMP)
+	RetPC       int               // PC of OP_RETURN1 (or OP_RETURN B==2)
+	ErrFromTabUp bool             // true for OP_GETTABUP, false for OP_GETUPVAL
+	ErrUpvalIdx int               // callee upvalue index for _ENV (TabUp) or error (Upval)
+	ErrKeyIdx   int               // callee Consts index of lookup key when ErrFromTabUp
+	ErrConst    bytecode.Constant // normalized constant error object
+}
+
 // InlineTarget captures a small pure or closed-upvalue leaf Lua callee observed at an OP_CALL PC.
 type InlineTarget struct {
 	ProtoIdx   uint32
@@ -679,6 +700,13 @@ type InlineTarget struct {
 	IsPCall      bool // true when Feedback observed pcall(pureLeaf, ...) at this PC
 	IsPCallError bool // true when Feedback observed pcall(error, arg?) with C in {1,2}, B in {2,3}
 	UpvalKinds []CalleeUpvalKind
+
+	// Conditional-error leaf pcall metadata (non-nil when IsPCall targets a CondErrLeafPlan).
+	CondErr           *CondErrLeafPlan
+	ErrEnvNodeSlot    int32  // hashNode index in callee _ENV when CondErr.ErrFromTabUp
+	ErrKeyStrRef      uint32 // interned ObjRef of callee const key when CondErr.ErrFromTabUp
+	ErrKeyStrTag      uint64 // exact Value.tag (tagFrozenString or tagString) of callee const key
+	ErrOpenCallerSlot int    // caller local slot if callee error/_ENV upval is open in caller frame, else -1
 }
 
 // SelfCall captures a monomorphic OP_SELF method lookup whose callee is a small pure or stateful leaf proto.

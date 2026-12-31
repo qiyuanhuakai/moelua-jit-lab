@@ -5,6 +5,7 @@ package vm
 import (
 	"math"
 	"runtime"
+	"slices"
 
 	"github.com/yuchanns/moelua/bytecode"
 	"github.com/yuchanns/moelua/internal/arena"
@@ -908,10 +909,11 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 											fb.InlineCalls = make(map[int]*ir.InlineTarget, 4)
 										}
 										it := &ir.InlineTarget{
-											ProtoIdx:  tcl.protoIdx,
-											Proto:     tbp.proto,
-											NumParams: int(tbp.numParams),
-											IsPCall:   true,
+											ProtoIdx:          tcl.protoIdx,
+											Proto:             tbp.proto,
+											NumParams:         int(tbp.numParams),
+											IsPCall:           true,
+											ErrOpenCallerSlot: -1,
 										}
 										if fFromUV {
 											it.FromUpval = true
@@ -922,6 +924,93 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 										}
 										fb.InlineCalls[pc] = it
 										continue
+									}
+									if tbp != nil && tbp.proto != nil && !tbp.isVararg &&
+										int(tbp.numParams) <= 3 && w.B()-2 >= int(tbp.numParams) && w.B()-2 <= 3 &&
+										s.natives.errorIdx != 0 {
+										if plan, okCE := ir.AnalyzeCondErrPCallLeaf(tbp.proto); okCE {
+											uv := s.closureUpval(tcl, plan.ErrUpvalIdx)
+											if uv != nil {
+												errNative := staticNativeValue(uint32(s.natives.errorIdx))
+												errOK := false
+												var envNodeSlot int32 = -1
+												var keyStrRef uint32
+												var keyStrTag uint64
+												uvVal := uv.get(s)
+												if plan.ErrFromTabUp {
+													if uvVal.IsTable() {
+														envTbl := s.asTable(uvVal)
+														if envTbl != nil && envTbl.hasHash() &&
+															envTbl.storageRef != arena.NullRef && !envTbl.storageRef.IsLarge() &&
+															plan.ErrKeyIdx >= 0 && plan.ErrKeyIdx < len(tbp.consts) &&
+															tbp.consts[plan.ErrKeyIdx].IsString() {
+															keyVal := tbp.consts[plan.ErrKeyIdx]
+															th := arena.AsSmall[tableHash](s.arena, envTbl.storageRef)
+															if th.nodesRef != arena.NullRef {
+																nodes := th.nodesSlice(s.arena)
+																for ni := range nodes {
+																	if nodes[ni].key == keyVal && nodes[ni].val == errNative {
+																		envNodeSlot = int32(ni)
+																		keyStrRef = uint32(keyVal.bits)
+																		keyStrTag = keyVal.tag
+																		errOK = true
+																		break
+																	}
+																}
+															}
+														}
+													}
+												} else if uvVal == errNative {
+													errOK = true
+												}
+												if errOK {
+													openCallerSlot := -1
+													if uv.ownerRef != arena.NullRef &&
+														plan.ErrUpvalIdx < len(tbp.proto.Upvalues) &&
+														tbp.proto.Upvalues[plan.ErrUpvalIdx].InStack != 0 &&
+														slices.Contains(bp.proto.Protos, tbp.proto) {
+														openCallerSlot = int(tbp.proto.Upvalues[plan.ErrUpvalIdx].Idx)
+													}
+													if fb.IntrinsicCalls == nil {
+														fb.IntrinsicCalls = make(map[int]ir.IntrinsicCall, 4)
+													}
+													srcIdx := int(cur)
+													if foundUV {
+														srcIdx = uvIdx
+													}
+													fb.IntrinsicCalls[pc] = ir.IntrinsicCall{
+														Kind:        ir.IntrinsicPCall,
+														FromLocal:   !foundUV,
+														HasTabUp:    hasTabUp,
+														SrcIdx:      srcIdx,
+														TabUpICSlot: tabUpICSlot,
+													}
+													if fb.InlineCalls == nil {
+														fb.InlineCalls = make(map[int]*ir.InlineTarget, 4)
+													}
+													it := &ir.InlineTarget{
+														ProtoIdx:          tcl.protoIdx,
+														Proto:             tbp.proto,
+														NumParams:         int(tbp.numParams),
+														IsPCall:           true,
+														CondErr:           plan,
+														ErrEnvNodeSlot:    envNodeSlot,
+														ErrKeyStrRef:      keyStrRef,
+														ErrKeyStrTag:      keyStrTag,
+														ErrOpenCallerSlot: openCallerSlot,
+													}
+													if fFromUV {
+														it.FromUpval = true
+														it.UpvalIdx = uint8(fUVIdx)
+													} else {
+														it.FromLocal = true
+														it.LocalSlot = fCur
+													}
+													fb.InlineCalls[pc] = it
+													continue
+												}
+											}
+										}
 									}
 								}
 							} else if hasTarget && target.tag == tagStaticNative &&

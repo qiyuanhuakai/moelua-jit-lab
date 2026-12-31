@@ -3,6 +3,8 @@
 package vm
 
 import (
+	"math/bits"
+
 	"github.com/yuchanns/moelua/bytecode"
 	"github.com/yuchanns/moelua/internal/jit/arm64"
 	"github.com/yuchanns/moelua/internal/jit/ir"
@@ -1509,6 +1511,91 @@ func (e *a64OptEmit) emitPreheader(defaultFail arm64.Label) {
 			e.a.BCond(arm64.NE, fail)
 			if hasLoc {
 				e.storeG(loc, arm64.X12)
+			}
+		case ir.OpGuardCalleeUpvalError, ir.OpGuardCalleeTabUpError:
+			clR := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
+			uvIdx := int32(in.AuxIdx)
+			if in.Op == ir.OpGuardCalleeTabUpError {
+				uvIdx = int32(in.UpvalIdx)
+			}
+			e.a.LDRW(arm64.X13, clR, jitClUpvalsRef)
+			e.a.CBZ(arm64.X13, fail)
+			e.c.emitResolveSmall(arm64.X13, arm64.X13, arm64.X14)
+			e.a.LDRW(arm64.X13, arm64.X13, uvIdx*4)
+			e.c.emitResolveSmall(arm64.X13, arm64.X13, arm64.X14) // X13 = *Upvalue
+			lOpenUV := e.a.NewLabel()
+			lHavePtr := e.a.NewLabel()
+			e.a.LDRW(arm64.X14, arm64.X13, jitUvOwnerRef)
+			e.a.CBNZ(arm64.X14, lOpenUV)
+			e.a.ADDImm(arm64.X13, arm64.X13, uint32(jitUvClosed))
+			e.a.B(lHavePtr)
+			e.a.Bind(lOpenUV)
+			e.a.LDRW(arm64.X15, a64Ctx, jitCtxThSelf)
+			e.a.CMP(arm64.X14, arm64.X15)
+			e.a.BCond(arm64.NE, fail)
+			e.a.LDR(arm64.X14, arm64.X13, jitUvStackIdx)
+			e.a.LDR(arm64.X15, a64Ctx, jitCtxBase)
+			if in.ImmI >= 0 {
+				lOpenOK := e.a.NewLabel()
+				e.a.CMP(arm64.X14, arm64.X15)
+				e.a.BCond(arm64.LO, lOpenOK)
+				e.a.ADDImm(arm64.X15, arm64.X15, uint32(in.ImmI))
+				e.a.CMP(arm64.X14, arm64.X15)
+				e.a.BCond(arm64.NE, fail)
+				e.a.Bind(lOpenOK)
+			} else {
+				e.a.CMP(arm64.X14, arm64.X15)
+				e.a.BCond(arm64.HS, fail)
+			}
+			e.a.ADDShift(arm64.X13, a64Stack, arm64.X14, arm64.ShiftLSL, 4) // X13 = *Value
+			e.a.Bind(lHavePtr)
+			if in.Op == ir.OpGuardCalleeUpvalError {
+				e.a.LDP(arm64.X12, arm64.X14, arm64.X13, 0)
+				e.a.CMPImm(arm64.X14, uint32(tagStaticNative))
+				e.a.BCond(arm64.NE, fail)
+				e.a.LDRW(arm64.X15, a64Ctx, jitCtxErrorIdx)
+				e.a.CBZ(arm64.X15, fail)
+				e.a.CMP(arm64.X12, arm64.X15)
+				e.a.BCond(arm64.NE, fail)
+			} else {
+				// X13 = *Value holding callee _ENV table.
+				e.a.LDP(arm64.X12, arm64.X14, arm64.X13, 0)
+				e.a.CMPImm(arm64.X14, uint32(tagTable))
+				e.a.BCond(arm64.NE, fail)
+				e.c.emitResolveSmall(arm64.X12, arm64.X15, arm64.X14) // X15 = *Table
+				e.a.LDRB(arm64.X12, arm64.X15, jitTblFlags)
+				e.a.TSTImm(arm64.X12, 1<<jitTblFlagHashBit)
+				e.a.BCond(arm64.EQ, fail)
+				e.a.LDRW(arm64.X12, arm64.X15, jitTblStorageRef)
+				e.a.CBZ(arm64.X12, fail)
+				e.c.branchBitSet(arm64.X12, jitArenaLargeBit, fail)
+				e.c.emitResolveSmall(arm64.X12, arm64.X15, arm64.X14) // X15 = *tableHash
+				minLsize := uint32(bits.Len32(uint32(in.AuxIdx)))
+				if minLsize > 0 {
+					e.a.LDRB(arm64.X12, arm64.X15, jitThashLsize)
+					e.a.CMPImm(arm64.X12, minLsize)
+					e.a.BCond(arm64.LO, fail)
+				}
+				e.a.LDRW(arm64.X12, arm64.X15, jitThashNodesRef)
+				e.a.CBZ(arm64.X12, fail)
+				e.c.emitResolveFast(arm64.X12, arm64.X15, arm64.X14) // X15 = &nodes[0]
+				if byteOff := int64(in.AuxIdx) * int64(jitHNodeSize); byteOff != 0 {
+					e.a.MOVImm64(arm64.X13, uint64(byteOff))
+					e.a.ADD(arm64.X15, arm64.X15, arm64.X13)
+				}
+				e.a.LDP(arm64.X12, arm64.X13, arm64.X15, jitHNodeKey)
+				e.a.CMPImm(arm64.X13, uint32(in.ImmU))
+				e.a.BCond(arm64.NE, fail)
+				e.a.MOVImm32(arm64.X14, in.AuxU32)
+				e.a.CMPW(arm64.X12, arm64.X14)
+				e.a.BCond(arm64.NE, fail)
+				e.a.LDP(arm64.X12, arm64.X13, arm64.X15, jitHNodeVal)
+				e.a.CMPImm(arm64.X13, uint32(tagStaticNative))
+				e.a.BCond(arm64.NE, fail)
+				e.a.LDRW(arm64.X14, a64Ctx, jitCtxErrorIdx)
+				e.a.CBZ(arm64.X14, fail)
+				e.a.CMP(arm64.X12, arm64.X14)
+				e.a.BCond(arm64.NE, fail)
 			}
 		case ir.OpGuardCalleeClosedInt:
 			clR := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)

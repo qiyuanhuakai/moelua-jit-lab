@@ -106,6 +106,9 @@ type loopBuilder struct {
 	curSelf      map[uint8]*SelfCall
 	curStrSub    map[uint8]strSubPending
 	strUnboxSlot map[uint8]ValID
+	condErrCur   map[uint8]condErrSlotState
+	condErrIn    map[int]map[uint8]condErrSlotState
+	condErrSeen  map[int]bool
 	failed       bool
 }
 
@@ -732,7 +735,7 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 					return false
 				}
 				tgt, ok := b.fb.InlineCalls[pc]
-				if !ok || tgt == nil || !tgt.IsPCall || !CanInlinePurePCallLeafForCall(tgt.Proto, 3) ||
+				if !ok || tgt == nil || !tgt.IsPCall || !CanInlinePCallTarget(tgt, 3) ||
 					tgt.NumParams > 3 || bArg < 2+tgt.NumParams || bArg-2 > 3 {
 					return false
 				}
@@ -1202,7 +1205,13 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 								changed = true
 							}
 							if w.C() == 3 {
-								if rt := inferLeafReturnTypeWithICs(tgt.Proto, nil); rt != TUnknown && b.mergeSlotType(a+1, rt) {
+								rt := TUnknown
+								if tgt.CondErr != nil {
+									rt = inferCondErrReturnType(tgt.Proto, tgt.CondErr)
+								} else {
+									rt = inferLeafReturnTypeWithICs(tgt.Proto, nil)
+								}
+								if rt != TUnknown && b.mergeSlotType(a+1, rt) {
 									changed = true
 								}
 							}
@@ -1504,7 +1513,7 @@ func (b *loopBuilder) isSupportedCall(pc int, a uint8, bArg int) bool {
 						ic, ok := b.fb.IntrinsicCalls[pc]
 						return ok && ic.Kind == IntrinsicPCallError && (!ic.FromLocal || !b.written[uint8(ic.SrcIdx)])
 					}
-					if !CanInlinePurePCallLeafForCall(tgt.Proto, 1) ||
+					if !CanInlinePCallTarget(tgt, 1) ||
 						tgt.NumParams > 3 || bArg < 2+tgt.NumParams || bArg-2 > 3 {
 						return false
 					}
@@ -1553,7 +1562,7 @@ func (b *loopBuilder) isSupportedCall(pc int, a uint8, bArg int) bool {
 					ic, ok := b.fb.IntrinsicCalls[pc]
 					return ok && ic.Kind == IntrinsicPCallError && (!ic.FromLocal || !b.written[uint8(ic.SrcIdx)])
 				}
-				if !CanInlinePurePCallLeafForCall(tgt.Proto, cArg) ||
+				if !CanInlinePCallTarget(tgt, cArg) ||
 					tgt.NumParams > 3 || bArg < 2+tgt.NumParams || bArg-2 > 3 {
 					return false
 				}
@@ -2765,6 +2774,7 @@ func (b *loopBuilder) lowerBlock(blk *Block, startPC, endPC int, pcToBlock map[i
 	b.curSelf = make(map[uint8]*SelfCall, 4)
 	b.curStrSub = make(map[uint8]strSubPending, 2)
 	b.restoreVirtEntry(startPC)
+	b.restoreCondErrEntry(blk.ID)
 
 	// Materialize OpGetVar for LoopVars at block entry only lazily on read so unused vars aren't loaded.
 	for pc := startPC; pc < endPC; pc++ {
@@ -3188,6 +3198,7 @@ func (b *loopBuilder) lowerBlock(blk *Block, startPC, endPC int, pcToBlock map[i
 				return false
 			}
 			b.snapshotVirtExit(target)
+			b.mergeCondErrIn(tb, b.condErrCur)
 			pollPC := 0
 			if iw := b.innerBackedgeAt(pc); iw != nil && target == iw.BodyPC {
 				pollPC = iw.BodyPC
@@ -3212,6 +3223,7 @@ func (b *loopBuilder) lowerBlock(blk *Block, startPC, endPC int, pcToBlock map[i
 	if !ok {
 		return false
 	}
+	b.mergeCondErrIn(nb, b.condErrCur)
 	blk.Term = Term{Kind: TermJump, Succ: [2]int{nb, -1}, DeoptPC: endPC}
 	return true
 }
@@ -3325,6 +3337,9 @@ func (b *loopBuilder) hoistTableArr(isUpval bool, idx int, ak Type) ValID {
 }
 
 func (b *loopBuilder) readSlot(blk *Block, slot uint8, want Type, pc int) (ValID, bool) {
+	if ce, ok := b.condErrCur[slot]; ok && ce.state != condErrKnownOK {
+		return NoVal, false
+	}
 	if v, ok := b.curSlot[slot]; ok {
 		return b.coerceVal(blk, v, want, pc)
 	}
@@ -3376,6 +3391,7 @@ func (b *loopBuilder) coerceVal(blk *Block, v ValID, want Type, pc int) (ValID, 
 }
 
 func (b *loopBuilder) writeSlot(blk *Block, slot uint8, v ValID, pc int) {
+	b.clearCondErrOnWrite(slot)
 	if vi, ok := b.varIdx[slot]; ok {
 		lv := b.reg.Vars[vi]
 		if lv.Synthetic && lv.Type.IsArray() {
@@ -4346,9 +4362,15 @@ func (b *loopBuilder) lowerPurePCallLeaf(blk *Block, a uint8, cArg, pc int, tgt 
 	} else {
 		return false
 	}
-	if _, exists := b.calleeVal[ck]; !exists {
-		cv := b.emitPreRaw(guardInst)
-		b.calleeVal[ck] = cv
+	var calleeV ValID
+	if cv, exists := b.calleeVal[ck]; exists {
+		calleeV = cv
+	} else {
+		calleeV = b.emitPreRaw(guardInst)
+		b.calleeVal[ck] = calleeV
+	}
+	if tgt.CondErr != nil {
+		return b.lowerCondErrPCallLeaf(blk, a, cArg, pc, tgt, calleeV)
 	}
 	if canInlineEmptyLeafProto(tgt.Proto) {
 		if cArg == 1 {
@@ -4386,7 +4408,7 @@ func (b *loopBuilder) lowerPurePCallLeaf(blk *Block, a uint8, cArg, pc int, tgt 
 func (b *loopBuilder) lowerCall(blk *Block, a uint8, bArg, pc int) bool {
 	cArg := b.code[pc].C()
 	if cArg == 1 && b.fb != nil {
-		if tgt, ok := b.fb.InlineCalls[pc]; ok && tgt != nil && tgt.IsPCall && (tgt.IsPCallError || CanInlinePurePCallLeafForCall(tgt.Proto, 1)) {
+		if tgt, ok := b.fb.InlineCalls[pc]; ok && tgt != nil && tgt.IsPCall && CanInlinePCallTarget(tgt, 1) {
 			return b.lowerPurePCallLeaf(blk, a, cArg, pc, tgt)
 		}
 	}
@@ -4469,9 +4491,9 @@ func (b *loopBuilder) lowerCall(blk *Block, a uint8, bArg, pc int) bool {
 		return true
 	}
 
-	// Case 1: Inline tiny pure/closed-upvalue leaf Lua function OR guarded pure pcall(leaf, ...).
+	// Case 1: Inline tiny pure/closed-upvalue leaf Lua function OR guarded pure/cond-error pcall(leaf, ...).
 	if b.fb != nil {
-		if tgt, ok := b.fb.InlineCalls[pc]; ok && tgt != nil && tgt.IsPCall && (tgt.IsPCallError || CanInlinePurePCallLeafForCall(tgt.Proto, cArg)) {
+		if tgt, ok := b.fb.InlineCalls[pc]; ok && tgt != nil && tgt.IsPCall && CanInlinePCallTarget(tgt, cArg) {
 			return b.lowerPurePCallLeaf(blk, a, cArg, pc, tgt)
 		}
 		if tgt, ok := b.fb.InlineCalls[pc]; ok && tgt != nil && canInlineLeafProtoTarget(tgt) {
@@ -5220,7 +5242,7 @@ func (b *loopBuilder) inlineLeafProtoTarget(blk *Block, tgt *InlineTarget, calle
 			if op == bytecode.OP_IDIVK {
 				iop = OpIDivI
 			}
-			curSlots[a] = b.emitBody(blk, Inst{Op: iop, Type: TInt, Args: [3]ValID{lhs, ri, NoVal}, NumArgs: 2, DeoptPC: callPC})
+			curSlots[a] = b.emitBody(blk, Inst{Op: iop, Type: TInt, Args: [3]ValID{lhs, ri, NoVal}, NumArgs: 2, BCE: true, DeoptPC: callPC})
 		case bytecode.OP_ADDK, bytecode.OP_SUBK, bytecode.OP_MULK, bytecode.OP_DIVK:
 			lhs, ok := curSlots[uint8(w.B())]
 			if !ok {
@@ -5863,7 +5885,7 @@ func (b *loopBuilder) inlineLeafProtoWithICs(blk *Block, lp *bytecode.Proto, fie
 			if op == bytecode.OP_IDIVK {
 				iop = OpIDivI
 			}
-			curSlots[a] = b.emitBody(blk, Inst{Op: iop, Type: TInt, Args: [3]ValID{lhs, ri, NoVal}, NumArgs: 2, DeoptPC: callPC})
+			curSlots[a] = b.emitBody(blk, Inst{Op: iop, Type: TInt, Args: [3]ValID{lhs, ri, NoVal}, NumArgs: 2, BCE: true, DeoptPC: callPC})
 		case bytecode.OP_MOD, bytecode.OP_IDIV:
 			delete(curAbs, a)
 			lhs, ok1 := curSlots[uint8(w.B())]
@@ -6633,6 +6655,41 @@ func (b *loopBuilder) lowerCondBranch(blk *Block, w, jmp bytecode.Instruction, p
 
 	// Build condition value (true => take jumpBlk if w.K()==true, or fallBlk if w.K()==false).
 	a := uint8(w.A())
+	// Fold constant-error comparisons on a proven-error conditional-pcall result slot
+	// (e.g. `elseif v == "bad" then` on the ok==false branch).
+	if ce, ok := b.condErrCur[a]; ok && ce.state == condErrKnownErr {
+		switch w.Op() {
+		case bytecode.OP_TEST:
+			truthy := constTruthyLua(ce.errConst)
+			taken := jumpBlk
+			if truthy != w.K() {
+				taken = fallBlk
+			}
+			b.mergeCondErrIn(taken, b.condErrCur)
+			blk.Term = Term{Kind: TermJump, Succ: [2]int{taken, -1}, DeoptPC: pc}
+			return true
+		case bytecode.OP_EQK:
+			eq := constEqualLua(ce.errConst, b.p.Consts[w.B()])
+			taken := jumpBlk
+			if eq != w.K() {
+				taken = fallBlk
+			}
+			b.mergeCondErrIn(taken, b.condErrCur)
+			blk.Term = Term{Kind: TermJump, Succ: [2]int{taken, -1}, DeoptPC: pc}
+			return true
+		case bytecode.OP_EQI:
+			eq := constEqualLua(ce.errConst, bytecode.Constant{Kind: bytecode.ConstInt, Int: int64(w.SB())})
+			taken := jumpBlk
+			if eq != w.K() {
+				taken = fallBlk
+			}
+			b.mergeCondErrIn(taken, b.condErrCur)
+			blk.Term = Term{Kind: TermJump, Succ: [2]int{taken, -1}, DeoptPC: pc}
+			return true
+		}
+		return false
+	}
+
 	var condVal ValID
 	switch w.Op() {
 	case bytecode.OP_TEST:
@@ -6681,6 +6738,40 @@ func (b *loopBuilder) lowerCondBranch(blk *Block, w, jmp bytecode.Instruction, p
 		}
 	default:
 		return false
+	}
+
+	if len(b.condErrCur) > 0 {
+		jumpMap := cloneCondErrMap(b.condErrCur)
+		fallMap := cloneCondErrMap(b.condErrCur)
+		if w.Op() == bytecode.OP_TEST {
+			for slot, st := range b.condErrCur {
+				if st.okSlot == a && st.state == condErrUnknown {
+					if w.K() {
+						// jump when truthy (ok==true), fall when falsy (ok==false)
+						stOK := st
+						stOK.state = condErrKnownOK
+						jumpMap[slot] = stOK
+						stErr := st
+						stErr.state = condErrKnownErr
+						fallMap[slot] = stErr
+					} else {
+						// fall when truthy (ok==true), jump when falsy (ok==false)
+						stOK := st
+						stOK.state = condErrKnownOK
+						fallMap[slot] = stOK
+						stErr := st
+						stErr.state = condErrKnownErr
+						jumpMap[slot] = stErr
+					}
+				}
+			}
+		}
+		if jIdx >= 0 {
+			b.mergeCondErrIn(jumpBlk, jumpMap)
+		}
+		if fIdx >= 0 {
+			b.mergeCondErrIn(fallBlk, fallMap)
+		}
 	}
 
 	blk.Term = Term{

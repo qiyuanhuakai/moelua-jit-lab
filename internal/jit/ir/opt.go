@@ -3398,7 +3398,7 @@ func isDedupablePreOp(op Op) bool {
 		OpGuardUpvalStrByte, OpGuardUpvalStrSub, OpGuardUpvalPCall, OpGuardTabUpPCall, OpGuardUpvalError,
 		OpGuardRegSqrt, OpGuardRegAbs, OpGuardRegStrByte, OpGuardRegStrSub, OpGuardRegPCall, OpGuardRegError,
 		OpGuardCalleePro,
-		OpGuardCalleeClosedInt, OpGuardCalleeUpvalArr, OpGuardProtoEpoch, OpGuardICCalleeAbs:
+		OpGuardCalleeClosedInt, OpGuardCalleeUpvalArr, OpGuardCalleeUpvalError, OpGuardCalleeTabUpError, OpGuardProtoEpoch, OpGuardICCalleeAbs:
 		return true
 	}
 	return false
@@ -5851,6 +5851,7 @@ func hasSideEffect(in *Inst) bool {
 		OpGuardUpvalStrByte, OpGuardUpvalStrSub, OpGuardUpvalPCall, OpGuardTabUpPCall, OpGuardUpvalError,
 		OpGuardRegStrByte, OpGuardRegStrSub, OpGuardRegPCall, OpGuardRegError,
 		OpGuardCalleePro, OpGuardCalleeClosedInt, OpGuardCalleeUpvalArr,
+		OpGuardCalleeUpvalError, OpGuardCalleeTabUpError,
 		OpGuardProtoEpoch, OpGuardICCalleeAbs, OpIDivI, OpModI,
 		OpLoadSlotFloat, OpLoadSlotInt, OpLoadSlotTable, OpGuardValArr:
 		return true

@@ -3,6 +3,8 @@
 package vm
 
 import (
+	"math/bits"
+
 	"github.com/yuchanns/moelua/bytecode"
 	"github.com/yuchanns/moelua/internal/jit/amd64"
 	"github.com/yuchanns/moelua/internal/jit/ir"
@@ -1532,6 +1534,100 @@ func (e *x64OptEmit) emitPreheader(defaultFail amd64.Label) {
 			e.a.JCC(amd64.NE, fail)
 			if hasLoc {
 				e.storeG(loc, amd64.RAX)
+			}
+		case ir.OpGuardCalleeUpvalError, ir.OpGuardCalleeTabUpError:
+			clR := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
+			uvIdx := int32(in.AuxIdx)
+			if in.Op == ir.OpGuardCalleeTabUpError {
+				uvIdx = int32(in.UpvalIdx)
+			}
+			e.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(clR, jitClUpvalsRef))
+			e.a.TESTL(amd64.RCX, amd64.RCX)
+			e.a.JCC(amd64.E, fail)
+			e.c.emitResolveSmall(amd64.RCX, amd64.RCX, amd64.RDX)
+			e.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.RCX, uvIdx*4))
+			e.c.emitResolveSmall(amd64.RCX, amd64.RCX, amd64.RDX) // RCX = *Upvalue
+			lOpenUV := e.a.NewLabel()
+			lHavePtr := e.a.NewLabel()
+			e.a.MOVLLoad(amd64.RDX, amd64.BaseDisp(amd64.RCX, jitUvOwnerRef))
+			e.a.TESTL(amd64.RDX, amd64.RDX)
+			e.a.JCC(amd64.NE, lOpenUV)
+			e.a.LEAQ(amd64.RCX, amd64.BaseDisp(amd64.RCX, jitUvClosed))
+			e.a.JMP(lHavePtr)
+			e.a.Bind(lOpenUV)
+			e.a.MOVLLoad(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxThSelf))
+			e.a.CMPL(amd64.RDX, amd64.RAX)
+			e.a.JCC(amd64.NE, fail)
+			e.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(amd64.RCX, jitUvStackIdx))
+			e.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxBase))
+			if in.ImmI >= 0 {
+				lOpenOK := e.a.NewLabel()
+				e.a.CMPQ(amd64.RAX, amd64.RDX)
+				e.a.JCC(amd64.B, lOpenOK)
+				e.a.ADDQImm(amd64.RDX, int32(in.ImmI))
+				e.a.CMPQ(amd64.RAX, amd64.RDX)
+				e.a.JCC(amd64.NE, fail)
+				e.a.Bind(lOpenOK)
+			} else {
+				e.a.CMPQ(amd64.RAX, amd64.RDX)
+				e.a.JCC(amd64.AE, fail)
+			}
+			e.a.SHLQImm(amd64.RAX, 4)
+			e.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxStack))
+			e.a.ADDQ(amd64.RCX, amd64.RAX) // RCX = *Value
+			e.a.Bind(lHavePtr)
+			if in.Op == ir.OpGuardCalleeUpvalError {
+				e.a.CMPQMemImm(amd64.BaseDisp(amd64.RCX, 8), int32(tagStaticNative))
+				e.a.JCC(amd64.NE, fail)
+				e.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(amd64.RCX, 0))
+				e.a.MOVLLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxErrorIdx))
+				e.a.TESTL(amd64.RDX, amd64.RDX)
+				e.a.JCC(amd64.E, fail)
+				e.a.CMPQ(amd64.RAX, amd64.RDX)
+				e.a.JCC(amd64.NE, fail)
+			} else {
+				// RCX = *Value holding callee _ENV table.
+				e.a.CMPQMemImm(amd64.BaseDisp(amd64.RCX, 8), int32(tagTable))
+				e.a.JCC(amd64.NE, fail)
+				e.a.MOVLLoad(amd64.RAX, amd64.BaseDisp(amd64.RCX, 0))
+				e.c.emitResolveSmall(amd64.RAX, amd64.RAX, amd64.RDX) // RAX = *Table
+				e.a.MOVZXBL(amd64.RCX, amd64.BaseDisp(amd64.RAX, jitTblFlags))
+				e.a.TESTQImm(amd64.RCX, 1<<jitTblFlagHashBit)
+				e.a.JCC(amd64.E, fail)
+				e.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.RAX, jitTblStorageRef))
+				e.a.TESTL(amd64.RCX, amd64.RCX)
+				e.a.JCC(amd64.E, fail)
+				e.a.TESTQImm(amd64.RCX, -1<<31)
+				e.a.JCC(amd64.NE, fail)
+				e.c.emitResolveSmall(amd64.RCX, amd64.RAX, amd64.RDX) // RAX = *tableHash
+				minLsize := int32(bits.Len32(uint32(in.AuxIdx)))
+				if minLsize > 0 {
+					e.a.MOVZXBL(amd64.RCX, amd64.BaseDisp(amd64.RAX, jitThashLsize))
+					e.a.CMPQImm(amd64.RCX, minLsize)
+					e.a.JCC(amd64.B, fail)
+				}
+				e.a.MOVLLoad(amd64.RAX, amd64.BaseDisp(amd64.RAX, jitThashNodesRef))
+				e.a.TESTL(amd64.RAX, amd64.RAX)
+				e.a.JCC(amd64.E, fail)
+				e.c.emitResolveFast(amd64.RAX, amd64.RAX, amd64.RDX) // RAX = &nodes[0]
+				if byteOff := int64(in.AuxIdx) * int64(jitHNodeSize); byteOff != 0 {
+					e.a.MOVImm64(amd64.RCX, uint64(byteOff))
+					e.a.ADDQ(amd64.RAX, amd64.RCX)
+				}
+				e.a.CMPQMemImm(amd64.BaseDisp(amd64.RAX, jitHNodeKey+jitValTag), int32(in.ImmU))
+				e.a.JCC(amd64.NE, fail)
+				e.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.RAX, jitHNodeKey+jitValBits))
+				e.a.MOVImm64(amd64.RDX, uint64(in.AuxU32))
+				e.a.CMPQ(amd64.RCX, amd64.RDX)
+				e.a.JCC(amd64.NE, fail)
+				e.a.CMPQMemImm(amd64.BaseDisp(amd64.RAX, jitHNodeVal+jitValTag), int32(tagStaticNative))
+				e.a.JCC(amd64.NE, fail)
+				e.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(amd64.RAX, jitHNodeVal+jitValBits))
+				e.a.MOVLLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxErrorIdx))
+				e.a.TESTL(amd64.RDX, amd64.RDX)
+				e.a.JCC(amd64.E, fail)
+				e.a.CMPQ(amd64.RCX, amd64.RDX)
+				e.a.JCC(amd64.NE, fail)
 			}
 		case ir.OpGuardCalleeClosedInt:
 			clR := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)

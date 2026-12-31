@@ -551,6 +551,7 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 				in.Op == OpGuardRegSqrt || in.Op == OpGuardRegAbs ||
 				in.Op == OpGuardUpvalStrByte || in.Op == OpGuardUpvalStrSub || in.Op == OpGuardUpvalPCall || in.Op == OpGuardTabUpPCall || in.Op == OpGuardUpvalError ||
 				in.Op == OpGuardRegStrByte || in.Op == OpGuardRegStrSub || in.Op == OpGuardRegPCall || in.Op == OpGuardRegError ||
+				in.Op == OpGuardCalleeUpvalError || in.Op == OpGuardCalleeTabUpError ||
 				in.Op == OpGuardStrLen ||
 				in.Op == OpGuardProtoEpoch || in.Op == OpGuardICCalleeAbs ||
 				in.Op == OpLoadArrLen {
