@@ -1065,10 +1065,240 @@ func hoistInnerWhileInvariantSlots(reg *LoopRegion) bool {
 			fpVars++
 		}
 	}
-	const maxHoistFP = 5
+	const maxTotalFP = 6
 	hoistedFP := 0
 	changed := false
 	remap := make(map[ValID]ValID, 8)
+
+	// Check whether the region has a strict upper-triangular uniform-shape float loop
+	// (outer `for i`, inner `for j = i + c, hi` with c >= 1, all elements of arrVal
+	// guarded by OpGuardArrUniformShape), which allows promoting read-modify-write
+	// float slots of `i_body` into FP LoopVars across the inner loop once we enable
+	// the pairwise-distinct guard bit (ImmI |= 4) on OpGuardArrUniformShape.
+	var uniformGuard *Inst
+	for i := range reg.Preheader {
+		pi := &reg.Preheader[i]
+		if !pi.Dead && pi.Op == OpGuardArrUniformShape && (pi.ImmI&2) == 0 {
+			uniformGuard = pi
+			break
+		}
+	}
+	outerIdxVar := -1
+	for vi, lv := range reg.Vars {
+		if lv.IsForIdx {
+			outerIdxVar = vi
+			break
+		}
+	}
+	// Detect `b0 -> entryBlk -> (hb | skipBlk)` and `hb -> ... -> loopBlk -> (stepBlk | exitBlk)`
+	// where inner loop index j starts at `outerIdx + c` (1 <= c <= 32), upper bound hi is guarded
+	// by OpGuardIntLELen(arrVal, hi), and steps +1. Because uniformGuard with ImmI|=4 guarantees
+	// arrLen <= 32, the inner loop executes at most 31 iterations, so reserving InnerWhileConstIters=32
+	// before entering hb prevents any mid-inner-loop poll exit (guaranteeing rmwExitBlk always runs).
+	var rmwExitBlk *Block
+	rmwInnerIdxVar := -1
+	if uniformGuard != nil && outerIdxVar >= 0 && reg.Kind == LoopForInt && reg.HasConstStep && reg.ConstStep == 1 &&
+		(reg.InnerWhileConstIters == 0 || reg.InnerWhileConstIters <= 32) &&
+		b0.Term.Kind == TermJump && b0.Term.Succ[0] > 0 && b0.Term.Succ[0] < len(reg.Blocks) {
+		preLELen := make(map[ValID]bool, 4)
+		preConstInt := make(map[ValID]int64, 8)
+		for i := range reg.Preheader {
+			pi := &reg.Preheader[i]
+			if pi.Dead {
+				continue
+			}
+			if pi.Op == OpGuardIntLELen && pi.NumArgs == 2 && pi.Args[0] == uniformGuard.Args[0] {
+				preLELen[pi.Args[1]] = true
+			} else if pi.Op == OpConstInt {
+				preConstInt[pi.ID] = pi.ImmI
+			}
+		}
+		entryBlk := reg.Blocks[b0.Term.Succ[0]]
+		if entryBlk != nil && entryBlk.Term.Kind == TermCondBr && entryBlk.Term.Succ[0] == hbID &&
+			hb.Term.Kind == TermJump && hb.Term.Succ[0] > 0 && hb.Term.Succ[0] < len(reg.Blocks) {
+			loopBlk := reg.Blocks[hb.Term.Succ[0]]
+			if loopBlk != nil && loopBlk.Term.Kind == TermCondBr {
+				stepID, exitID := loopBlk.Term.Succ[0], loopBlk.Term.Succ[1]
+				if stepID > 0 && stepID < len(reg.Blocks) && exitID > 0 && exitID < len(reg.Blocks) {
+					stepBlk, exitBlk := reg.Blocks[stepID], reg.Blocks[exitID]
+					// Verify exitBlk has loopBlk as its sole predecessor and ends in TermBackedge.
+					exitPreds := 0
+					for _, blk := range reg.Blocks {
+						if blk == nil {
+							continue
+						}
+						if (blk.Term.Kind == TermJump && blk.Term.Succ[0] == exitID) ||
+							(blk.Term.Kind == TermCondBr && (blk.Term.Succ[0] == exitID || blk.Term.Succ[1] == exitID)) {
+							exitPreds++
+						}
+					}
+					if stepBlk != nil && exitBlk != nil && exitPreds == 1 &&
+						exitBlk.Term.Kind == TermBackedge && stepBlk.Term.Kind == TermJump && stepBlk.Term.Succ[0] == hbID {
+						// Find jVar initialized in entryBlk from a b0 var set to outerIdx + c (1 <= c <= 32),
+						// and verify hiV is bounded by OpGuardIntLELen(arrVal, hiPre) and cntVar = hiV - loV.
+						b0Defs := make(map[ValID]*Inst, len(b0.Insts))
+						b0PlusPosVar := make(map[int32]bool, 4)
+						b0HiLELenVar := make(map[int32]bool, 4)
+						for i := range b0.Insts {
+							in := &b0.Insts[i]
+							if in.Dead {
+								continue
+							}
+							b0Defs[in.ID] = in
+							if in.Op == OpSetVar && in.NumArgs == 1 {
+								delete(b0PlusPosVar, in.AuxIdx)
+								delete(b0HiLELenVar, in.AuxIdx)
+								if preLELen[in.Args[0]] {
+									b0HiLELenVar[in.AuxIdx] = true
+								}
+								if add := b0Defs[in.Args[0]]; add != nil && add.Op == OpAddIImm && add.ImmI >= 1 && add.ImmI <= 32 {
+									if gv := b0Defs[add.Args[0]]; gv != nil && gv.Op == OpGetVar && int(gv.AuxIdx) == outerIdxVar {
+										b0PlusPosVar[in.AuxIdx] = true
+									}
+								}
+							}
+						}
+						eDefs := make(map[ValID]*Inst, len(entryBlk.Insts))
+						eWritten := make(map[int32]bool, 4)
+						var loV, hiV ValID = NoVal, NoVal
+						hiOK := false
+						for i := range entryBlk.Insts {
+							in := &entryBlk.Insts[i]
+							if in.Dead {
+								continue
+							}
+							eDefs[in.ID] = in
+							if in.Op == OpCmpI && in.AuxCond == CmpLE && in.ID == entryBlk.Term.CondVal {
+								if gv := eDefs[in.Args[0]]; gv != nil && gv.Op == OpGetVar && !eWritten[gv.AuxIdx] && b0PlusPosVar[gv.AuxIdx] {
+									loV = in.Args[0]
+								}
+								hiV = in.Args[1]
+								if preLELen[hiV] {
+									hiOK = true
+								} else if gv := eDefs[hiV]; gv != nil && gv.Op == OpGetVar && !eWritten[gv.AuxIdx] && b0HiLELenVar[gv.AuxIdx] {
+									hiOK = true
+								}
+							} else if in.Op == OpSetVar {
+								eWritten[in.AuxIdx] = true
+							}
+						}
+						candJ, candCnt := -1, -1
+						if loV != NoVal && hiOK {
+							for i := range entryBlk.Insts {
+								in := &entryBlk.Insts[i]
+								if in.Dead || in.Op != OpSetVar || in.NumArgs != 1 {
+									continue
+								}
+								if in.Args[0] == loV && int(in.AuxIdx) != outerIdxVar {
+									candJ = int(in.AuxIdx)
+								} else if sub := eDefs[in.Args[0]]; sub != nil && sub.Op == OpSubI && sub.Args[0] == hiV && sub.Args[1] == loV && int(in.AuxIdx) != outerIdxVar {
+									candCnt = int(in.AuxIdx)
+								}
+							}
+						}
+						// Verify loopBlk checks cntVar != 0 / > 0, stepBlk does candJ += 1 & candCnt -= 1,
+						// and loopBlk/stepBlk/hb have zero mid-loop deopts or clobbers of candJ/candCnt.
+						if candJ >= 0 && candCnt >= 0 && candJ != candCnt {
+							loopOK := true
+							lDefs := make(map[ValID]*Inst, len(loopBlk.Insts))
+							var lCmp *Inst
+							for i := range loopBlk.Insts {
+								in := &loopBlk.Insts[i]
+								if in.Dead {
+									continue
+								}
+								lDefs[in.ID] = in
+								if canDeoptMidLoop(in) || in.Op == OpLoadSlotFloat || in.Op == OpStoreSlotFloat || in.Op == OpLoadArrTable {
+									loopOK = false
+									break
+								}
+								if in.Op == OpSetVar && (int(in.AuxIdx) == candJ || int(in.AuxIdx) == candCnt) {
+									loopOK = false
+									break
+								}
+								if in.ID == loopBlk.Term.CondVal {
+									lCmp = in
+								}
+							}
+							if lCmp == nil || lCmp.Op != OpCmpI || (lCmp.AuxCond != CmpNE && lCmp.AuxCond != CmpGT) {
+								loopOK = false
+							} else {
+								c0 := lDefs[lCmp.Args[0]]
+								var z int64
+								var okZ bool
+								if c1 := lDefs[lCmp.Args[1]]; c1 != nil && c1.Op == OpConstInt {
+									z, okZ = c1.ImmI, true
+								} else if k, ok := preConstInt[lCmp.Args[1]]; ok {
+									z, okZ = k, true
+								}
+								if c0 == nil || c0.Op != OpGetVar || int(c0.AuxIdx) != candCnt || !okZ || z != 0 {
+									loopOK = false
+								}
+							}
+							stepJOK, stepCntOK, stepSafe := false, false, true
+							sDefs := make(map[ValID]*Inst, len(stepBlk.Insts))
+							for i := range stepBlk.Insts {
+								in := &stepBlk.Insts[i]
+								if in.Dead {
+									continue
+								}
+								sDefs[in.ID] = in
+								if canDeoptMidLoop(in) || in.Op == OpLoadSlotFloat || in.Op == OpStoreSlotFloat || in.Op == OpLoadArrTable {
+									stepSafe = false
+									break
+								}
+								if in.Op == OpSetVar && int(in.AuxIdx) == candJ && in.NumArgs == 1 {
+									if add := sDefs[in.Args[0]]; add != nil && add.Op == OpAddIImm && add.ImmI == 1 {
+										if gv := sDefs[add.Args[0]]; gv != nil && gv.Op == OpGetVar && int(gv.AuxIdx) == candJ {
+											stepJOK = true
+										}
+									}
+								} else if in.Op == OpSetVar && int(in.AuxIdx) == candCnt && in.NumArgs == 1 {
+									if add := sDefs[in.Args[0]]; add != nil && add.Op == OpAddIImm && add.ImmI == -1 {
+										if gv := sDefs[add.Args[0]]; gv != nil && gv.Op == OpGetVar && int(gv.AuxIdx) == candCnt {
+											stepCntOK = true
+										}
+									}
+								}
+							}
+							hbSafe := loopOK && stepSafe && stepJOK && stepCntOK
+							for i := range hb.Insts {
+								in := &hb.Insts[i]
+								if in.Dead {
+									continue
+								}
+								if canDeoptMidLoop(in) {
+									hbSafe = false
+									break
+								}
+								if in.Op == OpSetVar && (int(in.AuxIdx) == candJ || int(in.AuxIdx) == candCnt) {
+									hbSafe = false
+									break
+								}
+								// Every table load in hb must load from uniformGuard's arrVal at index candJ.
+								if in.Op == OpLoadArrTable {
+									if in.Args[0] != uniformGuard.Args[0] || !in.BCE {
+										hbSafe = false
+										break
+									}
+									idxV, ok := hbGetVar[in.Args[1]]
+									if !ok || int(idxV) != candJ {
+										hbSafe = false
+										break
+									}
+								}
+							}
+							if hbSafe {
+								rmwExitBlk = exitBlk
+								rmwInnerIdxVar = candJ
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	_ = rmwInnerIdxVar
 
 	for i := range hb.Insts {
 		gs := &hb.Insts[i]
@@ -1153,6 +1383,183 @@ func hoistInnerWhileInvariantSlots(reg *LoopRegion) bool {
 			DeoptPC:  b0.Term.DeoptPC,
 		})
 
+		// First, if strict upper-triangular non-aliasing applies and tblVal == arrVal[outerIdx],
+		// promote read-modify-write BCE=true float slots on gs.ID into FP LoopVars across hb.
+		canRMW := false
+		if rmwExitBlk != nil && uniformGuard != nil {
+			b0Defs := make(map[ValID]*Inst, len(b0.Insts))
+			for bi0 := range b0.Insts {
+				if !b0.Insts[bi0].Dead {
+					b0Defs[b0.Insts[bi0].ID] = &b0.Insts[bi0]
+				}
+			}
+			if ldT := b0Defs[tblVal]; ldT != nil && ldT.Op == OpLoadArrTable && ldT.BCE && ldT.Args[0] == uniformGuard.Args[0] {
+				if gv := b0Defs[ldT.Args[1]]; gv != nil && gv.Op == OpGetVar && int(gv.AuxIdx) == outerIdxVar {
+					canRMW = true
+				}
+			}
+		}
+		if canRMW {
+			// Verify every OpLoadSlotFloat / OpStoreSlotFloat in hb operates either on gs.ID
+			// or on an OpGuardShape derived from OpLoadArrTable(arrVal, rmwInnerIdxVar)
+			// (proving zero aliasing with i_body under pairwise-distinct uniformGuard).
+			jTblVals := make(map[ValID]bool, 4)
+			jGuardVals := make(map[ValID]bool, 4)
+			for j := range hb.Insts {
+				in := &hb.Insts[j]
+				if in.Dead {
+					continue
+				}
+				if in.Op == OpLoadArrTable && in.BCE && in.Args[0] == uniformGuard.Args[0] {
+					if iv, ok := hbGetVar[in.Args[1]]; ok && int(iv) == rmwInnerIdxVar {
+						jTblVals[in.ID] = true
+					}
+				} else if in.Op == OpGuardShape && in.BCE && jTblVals[in.Args[0]] {
+					jGuardVals[in.ID] = true
+				}
+			}
+			for j := range hb.Insts {
+				in := &hb.Insts[j]
+				if in.Dead {
+					continue
+				}
+				if in.Op == OpLoadSlotFloat || in.Op == OpStoreSlotFloat {
+					if in.Args[0] != gs.ID && !jGuardVals[in.Args[0]] {
+						canRMW = false
+						break
+					}
+				}
+			}
+		}
+		if canRMW {
+			rmwSlots := make([]int32, 0, 4)
+			seenRMW := make(map[int32]bool, 4)
+			for j := i + 1; j < len(hb.Insts); j++ {
+				st := &hb.Insts[j]
+				if st.Dead || st.Op != OpStoreSlotFloat || !st.BCE || st.Args[0] != gs.ID {
+					continue
+				}
+				if !seenRMW[st.AuxIdx] {
+					seenRMW[st.AuxIdx] = true
+					rmwSlots = append(rmwSlots, st.AuxIdx)
+				}
+			}
+			if len(rmwSlots) > 0 && len(rmwSlots) <= 3 {
+				promotedRMW := make(map[int32]int32, len(rmwSlots))
+				for _, sl := range rmwSlots {
+					if fpVars+hoistedFP >= maxTotalFP {
+						break
+					}
+					hoistLD := Inst{
+						ID:       reg.newVal(),
+						Op:       OpLoadSlotFloat,
+						Type:     TFloat,
+						Args:     [3]ValID{hoistGS.ID, NoVal, NoVal},
+						NumArgs:  1,
+						AuxIdx:   sl,
+						BCE:      true,
+						UpvalIdx: -1,
+						DeoptPC:  b0.Term.DeoptPC,
+					}
+					b0.Insts = append(b0.Insts, hoistLD)
+					initF := reg.newVal()
+					reg.Preheader = append(reg.Preheader, Inst{
+						ID:       initF,
+						Op:       OpConstFloat,
+						Type:     TFloat,
+						ImmU:     0,
+						UpvalIdx: -1,
+					})
+					varIdx := int32(len(reg.Vars))
+					reg.Vars = append(reg.Vars, LoopVar{
+						Type:      TFloat,
+						InitVal:   initF,
+						LiveOut:   false,
+						Written:   true,
+						ZeroInit:  true,
+						Synthetic: true,
+					})
+					hoistedFP++
+					b0.Insts = append(b0.Insts, Inst{
+						ID:       reg.newVal(),
+						Op:       OpSetVar,
+						Type:     TFloat,
+						Args:     [3]ValID{hoistLD.ID, NoVal, NoVal},
+						NumArgs:  1,
+						AuxIdx:   varIdx,
+						UpvalIdx: -1,
+						DeoptPC:  b0.Term.DeoptPC,
+					})
+					promotedRMW[sl] = varIdx
+				}
+				if len(promotedRMW) > 0 {
+					uniformGuard.ImmI |= 4 // require pairwise-distinct elements (len <= 32)
+					if reg.InnerWhileConstIters == 0 {
+						reg.InnerWhileConstIters = 32
+					}
+					for j := i + 1; j < len(hb.Insts); j++ {
+						in := &hb.Insts[j]
+						if in.Dead || in.Args[0] != gs.ID {
+							continue
+						}
+						if varIdx, ok := promotedRMW[in.AuxIdx]; ok {
+							if in.Op == OpLoadSlotFloat && in.BCE {
+								in.Op = OpGetVar
+								in.Args = [3]ValID{NoVal, NoVal, NoVal}
+								in.NumArgs = 0
+								in.AuxIdx = varIdx
+								in.BCE = false
+							} else if in.Op == OpStoreSlotFloat && in.BCE {
+								val := in.Args[1]
+								in.Op = OpSetVar
+								in.Type = TFloat
+								in.Args = [3]ValID{val, NoVal, NoVal}
+								in.NumArgs = 1
+								in.AuxIdx = varIdx
+								in.BCE = false
+							}
+						}
+					}
+					// Write promoted RMW slots back to i_body once on inner loop normal exit.
+					getSlotsID := reg.newVal()
+					rmwExitBlk.Insts = append(rmwExitBlk.Insts, Inst{
+						ID:       getSlotsID,
+						Op:       OpGetVar,
+						Type:     TTable,
+						AuxIdx:   slotsVarIdx,
+						UpvalIdx: -1,
+						DeoptPC:  rmwExitBlk.Term.DeoptPC,
+					})
+					for _, sl := range rmwSlots {
+						varIdx, ok := promotedRMW[sl]
+						if !ok {
+							continue
+						}
+						getV := reg.newVal()
+						rmwExitBlk.Insts = append(rmwExitBlk.Insts, Inst{
+							ID:       getV,
+							Op:       OpGetVar,
+							Type:     TFloat,
+							AuxIdx:   varIdx,
+							UpvalIdx: -1,
+							DeoptPC:  rmwExitBlk.Term.DeoptPC,
+						})
+						rmwExitBlk.Insts = append(rmwExitBlk.Insts, Inst{
+							ID:       reg.newVal(),
+							Op:       OpStoreSlotFloat,
+							Type:     TUnknown,
+							Args:     [3]ValID{getSlotsID, getV, NoVal},
+							NumArgs:  2,
+							AuxIdx:   sl,
+							BCE:      true,
+							UpvalIdx: -1,
+							DeoptPC:  rmwExitBlk.Term.DeoptPC,
+						})
+					}
+				}
+			}
+		}
+
 		// Hoist read-only BCE=true OpLoadSlotFloat / OpLoadSlotInt using gs.ID in hb.
 		type slotKey struct {
 			op   Op
@@ -1173,7 +1580,7 @@ func hoistInnerWhileInvariantSlots(reg *LoopRegion) bool {
 			sk := slotKey{op: ld.Op, slot: ld.AuxIdx}
 			varIdx, exists := hoistedSlotVar[sk]
 			if !exists {
-				if ld.Op == OpLoadSlotFloat && (hoistedFP >= maxHoistFP || fpVars+hoistedFP >= 11) {
+				if ld.Op == OpLoadSlotFloat && fpVars+hoistedFP >= maxTotalFP {
 					continue
 				}
 				hoistLD := *ld

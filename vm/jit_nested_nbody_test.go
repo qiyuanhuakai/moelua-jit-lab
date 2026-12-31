@@ -93,6 +93,75 @@ local mm = { {x=1.0, y=2.0, vx=0.0}, {x=3.0, y=4.0, vx=0.0}, setmetatable({x=5.0
 step(mm, 3, 0.01)
 return string.format("%.15g|%.15g|%.15g|%d", ok1[1].vx, ws[1].vx, inf[1].vx, hits)`,
 		},
+		{
+			name: "aliased_bodies_distinct_guard_parity",
+			src: `
+local sqrt = math.sqrt
+local function advance(bodies, dt)
+  for i = 1, #bodies do
+    local bi = bodies[i]
+    for j = i + 1, #bodies do
+      local bj = bodies[j]
+      local dx, dy, dz = bi.x - bj.x, bi.y - bj.y, bi.z - bj.z
+      local d2 = dx * dx + dy * dy + dz * dz + 1.0
+      local mag = dt / (d2 * sqrt(d2))
+      bi.vx = bi.vx - dx * bj.mass * mag
+      bi.vy = bi.vy - dy * bj.mass * mag
+      bi.vz = bi.vz - dz * bj.mass * mag
+      bj.vx = bj.vx + dx * bi.mass * mag
+      bj.vy = bj.vy + dy * bi.mass * mag
+      bj.vz = bj.vz + dz * bi.mass * mag
+    end
+  end
+end
+-- Warm with distinct bodies so Tier-2 compiles with RMW promotion + distinct guard
+local b1 = {x=0.0, y=0.0, z=0.0, vx=0.1, vy=0.2, vz=0.3, mass=1.0}
+local b2 = {x=1.0, y=2.0, z=3.0, vx=-0.1, vy=0.4, vz=-0.2, mass=2.0}
+local b3 = {x=-2.0, y=1.5, z=-1.0, vx=0.3, vy=-0.3, vz=0.1, mass=0.5}
+local distinct = {b1, b2, b3}
+for _ = 1, 300 do advance(distinct, 0.01) end
+-- Now pass aliased array {b1, b2, b1}: distinct guard MUST reject and match PUC bit-for-bit!
+local aliased = {b1, b2, b1}
+for _ = 1, 50 do advance(aliased, 0.01) end
+return string.format("%.15g,%.15g,%.15g,%.15g", b1.vx, b1.vy, b2.vx, b3.vz)`,
+		},
+		{
+			name: "poll_and_hook_stress_parity",
+			src: `
+local sqrt = math.sqrt
+local function advance(bodies, dt)
+  for i = 1, #bodies do
+    local bi = bodies[i]
+    for j = i + 1, #bodies do
+      local bj = bodies[j]
+      local dx, dy, dz = bi.x - bj.x, bi.y - bj.y, bi.z - bj.z
+      local d2 = dx * dx + dy * dy + dz * dz + 1.0
+      local mag = dt / (d2 * sqrt(d2))
+      bi.vx = bi.vx - dx * bj.mass * mag
+      bi.vy = bi.vy - dy * bj.mass * mag
+      bi.vz = bi.vz - dz * bj.mass * mag
+      bj.vx = bj.vx + dx * bi.mass * mag
+      bj.vy = bj.vy + dy * bi.mass * mag
+      bj.vz = bj.vz + dz * bi.mass * mag
+    end
+  end
+end
+local bodies = {
+  {x=0.0, y=0.0, z=0.0, vx=0.1, vy=0.2, vz=0.3, mass=1.0},
+  {x=1.0, y=2.0, z=3.0, vx=-0.1, vy=0.4, vz=-0.2, mass=2.0},
+  {x=-2.0, y=1.5, z=-1.0, vx=0.3, vy=-0.3, vz=0.1, mass=0.5},
+  {x=0.5, y=-1.5, z=2.0, vx=0.2, vy=-0.1, vz=0.4, mass=1.5},
+  {x=-1.0, y=-0.5, z=-2.5, vx=-0.2, vy=0.3, vz=-0.4, mass=0.8},
+}
+-- Run enough iterations to trigger many VM poll boundaries across the inner loop
+for _ = 1, 6000 do advance(bodies, 0.01) end
+-- Also exercise a count hook interrupting mid-loop
+local hooks = 0
+debug.sethook(function() hooks = hooks + 1 end, "", 37)
+for _ = 1, 40 do advance(bodies, 0.01) end
+debug.sethook()
+return string.format("%.15g,%.15g,%.15g,%.15g,%d", bodies[1].vx, bodies[2].vy, bodies[3].vz, bodies[5].vx, hooks > 0 and 1 or 0)`,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

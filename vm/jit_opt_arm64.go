@@ -1854,6 +1854,10 @@ func (e *a64OptEmit) emitPreheader(defaultFail arm64.Label) {
 				e.a.CMP(arm64.X13, arm64.X14)
 				e.a.BCond(arm64.HI, fail)
 			}
+			if in.ImmI&4 != 0 {
+				e.a.CMPImm(arm64.X13, 32)
+				e.a.BCond(arm64.HI, fail)
+			}
 			baseR := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
 			if baseR != arm64.X12 {
 				e.a.MOV(arm64.X12, baseR)
@@ -1909,6 +1913,37 @@ func (e *a64OptEmit) emitPreheader(defaultFail arm64.Label) {
 			e.a.ADDImm(arm64.X12, arm64.X12, 16)
 			e.a.SUBSImm(arm64.X13, arm64.X13, 1)
 			e.a.BCond(arm64.NE, lLoop)
+			if in.ImmI&4 != 0 {
+				// Pairwise-distinct table element check (len <= 32) so bodies[i] != bodies[j] for i != j.
+				lenD := e.loadG(e.alloc.LenLoc[in.Args[0]], arm64.X13)
+				if lenD != arm64.X13 {
+					e.a.MOV(arm64.X13, lenD)
+				}
+				baseD := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
+				if baseD != arm64.X12 {
+					e.a.MOV(arm64.X12, baseD)
+				}
+				lDistDone := e.a.NewLabel()
+				e.a.SUBSImm(arm64.X13, arm64.X13, 1)
+				e.a.BCond(arm64.LE, lDistDone)
+				lDistOuter := e.a.NewLabel()
+				lDistInner := e.a.NewLabel()
+				e.a.Bind(lDistOuter)
+				e.a.LDR(arm64.X14, arm64.X12, jitValBits)
+				e.a.ADDImm(arm64.X15, arm64.X12, 16)
+				e.a.MOV(arm64.X16, arm64.X13)
+				e.a.Bind(lDistInner)
+				e.a.LDR(arm64.X17, arm64.X15, jitValBits)
+				e.a.CMP(arm64.X14, arm64.X17)
+				e.a.BCond(arm64.EQ, fail)
+				e.a.ADDImm(arm64.X15, arm64.X15, 16)
+				e.a.SUBSImm(arm64.X16, arm64.X16, 1)
+				e.a.BCond(arm64.NE, lDistInner)
+				e.a.ADDImm(arm64.X12, arm64.X12, 16)
+				e.a.SUBSImm(arm64.X13, arm64.X13, 1)
+				e.a.BCond(arm64.NE, lDistOuter)
+				e.a.Bind(lDistDone)
+			}
 		case ir.OpGuardProtoEpoch:
 			e.a.LDR(arm64.X12, a64Ctx, jitCtxProtoEpoch)
 			e.a.MOVImm64(arm64.X13, in.ImmU)
@@ -6956,9 +6991,7 @@ func (e *a64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []arm64.Label, lLo
 				if trueBlk == blk.ID+1 && falseBlk != blk.ID+1 {
 					e.emitCmpIImmOrReg(in.Args[0], in.Args[1], blk)
 					e.a.BCond(mapA64NegIntCond(in.AuxCond), resolveTargetLbl(falseBlk))
-					if blk.Term.BatchPollPC > 0 && trueBlk == blk.Term.Succ[0] {
-						emitBatchPoll()
-					}
+					emitFallthrough(trueBlk)
 					return
 				}
 				e.emitCmpIImmOrReg(in.Args[0], in.Args[1], blk)
@@ -6971,6 +7004,7 @@ func (e *a64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []arm64.Label, lLo
 			if trueBlk == blk.ID+1 && falseBlk != blk.ID+1 {
 				e.a.FCMP(l, r)
 				e.a.BCond(mapA64NegFPCond(in.AuxCond), resolveTargetLbl(falseBlk))
+				emitFallthrough(trueBlk)
 				return
 			}
 			e.a.FCMP(l, r)
@@ -6991,6 +7025,7 @@ func (e *a64OptEmit) emitBlockTerm(blk *ir.Block, blockLabels []arm64.Label, lLo
 		}
 		if blk.Term.Succ[0] == blk.ID+1 && blk.Term.Succ[1] != blk.ID+1 {
 			e.a.CBZ(cr, resolveTargetLbl(blk.Term.Succ[1]))
+			emitFallthrough(blk.Term.Succ[0])
 			return
 		}
 		e.a.CBNZ(cr, resolveTargetLbl(blk.Term.Succ[0]))
