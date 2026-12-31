@@ -131,6 +131,44 @@ local acc = 0
 for _ = 1, 200 do acc = acc + run(t, 200) end
 return acc`,
 		},
+		{
+			name: "tail_peel_bce_edge_cases_and_hooks_parity",
+			src: `
+local function dp_step(v, hi, lo, off, score)
+  for j = hi, lo, -1 do
+    local q = v[j - off] + score
+    if q > v[j] then v[j] = q end
+  end
+  return v[hi]
+end
+local v = {}
+for i = 0, 300 do v[i] = i % 7 end
+local acc = 0
+-- 1. Standard peel-1 boundary (lo == off, hits v[0] on final iter)
+for k = 1, 80 do
+  local w = (k % 19) + 1
+  acc = acc + dp_step(v, 300, w, w, k % 13)
+end
+-- 2. Zero-peel interior (lo > off, never hits v[0])
+for k = 1, 40 do
+  acc = acc + dp_step(v, 300, 15, 10, 3)
+end
+-- 3. Single-iteration boundary (hi == lo == off -> hi - off == 0 -> preheader fail -> baseline)
+acc = acc + dp_step(v, 5, 5, 5, 11)
+-- 4. Negative-index OOB fallback (lo < off -> preheader fail -> baseline handles v[-1])
+v[-1] = 42
+acc = acc + dp_step(v, 20, 4, 5, 2)
+-- 5. Zero offset (lo == 1, off == 0 -> peel=0)
+acc = acc + dp_step(v, 100, 1, 0, 1)
+-- 6. Hook/poll stress mid-loop across peeled countdown
+local hooks = 0
+debug.sethook(function() hooks = hooks + 1 end, "", 29)
+for k = 1, 15 do
+  acc = acc + dp_step(v, 300, 7, 7, 2)
+end
+debug.sethook()
+return acc .. "," .. v[7] .. "," .. v[300] .. "," .. (hooks > 0 and 1 or 0)`,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

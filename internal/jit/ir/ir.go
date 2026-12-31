@@ -544,6 +544,15 @@ type SeqAppendPlan struct {
 	Delta  int64
 }
 
+// TailPeelBCEPlan describes a single-block step--1 counted LoopForInt with a
+// `!BCE` load `arr[forIdx - subOff]` where peeling at most the single final
+// boundary iteration (when `limit - subOff == 0`) proves every Tier-2 iteration
+// accesses `1 <= forIdx - subOff <= arrLen` with zero per-iteration bounds checks.
+type TailPeelBCEPlan struct {
+	ArrVal ValID
+	SubOff ValID
+}
+
 // LoopRegion is the complete optimized IR for one natural loop inside a *bytecode.Proto.
 type LoopRegion struct {
 	HasInvariantReceiver bool // guarded local table in the preheader
@@ -564,6 +573,7 @@ type LoopRegion struct {
 	InnerGatherDot       *InnerGatherDotPlan
 	InnerRowSOR          *InnerRowSORPlan
 	SeqAppend            *SeqAppendPlan
+	TailPeelBCE          *TailPeelBCEPlan
 	IdempStore           *IdempSlotStorePlan
 	MetaNewInc           *MetaNewIndexPlan
 	MetaIdxFallbacks     map[ValID]MetaIndexFallback

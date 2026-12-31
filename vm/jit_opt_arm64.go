@@ -60,6 +60,7 @@ type a64OptEmit struct {
 	preFailBlockAll bool
 	seqNeedGrow     arm64.Label
 	seqAppendActive bool
+	tailPeelActive  bool
 	deopt           arm64.Label
 	pollLbl         arm64.Label
 
@@ -172,6 +173,7 @@ func (e *a64OptEmit) emitForIntLoop() {
 	e.preFail = e.a.NewLabel()
 	e.seqNeedGrow = e.a.NewLabel()
 	e.seqAppendActive = e.reg.SeqAppend != nil && e.reg.Alg == nil && e.alloc.UsedSpills <= 30
+	e.tailPeelActive = e.reg.TailPeelBCE != nil && !e.seqAppendActive && e.reg.Alg == nil && e.alloc.UsedSpills <= 30
 	lEarlyPreFail := e.a.NewLabel()
 	lBodyFail := e.c.pcLabels[e.reg.BodyPC]
 	e.deopt = e.a.NewLabel()
@@ -284,6 +286,23 @@ func (e *a64OptEmit) emitForIntLoop() {
 	e.hasPreFailBlock = useBlockedFor
 	e.preFailBlockAll = hasArrStoreA64(e.reg)
 	e.emitPreheader(e.preFail)
+	if e.tailPeelActive {
+		tp := e.reg.TailPeelBCE
+		startR := e.loadG(e.alloc.VarLoc[e.idxVar], arm64.X12)
+		offR := e.loadG(e.alloc.ValLoc[tp.SubOff], arm64.X13)
+		e.a.SUBS(arm64.X12, startR, offR) // X12 = hi = start - off
+		e.a.BCond(arm64.VS, e.preFail)
+		e.a.CMPImm(arm64.X12, 1)
+		e.a.BCond(arm64.LT, e.preFail)
+		lenR := e.loadG(e.alloc.LenLoc[tp.ArrVal], arm64.X14)
+		e.a.CMP(arm64.X12, lenR)
+		e.a.BCond(arm64.GT, e.preFail)
+		cntR := e.loadG(e.alloc.ValLoc[e.cntVal], arm64.X13) // cnt = total_iters - 1 >= 0
+		e.a.CMP(cntR, arm64.X12)
+		e.a.BCond(arm64.HI, e.preFail) // cnt > hi => lo < 0
+		e.a.CSET(arm64.X14, arm64.EQ)  // peelRem = (cnt == hi) ? 1 : 0
+		e.a.STR(arm64.X14, a64Ctx, jitCtxOptSpill+31*8)
+	}
 	if useBlockedFor && !hasGuardSelfShapeA64(e.reg) {
 		e.a.STR(arm64.XZR, a64Ctx, jitCtxBlockedFor)
 	}
@@ -299,6 +318,10 @@ func (e *a64OptEmit) emitForIntLoop() {
 	// Convert cnt -> rem = cnt + 1 (total remaining iterations >= 1) in LoopCnt loc.
 	remReg := e.loadG(e.alloc.ValLoc[e.cntVal], arm64.X12)
 	e.a.ADDImm(remReg, remReg, 1)
+	skipIter1Mat := e.reg.HasNumFloatInit || hasZeroInitVarA64(e.reg)
+	if skipIter1Mat && e.tailPeelActive {
+		e.a.STR(remReg, a64Ctx, jitCtxOptInitRem)
+	}
 	if e.seqAppendActive {
 		// Cap rem to capAvail (optSpill[31]); stash excess in optSpill[31] for Tier-1 grow step.
 		e.a.LDR(arm64.X13, a64Ctx, jitCtxOptSpill+31*8)
@@ -310,10 +333,12 @@ func (e *a64OptEmit) emitForIntLoop() {
 		e.a.MOV(remReg, arm64.X13)
 		e.a.Bind(lNoCap)
 		e.a.STR(arm64.X14, a64Ctx, jitCtxOptSpill+31*8)
+	} else if e.tailPeelActive {
+		e.a.LDR(arm64.X13, a64Ctx, jitCtxOptSpill+31*8)
+		e.a.SUB(remReg, remReg, arm64.X13)
 	}
 	e.storeG(e.alloc.ValLoc[e.cntVal], remReg)
-	skipIter1Mat := e.reg.HasNumFloatInit || hasZeroInitVarA64(e.reg)
-	if skipIter1Mat {
+	if skipIter1Mat && !e.tailPeelActive {
 		e.a.STR(remReg, a64Ctx, jitCtxOptInitRem)
 	}
 
@@ -498,17 +523,19 @@ func (e *a64OptEmit) emitForIntLoop() {
 
 	// Normal loop completion: materialize LiveOut LoopVars -> ExitPC.
 	e.a.Bind(lFinish)
-	if e.seqAppendActive {
-		e.emitSeqAppendCommitLen()
+	if e.seqAppendActive || e.tailPeelActive {
+		if e.seqAppendActive {
+			e.emitSeqAppendCommitLen()
+		}
 		e.a.LDR(arm64.X12, a64Ctx, jitCtxOptSpill+31*8)
-		lSeqAllDone := e.a.NewLabel()
-		e.a.CBZ(arm64.X12, lSeqAllDone)
+		lRemAllDone := e.a.NewLabel()
+		e.a.CBZ(arm64.X12, lRemAllDone)
 		e.a.SUBImm(arm64.X12, arm64.X12, 1)
 		e.c.storeReg(a, arm64.X12, arm64.XZR)
 		e.emitStoreForStepAndIdx(a)
 		e.emitMaterializeVars(false)
 		e.a.B(e.c.pcLabels[e.reg.BodyPC])
-		e.a.Bind(lSeqAllDone)
+		e.a.Bind(lRemAllDone)
 	}
 	e.emitMaterializeVars(true)
 	e.a.B(e.c.pcLabels[e.reg.ExitPC])
@@ -519,7 +546,7 @@ func (e *a64OptEmit) emitForIntLoop() {
 		e.emitSeqAppendCommitLen()
 	}
 	remP := e.loadG(e.alloc.ValLoc[e.cntVal], arm64.X12)
-	if e.seqAppendActive {
+	if e.seqAppendActive || e.tailPeelActive {
 		e.a.LDR(arm64.X13, a64Ctx, jitCtxOptSpill+31*8)
 		e.a.ADD(arm64.X12, remP, arm64.X13)
 		e.a.SUBImm(arm64.X12, arm64.X12, 1)
@@ -560,7 +587,7 @@ func (e *a64OptEmit) emitForIntLoop() {
 	remD := e.loadG(e.alloc.ValLoc[e.cntVal], arm64.X12)
 	e.a.LDR(arm64.X13, a64Ctx, jitCtxOptOuterRem)
 	e.a.ADD(arm64.X12, remD, arm64.X13)
-	if e.seqAppendActive {
+	if e.seqAppendActive || e.tailPeelActive {
 		e.a.LDR(arm64.X13, a64Ctx, jitCtxOptSpill+31*8)
 		e.a.ADD(arm64.X12, arm64.X12, arm64.X13)
 	}

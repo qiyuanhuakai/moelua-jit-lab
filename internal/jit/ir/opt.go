@@ -72,6 +72,7 @@ func OptimizeRegionWithConfig(reg *LoopRegion, algFlags AlgFlags, algSink *AlgRe
 		}
 		detectBinarySearchInnerWhile(reg)
 		detectSeqAppend(reg)
+		detectTailPeelBCE(reg)
 		runInnerForUnroll2(reg)
 	}
 	return true
@@ -290,6 +291,103 @@ func detectSeqAppend(reg *LoopRegion) {
 	reg.SeqAppend = &SeqAppendPlan{
 		ArrVal: arrV,
 		Delta:  af.Delta,
+	}
+}
+
+// detectTailPeelBCE recognizes single-block step--1 counted LoopForInt loops where
+// the only remaining mid-loop deoptable ops are `!BCE` loads `arr[forIdx - subOff]`
+// (sharing one guarded typed array `arr` and one preheader `TInt` offset `subOff`).
+// Marking those loads BCE=true and attaching TailPeelBCE lets the preheader prove
+// `1 <= start - subOff <= arrLen` and `limit - subOff >= 0`, peeling at most 1 final
+// iteration to baseline when `limit - subOff == 0` (e.g. `v[j - weight]` hitting `v[0]`).
+func detectTailPeelBCE(reg *LoopRegion) {
+	if reg == nil || reg.Kind != LoopForInt || len(reg.Blocks) != 1 ||
+		reg.HasInnerFor || reg.HasInnerWhile || !reg.HasConstStep || reg.ConstStep != -1 ||
+		reg.SeqAppend != nil {
+		return
+	}
+	blk := reg.Blocks[0]
+	if blk == nil || blk.Term.Kind != TermBackedge {
+		return
+	}
+	forIdxVar := -1
+	for i, lv := range reg.Vars {
+		if lv.IsForIdx {
+			forIdxVar = i
+			break
+		}
+	}
+	if forIdxVar < 0 {
+		return
+	}
+	preArr := make(map[ValID]bool, 4)
+	preInt := make(map[ValID]bool, 8)
+	for i := range reg.Preheader {
+		in := &reg.Preheader[i]
+		if in.Dead {
+			continue
+		}
+		if in.Op == OpGuardTableArr && (in.Type == TArrInt || in.Type == TArrFloat || in.Type == TArrBool) {
+			preArr[in.ID] = true
+		}
+		if in.Type == TInt {
+			switch in.Op {
+			case OpUnboxInt, OpConstInt, OpGuardUpvalInt, OpLenTable, OpLoadArrLen,
+				OpAddI, OpSubI, OpMulI, OpAddIImm:
+				preInt[in.ID] = true
+			}
+		}
+	}
+	if len(preArr) == 0 || len(preInt) == 0 {
+		return
+	}
+	def := make(map[ValID]*Inst, len(blk.Insts))
+	var matched []*Inst
+	var arrVal, subOff ValID = NoVal, NoVal
+	for i := range blk.Insts {
+		in := &blk.Insts[i]
+		if in.Dead {
+			continue
+		}
+		def[in.ID] = in
+		switch in.Op {
+		case OpLoadArrInt, OpLoadArrFloat, OpLoadArrBool:
+			if in.BCE {
+				continue
+			}
+			if !preArr[in.Args[0]] {
+				return
+			}
+			sub := def[in.Args[1]]
+			if sub == nil || sub.Op != OpSubI || sub.NumArgs != 2 {
+				return
+			}
+			gv := def[sub.Args[0]]
+			if gv == nil || gv.Op != OpGetVar || int(gv.AuxIdx) != forIdxVar || !preInt[sub.Args[1]] {
+				return
+			}
+			if arrVal == NoVal {
+				arrVal = in.Args[0]
+				subOff = sub.Args[1]
+			} else if arrVal != in.Args[0] || subOff != sub.Args[1] {
+				return
+			}
+			matched = append(matched, in)
+		default:
+			if canDeoptMidLoop(in) {
+				return
+			}
+		}
+	}
+	if len(matched) == 0 {
+		return
+	}
+	for _, ld := range matched {
+		ld.BCE = true
+	}
+	reg.TailPeelBCE = &TailPeelBCEPlan{
+		ArrVal: arrVal,
+		SubOff: subOff,
 	}
 }
 

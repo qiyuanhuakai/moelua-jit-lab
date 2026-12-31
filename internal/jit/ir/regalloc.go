@@ -14,6 +14,9 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 	if reg == nil {
 		return nil
 	}
+	if reg.TailPeelBCE != nil && maxSpills > 30 {
+		maxSpills = 30
+	}
 	nVals := int(reg.NextVal)
 	res := &AllocResult{
 		ValLoc: make([]RegLoc, nVals),
@@ -319,6 +322,10 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 		if !in.Dead && (in.Op == OpGuardRange || in.Op == OpGuardMaskBound || in.Op == OpGuardArrMinLen || in.Op == OpGuardArrGenericAllFloat || in.Op == OpGuardIntLELen || in.Op == OpGuardArrUniformShape || in.Op == OpGuardArrUniformClosure || ((in.Op == OpLoadArrTable || in.Op == OpLoadArrClosure || in.Op == OpLoadUniformClosureUV) && !in.BCE)) && in.Args[0] != NoVal {
 			needsDynLen[in.Args[0]] = true
 		}
+	}
+	if reg.TailPeelBCE != nil {
+		needsDynLen[reg.TailPeelBCE.ArrVal] = true
+		usedInBody[reg.TailPeelBCE.SubOff] = true
 	}
 	if reg.Alg != nil {
 		for _, vid := range []ValID{

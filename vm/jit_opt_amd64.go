@@ -56,6 +56,7 @@ type x64OptEmit struct {
 	preFailBlockAll bool
 	seqNeedGrow     amd64.Label
 	seqAppendActive bool
+	tailPeelActive  bool
 	deopt           amd64.Label
 	pollLbl         amd64.Label
 
@@ -167,6 +168,7 @@ func (e *x64OptEmit) emitForIntLoop() {
 	e.preFail = e.a.NewLabel()
 	e.seqNeedGrow = e.a.NewLabel()
 	e.seqAppendActive = e.reg.SeqAppend != nil && e.reg.Alg == nil && e.alloc.UsedSpills <= 30
+	e.tailPeelActive = e.reg.TailPeelBCE != nil && !e.seqAppendActive && e.reg.Alg == nil && e.alloc.UsedSpills <= 30
 	lEarlyPreFail := e.a.NewLabel()
 	lBodyFail := e.c.pcLabels[e.reg.BodyPC]
 	e.deopt = e.a.NewLabel()
@@ -282,6 +284,27 @@ func (e *x64OptEmit) emitForIntLoop() {
 	e.hasPreFailBlock = useBlockedFor
 	e.preFailBlockAll = hasArrStore(e.reg)
 	e.emitPreheader(e.preFail)
+	if e.tailPeelActive {
+		tp := e.reg.TailPeelBCE
+		startR := e.loadG(e.alloc.VarLoc[e.idxVar], amd64.RAX)
+		if startR != amd64.RAX {
+			e.a.MOVQ(amd64.RAX, startR)
+		}
+		offR := e.loadG(e.alloc.ValLoc[tp.SubOff], amd64.RCX)
+		e.a.SUBQ(amd64.RAX, offR) // RAX = hi = start - off
+		e.a.JCC(amd64.O, e.preFail)
+		e.a.CMPQImm(amd64.RAX, 1)
+		e.a.JCC(amd64.L, e.preFail)
+		lenR := e.loadG(e.alloc.LenLoc[tp.ArrVal], amd64.RDX)
+		e.a.CMPQ(amd64.RAX, lenR)
+		e.a.JCC(amd64.G, e.preFail)
+		cntR := e.loadG(e.alloc.ValLoc[e.cntVal], amd64.RCX) // cnt = total_iters - 1 >= 0
+		e.a.CMPQ(cntR, amd64.RAX)
+		e.a.JCC(amd64.A, e.preFail) // cnt > hi => lo < 0
+		e.a.SETCC(amd64.E, amd64.RDX)
+		e.a.MOVZXBQReg(amd64.RDX, amd64.RDX) // peelRem = (cnt == hi) ? 1 : 0
+		e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+31*8), amd64.RDX)
+	}
 	if useBlockedFor && !hasGuardSelfShape(e.reg) {
 		e.a.MOVQStoreImm32(amd64.BaseDisp(x64Ctx, jitCtxBlockedFor), 0)
 	}
@@ -296,6 +319,10 @@ func (e *x64OptEmit) emitForIntLoop() {
 	// rem = cnt + 1
 	remR := e.loadG(e.alloc.ValLoc[e.cntVal], amd64.RAX)
 	e.a.ADDQImm(remR, 1)
+	skipIter1Mat := e.reg.HasNumFloatInit || hasZeroInitVar(e.reg)
+	if skipIter1Mat && e.tailPeelActive {
+		e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptInitRem), remR)
+	}
 	if e.seqAppendActive {
 		// Cap rem to capAvail (optSpill[31]); stash excess in optSpill[31] for Tier-1 grow step.
 		e.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+31*8))
@@ -308,10 +335,12 @@ func (e *x64OptEmit) emitForIntLoop() {
 		e.a.MOVQ(remR, amd64.RCX)
 		e.a.Bind(lNoCap)
 		e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+31*8), amd64.RDX)
+	} else if e.tailPeelActive {
+		e.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+31*8))
+		e.a.SUBQ(remR, amd64.RCX)
 	}
 	e.storeG(e.alloc.ValLoc[e.cntVal], remR)
-	skipIter1Mat := e.reg.HasNumFloatInit || hasZeroInitVar(e.reg)
-	if skipIter1Mat {
+	if skipIter1Mat && !e.tailPeelActive {
 		e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptInitRem), remR)
 	}
 
@@ -531,18 +560,20 @@ func (e *x64OptEmit) emitForIntLoop() {
 	e.a.JMP(lChunkTop)
 
 	e.a.Bind(lFinish)
-	if e.seqAppendActive {
-		e.emitSeqAppendCommitLen()
+	if e.seqAppendActive || e.tailPeelActive {
+		if e.seqAppendActive {
+			e.emitSeqAppendCommitLen()
+		}
 		e.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+31*8))
-		lSeqAllDone := e.a.NewLabel()
+		lRemAllDone := e.a.NewLabel()
 		e.a.TESTQ(amd64.RAX, amd64.RAX)
-		e.a.JCC(amd64.E, lSeqAllDone)
+		e.a.JCC(amd64.E, lRemAllDone)
 		e.a.SUBQImm(amd64.RAX, 1)
 		e.c.storeRegTagImm(a, amd64.RAX, int32(tagInt))
 		e.emitStoreForStepAndIdx(a)
 		e.emitMaterializeVars(false)
 		e.a.JMP(e.c.pcLabels[e.reg.BodyPC])
-		e.a.Bind(lSeqAllDone)
+		e.a.Bind(lRemAllDone)
 	}
 	e.emitMaterializeVars(true)
 	e.a.JMP(e.c.pcLabels[e.reg.ExitPC])
@@ -552,7 +583,7 @@ func (e *x64OptEmit) emitForIntLoop() {
 		e.emitSeqAppendCommitLen()
 	}
 	remP := e.loadG(e.alloc.ValLoc[e.cntVal], amd64.RAX)
-	if e.seqAppendActive {
+	if e.seqAppendActive || e.tailPeelActive {
 		if remP != amd64.RAX {
 			e.a.MOVQ(amd64.RAX, remP)
 		}
@@ -594,7 +625,7 @@ func (e *x64OptEmit) emitForIntLoop() {
 		e.a.MOVQ(amd64.RAX, remD)
 	}
 	e.a.ADDQMem(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxOptOuterRem))
-	if e.seqAppendActive {
+	if e.seqAppendActive || e.tailPeelActive {
 		e.a.ADDQMem(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+31*8))
 	}
 	if skipIter1Mat {
@@ -3713,14 +3744,15 @@ func (e *x64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 			}
 			baseR := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
 			if in.BCE {
+				d := e.dstG(loc, amd64.RAX)
 				if k, ok := e.constInt(blk, in.Args[1]); ok && k >= 1 && k <= 512 {
-					e.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(baseR, int32((k-1)*8)))
-					e.storeG(loc, amd64.RAX)
+					e.a.MOVQLoad(d, amd64.BaseDisp(baseR, int32((k-1)*8)))
+					e.storeG(loc, d)
 					continue
 				}
 				idxR := e.loadG(e.alloc.ValLoc[in.Args[1]], amd64.RCX)
-				e.a.MOVQLoad(amd64.RAX, amd64.Indexed(baseR, idxR, 8, -8))
-				e.storeG(loc, amd64.RAX)
+				e.a.MOVQLoad(d, amd64.Indexed(baseR, idxR, 8, -8))
+				e.storeG(loc, d)
 				continue
 			}
 			idxR := e.loadG(e.alloc.ValLoc[in.Args[1]], amd64.RCX)
