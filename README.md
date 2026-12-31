@@ -2,93 +2,135 @@
   <img src="docs/assets/moelua-logo.jpg" alt="MoeLua logo" width="256" height="256">
 </p>
 
-# MoeLua
+# MoeLua JIT Lab
 
-A high-performance Go implementation of Lua 5.5 featuring a Plan 9 direct-threaded interpreter, an optional native ARM64/AMD64 JIT, per-`State` noscan Arenas with a true Lua 5.5.1 GC, and a standalone CLI.
+`moelua-jit-lab` is a JIT compiler and runtime optimization research fork of [`yuchanns/moelua`](https://github.com/yuchanns/moelua), a pure-Go (`CGO_ENABLED=0`) Lua 5.5.1 implementation with a Plan 9 direct-threaded interpreter, an optional native ARM64/AMD64 JIT, and per-`State` noscan Arenas with a Lua 5.5.1 GC.
 
-## Performance
+- **Current version**: **`v0.3.23`** (`c194857`), synced with upstream [`yuchanns/moelua`](https://github.com/yuchanns/moelua) **`4f8d5cd`** (`v0.2.0-alpha.3` + README benchmark update).
+- **Patch history**: **60 base patches** (`v0.3.8`: `01–20`, `22–61`) + **135 incremental commits** (`p62`–`v0.3.23`), fully documented in **[`PATCHES.md`](PATCHES.md)**.
+- **Design principle**: derive optimizations strictly from SSA data dependencies, control flow, types, mathematical invariants, and side-effect proofs — never from benchmark names, variable names, script hashes, or hard-coded test constants. When equivalence cannot be proved, fall back safely to the original execution path.
 
-Across the 27-program standardized cross-engine suite (`Are We Fast Yet`, `Benchmarks Game`, `SciMark 2.0a`, and Go engines' own benchmarks) on Apple M1 Max (`darwin/arm64`, Go 1.27.4, `GOMAXPROCS=1`):
+---
 
-- **`MoeLua 5.5 (JIT)`** achieves a **`0.53×`** geometric mean relative to C Lua 5.5.1 `-O2` (**1.90× faster** than C `-O2`, **1.66× faster** than C `-O3`, and the fastest Go Lua engine overall, including **3.85×** faster than C `-O2` on `SciMark 2.0a` and **20.0×** on `scimark/LU` via NEON/SSE2 auto-vectorization).
-- **`MoeLua 5.5 (noJIT)`** achieves **`0.99×`** relative to C Lua 5.5.1 `-O2` — beating native C Lua 5.5.1 `-O2` without a JIT, and running **1.92×–9.9×** faster than other Go Lua interpreters.
+## Key Optimizations
 
-![MoeLua 5.5 vs Go Lua Engines and C Lua 5.5.1](docs/assets/bench-compare.svg)
+### 1. Decoupled SSA Algorithmic Optimization Framework (`AlgR1`–`AlgR7`)
 
-### High-Density Multi-VM Scalability
+All algorithmic replacements share a read-only analysis plan (`internal/jit/ir`), are decoupled from AMD64/ARM64 emission, preserve VM polling/interrupt/budget accounting, and are gated uniformly by `MOELUA_JIT_ALG` (`all`, `off`, `dry`, or a comma-separated rule list):
 
-Most Go Lua engines (including JIT-compiled ones) store Lua tables and values as pointer-rich Go heap objects, so Go's garbage collector must scan every live Lua object across every tenant VM — causing **O(VMs × objects)** GC pauses that grow past **218–720 ms** at **1,000 active VMs (>2M live tables)**.
+| Rule | Pattern | Target Complexity (per chunk) | Key Semantic Guards |
+|---|---|---|---|
+| **`AlgR1`** | `s = s + a*i + b` (integer arithmetic progression) | `O(1)` | Exact divide-even-before-multiply with Lua 64-bit wrapping; VM-faithful trip count |
+| **`AlgR2`** | `x = a*x + c` / `(a*x + c) & mask` (affine recurrence) | `O(log(k+1))` | Binary exponentiation; contiguous low-bit all-1s mask proof; zero steps keep original `x` |
+| **`AlgR3`** | General 2-variable 64-bit linear recurrence | `O(log(k+1))` | 2×2 matrix exponentiation; zero-spill subring path; dead temp elimination |
+| **`AlgR4`** | Exact floating-point repeated reduction | `O(1)` / periodic fold | Preserves IEEE-754 step-by-step rounding, `-0.0`, `NaN`, and `Inf` |
+| **`AlgR5`** | Read-only dense `int64` array repeated reduction | `O(nm) → O(n)` | Proves no aliasing writes, holes, weak tables, metamethods, or callbacks across passes |
+| **`AlgR6`** | Periodic dead-overwrite ring-store skip | Tail `K(P)` | `K(P) = P` if `P = 2^k`, else **`2P - 1`** (wrap-safe under signed 64-bit modulo) |
+| **`AlgR7`** | Generalized periodic sequence reduction (Stages 1–3) | Scan `O(P)` / reduce `O(1)` | Arbitrary/runtime `P`, fwd/rev/strided, `StrByte`/`TArrInt`/`TArrFloat`, `lut[src[...]]`, and 2-sequence `lcm <= 4096` (`+ - * ~ & \|`); non-pow2 `int64` wrap-free guard; float strictly rejects `NaN`/`-0.0` |
 
-MoeLua keeps all Lua values (`ptrdata == 0`), tables, shapes, strings, and stacks in per-`State` noscan `[]byte` Arenas with a true PUC-Rio Lua 5.5.1 GC, and shares reference-counted Tier-1 JIT machine code across concurrent `State`s:
+### 2. General Compiler & Microarchitecture Improvements
 
-- **`MoeLua 5.5 (noJIT)`**: **3.57 ms** Go GC at 1,000 active VMs, **54 KiB** idle RSS, **326 KiB** active RSS/VM.
-- **`MoeLua 5.5 (JIT)`**: **3.75 ms** Go GC at 1,000 active VMs (**59×–192×** lower than Go-heap Lua VMs), **54 KiB** idle RSS, **327 KiB** active RSS/VM (**1.71×** smaller than `Apogee JIT`'s 558 KiB), and **~11–27 µs** cold `NewState`.
+- **Analysis & IR**: DBM relational abstract interpretation, cost-guided SSA superoptimizer, fixed-point LICM (pure arithmetic + preheader guards), loop-local escape analysis & non-escaping `OpNewTableSmall` scalar replacement (SRA), nested uniform-shape BCE, and `OP_RETURN` early exits in Tier-2 loops.
+- **Arithmetic & FP Codegen**: `MOVSD → MOVAPD` for x86-64 scalar reg-reg copies (breaking partial-register upper-lane false dependencies), `XORPD; CVTSI2SDQ` false-dependency break, 4× unrolling for pure high-latency inner-for FP sum reductions (preserving left-associated IEEE-754 order), Granlund-Montgomery magic multiply-high for constant `OpModI`, exact float `OP_MODK` (`< 2^52`), and `OP_POWK` fast paths.
+- **Strings, Loops & Compile Cost**: string SSA ops with `string.byte(string.sub(s,k,k))` and `string.char(table.unpack(...))` fusion, generalized 2-level nested `for`/`while` loops with precise deoptimization, countdown inner-for poll hoisting, `sync.Pool` `Assembler` buffers with compact label/patch tables, and `ir.Feedback` reuse across Tier-2 checks.
 
-![MoeLua 5.5 High-Density Multi-VM Scalability](docs/assets/bench-multivm.svg)
+### 3. Runtime, OOP, Table, GC & Embedding Improvements
 
-Both charts above are automatically regenerated on every merge to `main` by GitHub Actions ([`bench-compare.yml`](.github/workflows/bench-compare.yml)) using the standalone [`bench/compare`](bench/compare) nested module, where every engine runs identical Lua 5.1-compatible source and is verified byte-for-byte against C Lua 5.5.1. Full per-program tables, `LuaJIT` baselines, Peak RSS, embedding microbenchmarks (`NewState` 4.8 µs, `Call1` 39 ns / 0 allocs, `RegisterFunc1` ~30 ns / 0 allocs), and Apple M1 Max reference numbers are in [`docs/benchmarks.md`](docs/benchmarks.md).
+- **Tables & OOP**: pre-shaped `NEWTABLE` fast path extended to `1..8` fields, inline `arrGeneric` `nil` writes (`tblFlagMayHaveNil`) with `BarrierBack` on append, consecutive `GETFIELD`/`SETFIELD` `*Table` reuse, `OP_SELF + OP_CALL/TAILCALL` fusion, 2-entry PIC fast path, `OpLenTable`, inline `__index` proxy-chain walk, and guarded pure `pcall` / `pcall(error)` / `setmetatable` / `math.max` / `select` / `tostring` paths.
+- **GC & Arena**: inline exhausted head-page unlink (`nextAvail != 0` and `nextAvail == 0`), deferred `sweepListStep` unlinking, inline non-white fast path in `gcTraverseTable`, and inline `Collector.BarrierBack`.
+- **Sorting & Zero-Alloc Go Embedding**: branchless-NaN pooled 11-bit `radixSortFloat64Checked` (`>= 512`, falling back to upstream Lua 5.5 `auxsort` for small/NaN/guarded paths), pure strict `OP_LT` comparator fast paths, and zero-allocation `Call0` / `Call1Int` / `Call1Float` / `CallInto` host entry points.
 
-## Why MoeLua
+---
 
-- **Zero CGo, zero-dependency core, opt-in native JIT**: the core library builds with `CGO_ENABLED=0` and zero third-party dependencies, cross-compiles cleanly to Linux, macOS, and Windows, works with `pprof` and `-race`, and avoids CGo thread pinning. Runs a Plan 9 direct-threaded bytecode interpreter by default (`MoeLua 5.5 (noJIT)`); opt into the native ARM64/AMD64 baseline + typed-SSA/SIMD JIT (`MoeLua 5.5 (JIT)`) per `State` via `moelua.WithJIT()` or CLI `-jit`, with automatic graceful fallback to the interpreter on unsupported platforms or restricted `PROT_EXEC` environments. Build with `-tags moeluanojit` to exclude the JIT backend, or `-tags "purego moeluanojit"` for a 100% pure-Go build with zero assembly.
-- **Noscan Arena, true Lua 5.5.1 GC, and shared JIT code cache**: all Lua values (16-byte tagged `Value`, `ptrdata == 0`), tables, shapes, inline caches, strings, closures, upvalues, threads, and frames live in per-`State` noscan `[]byte` slabs managed by a PUC-Rio Lua 5.5.1 incremental + generational GC (`__gc`, weak tables, ephemerons, resurrection). Shared Tier-1 native code regions are reference-counted across independent `State`s, so Go's GC performs zero pointer scanning inside Lua heaps and enabling JIT adds ~1 KiB/VM at 1,000 active VMs.
-- **Lua 5.5.1 compatibility (pure-Go `CGO_ENABLED=0`)**: passes the official PUC-Rio Lua 5.5.1 portable conformance suite (`_U=true` `testes/`, `big.lua`, `main.lua` on Linux/macOS, and byte-for-byte `luac 5.5.1` binary chunk identity), supporting `global`, `<const>`, `<close>`, named/hidden varargs, stackful yieldable coroutines (across metamethods, `pcall`/`xpcall`, iterators, and `<close>`), and the standard library (`base`, `math`, `table`, `string`, `utf8`, `coroutine`, `debug`, `io`, `os`, `package`). Pure-Go boundaries: `package.loadlib` reports `"absent"` (no `dlopen`), and `os.setlocale` is `"C"`/`"POSIX"` only.
-- **Built for safe host embedding**: selective standard library loading and lazy preloading (`WithLibs(LibSafe | LibPackageSafe)`, `WithPreloadLibs`, `OpenLibs`, `RequireLib`), reusable zero-relocation `*moelua.Template` snapshots (`NewTemplate` / `(*Template).NewState`) for pre-populated multi-worker VMs, per-`State` memory limits, `io/fs.FS` / `embed.FS` module loading, zero-allocation `Call1` / `RegisterFunc1`, and immutable `*moelua.Chunk` sharing across independent goroutines.
+## Benchmarks (`v0.3.23` vs Upstream `4f8d5cd` & PUC Lua 5.5.1)
 
-## Installation
+Measured on Windows/AMD64 (Intel Core Ultra 9 275HX, pinned logical `CPU 15`, `GOMAXPROCS=1`, Go 1.27.5, `N=524288`, `reps=7` for `upstream`/`audit12`/`mixed12`/`heldout` and `reps=5` for `from22`/`upstream_algoff`):
 
-### Standalone CLI
+| Suite / Subset | Cases | `v0.3.23` vs `4f8d5cd` | Median | `self_geo` (`opt_off/opt`) | `vs PUC 5.5.1` | Batch Sum `sum(ops*med_ms)` | `<1×` |
+|---|---:|---:|---:|---:|---:|---:|---|
+| **`upstream` (all)** | 61 | **`31.8253×`** | `12.8053×` | **`45.3579×`** | **`48.7134×`** | `6432.73 → 2820.82 ms` (`2.2804×`) | `0` |
+| `up-32` (excl. `pair`/`extra`) | 32 | **`2.5520×`** | `1.9469×` | `3.2061×` | `3.6580×` | `6210.13 → 2820.53 ms` (`2.2018×`) | `0` |
+| `non-micro-29` | 29 | **`2.2304×`** | `1.8395×` | `2.8408×` | `3.2774×` | `6174.10 → 2817.02 ms` (`2.1917×`) | `0` |
+| **`trad-25` (`awfy`+`game`+`scimark`)** | 25 | **`1.9905×`** | **`1.8240×`** | **`2.6860×`** | **`2.7782×`** | `5682.07 → 2773.52 ms` (**`2.0487×`**) | `0` |
+| **`upstream_algoff`** (`MOELUA_JIT_ALG=off`) | 61 | **`4.7723×`** | `4.0751×` | `6.7819×` | `7.2757×` | `6536.75 → 2907.35 ms` (`2.2484×`) | `1` (`fibonacci 0.838×`) |
+| `audit12` (external synthetic) | 12 | **`2.6453×`** | `2.0106×` | `3.2932×` | `4.3484×` | `52.72 → 17.77 ms` (`2.9665×`) | `0` |
+| `mixed12` (independent mixed) | 12 | **`2.8077×`** | `1.9258×` | `3.2910×` | `3.4061×` | `31.41 → 8.17 ms` (`3.8427×`) | `0` |
+| `heldout` (generalization) | 18 | **`5.2430×`** | `5.6080×` | `28.4220×` | `27.9293×` | `3.34 → 1.01 ms` (`3.3041×`) | `2` (neg. controls) |
+
+- **Traditional benchmark highlights** (`v0.3.23` vs `4f8d5cd`): `awfy/NBody` **`7.214×`**, `awfy/Mandelbrot` **`4.409×`**, `game/nbody` **`4.000×`**, `scimark/MC` **`3.657×`**, `game/mandelbrot` **`3.059×`**, `scimark/FFT` **`2.789×`**, `game/binarytrees` **`2.422×`**, `awfy/Sieve` **`2.160×`**, `awfy/Json` **`2.112×`**, `awfy/CD` **`2.102×`** (minimum: `scimark/SPARSE 1.114×`).
+- **Upstream sync parity (`from22`: `v0.3.22 → v0.3.23`)**: `upstream` 61 `1.0324×` (`med 1.0000×`, `batch_sum 1.0018×`); `trad-25` `0.9943×` (`batch_sum 2838.40 → 2832.97 ms = 1.0019×`, all 25 cases within `0.970×–1.031×`), confirming zero merge regression.
+
+---
+
+## Correctness, Verification & Architecture Boundary
+
+- **Go test suite**: `go test -count=1 ./...` with `LUA55_TESTES` passes **15/15 packages** (including upstream `load_dump_test.go`, warning state-machine tests, `proxy_shape_sort_test.go`, `TestRunIsNotBig`, `TestGeneratedInterpFresh`, and all 7 `sizeof(vm.State) <= 880` tests at exactly **`880 B`**).
+- **Differential fuzzing**: `TestJITDifferentialFuzzAndMissedOpts` passes **454 cases / 0 mismatches** vs PUC Lua 5.5.1 with **`R1..R7` all active** (and `off`/`dry` emitting `0`).
+- **Audit regression suites (5 modes each vs PUC Lua 5.5.1)**: `audit-v0317` `104 × 5 = 520` runs (**0 mismatches**), `audit-v0314/edge` `41 × 5 = 205` runs (**0 mismatches**), `audit-v038/pcall` `9 × 5 = 45` runs (**0 mismatches**).
+- **Build tags & zero-alloc embedding**: `go vet` passes on `windows/amd64` and `linux/arm64`; `go build` passes for `-tags moeluanojit`, `moeluafloatnil`, `moeluafaithful`, and `moeluaregcheck`; `BenchmarkGoEmbedZeroAllocCall` reports **`0 B/op, 0 allocs/op`** across all 5 sub-benchmarks (`Call0` `48.33 ns/op`, `Call1` `48.81 ns/op`, `Call1Int` `49.18 ns/op`, `Call1Float` `48.81 ns/op`, `CallInto` `147.9 ns/op`).
+- **Lab checks**: `build_check.py` **16/16**; `emit_check.py` **128/128**.
+- **ARM64 boundary disclosure**: `GOOS=linux GOARCH=arm64` is verified via cross `go vet`, cross `go build`, and host-side codegen validation (`emit_check.py 128/128`). It has **not** been executed natively on ARM64 hardware.
+
+---
+
+## Quick Start
+
+### Clone & Use
+
+The Go module path remains `github.com/yuchanns/moelua` for drop-in compatibility with upstream. Clone locally and point `go.mod` to your checkout with `replace`:
 
 ```sh
-go install github.com/yuchanns/moelua/cmd/moelua@latest
-moelua -e 'print(_VERSION, 6 * 7)'
-moelua -jit script.lua
+git clone https://github.com/qiyuanhuakai/moelua-jit-lab.git
 ```
 
-Supports `-jit`, `-e`, `-l`, `-i`, `-v`, `-W`, `-E`, `--`, `-`, `LUA_INIT_5_5`, `LUA_PATH_5_5`, interactive REPL, and `SIGINT` handling.
+```go
+// go.mod in your application:
+replace github.com/yuchanns/moelua => /path/to/moelua-jit-lab
+```
 
-### Go Library
+Requires **Go 1.27+**.
+
+### Controlling Algorithmic Optimizations
 
 ```sh
-go get github.com/yuchanns/moelua
+# Default: all safe algorithmic rules enabled
+MOELUA_JIT_ALG=all  go run ./cmd/moelua -jit script.lua
+
+# Disable all algorithmic replacements (keep general JIT optimizations)
+MOELUA_JIT_ALG=off  go run ./cmd/moelua -jit script.lua
+
+# Dry-run: analyze and record telemetry without emitting replacements
+MOELUA_JIT_ALG=dry  go run ./cmd/moelua -jit script.lua
+
+# Enable a specific subset of rules
+MOELUA_JIT_ALG=r1,r2,r3,r4,r5,r6,r7  go run ./cmd/moelua -jit script.lua
 ```
 
-Requires Go 1.27 or later. Each `*moelua.State` is single-goroutine and lock-free; compile once with `moelua.Compile` and load the immutable `*moelua.Chunk` into independent states across goroutines.
+### Go Embedding Example
 
 ```go
 package main
 
 import (
-	"embed"
 	"fmt"
 
 	"github.com/yuchanns/moelua"
 )
 
-//go:embed scripts/*.lua
-var scriptsFS embed.FS
-
 func main() {
-	s, err := moelua.New(
-		moelua.WithJIT(), // optional native JIT on arm64/amd64
-		moelua.WithMemoryLimit(32<<20),
-		moelua.WithFS(scriptsFS),
-	)
+	s, err := moelua.New(moelua.WithJIT())
 	if err != nil {
 		panic(err)
 	}
 	defer s.Close()
 
-	// Zero-allocation single-return Go callback:
-	if err := s.RegisterFunc1("add", func(s *moelua.State, args []moelua.Value) (moelua.Value, error) {
-		a, _ := args[0].ToInt()
-		b, _ := args[1].ToInt()
-		return moelua.Int(a + b), nil
-	}); err != nil {
-		panic(err)
-	}
-
-	chunk, err := moelua.Compile("=example", `return add(20, 22)`)
+	chunk, err := moelua.Compile("=example", `
+		local s = 0
+		for i = 1, 1000000 do
+			s = s + i
+		end
+		return s
+	`)
 	if err != nil {
 		panic(err)
 	}
@@ -100,37 +142,41 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	fmt.Println(out.Int()) // 42
+	fmt.Println(out.Int()) // 500000500000
 }
 ```
 
-## Testing & Benchmarks
+### Testing
 
 ```sh
-# Default test suite (Plan 9 threaded interpreter + optional native JIT tests):
-go test ./...
+# Default test suite (interpreter + native JIT + 454-case differential fuzzer)
+go test -count=1 ./...
 
-# Pure-Go / no-JIT build configurations:
-go test -tags moeluanojit ./...
-go test -tags "purego moeluanojit" ./...
+# With the official PUC-Rio Lua 5.5.1 test suite
+LUA55_TESTES=/path/to/lua/testes go test -count=1 ./...
 
-# Full official Lua 5.5.1 conformance & differential suites (uses pinned third_party/lua submodule):
-git submodule update --init
-make tools
-make test
+# Zero-allocation Go embed call benchmarks
+go test -run=^$ -bench=BenchmarkGoEmbedZeroAllocCall -benchmem ./vm
 
-# Cross-engine benchmark comparison (isolated nested module in bench/compare/):
-make test-compare
-make bench-compare
+# Alternative build tags & ARM64 cross-check
+go build -tags moeluanojit ./...
+go build -tags moeluafloatnil ./...
+go build -tags moeluafaithful ./...
+go build -tags moeluaregcheck ./...
+GOOS=linux GOARCH=arm64 go vet ./... && GOOS=linux GOARCH=arm64 go build ./...
 ```
+
+---
+
+## Documentation
+
+- [`PATCHES.md`](PATCHES.md): complete catalog of all 60 `v0.3.8` base patches (`01–20`, `22–61`) and all 135 incremental commits (`p62`–`v0.3.23`), including mechanisms, significance, and `AlgR1`–`AlgR7` semantic guards.
+- [`docs/benchmarks.md`](docs/benchmarks.md): upstream cross-engine benchmark reference (`Apple M1 Max`, `darwin/arm64`).
 
 ## Acknowledgements
 
-MoeLua is written independently in Go and draws design inspiration, specifications, or benchmark baselines from the following projects:
-
-- [moejs](https://github.com/MoeForge/moejs): inspiration for the project name, frozen shared stdlib snapshots, and Go embedding design.
-- [readline](https://github.com/chzyer/readline): command history and arrow-key editing in the CLI.
-- [PUC-Rio Lua 5.5.1](https://www.lua.org/): the Lua 5.5.1 language specification, bytecode format, incremental/generational collector (`lgc.c`), reference C implementation (`third_party/lua`), and official conformance test suite (`testes/`).
+- [`yuchanns/moelua`](https://github.com/yuchanns/moelua): the upstream Go Lua 5.5.1 engine, Plan 9 direct-threaded interpreter, noscan Arena + Lua 5.5.1 GC, and native JIT baseline that this lab builds upon.
+- [PUC-Rio Lua 5.5.1](https://www.lua.org/): language specification, bytecode format, reference implementation (`third_party/lua`), and official conformance suite (`testes/`).
+- [Grace](https://github.com/egoist/grace): mathematical inspiration for recurrence and affine fast-exponentiation structures (independently re-implemented for Lua 5.5.1 runtime semantics).
 - [V8](https://v8.dev/) and [QuickJS](https://bellard.org/quickjs/): hidden classes (Shapes), inline caches, prototype-epoch invalidation, and compact 16-byte tagged values.
-- [modernc.org/lua](https://pkg.go.dev/modernc.org/lua): the cross-engine comparison harness adapted in [`bench/compare`](bench/compare) (BSD-3-Clause), along with the standardized suites it bundles — [Are We Fast Yet](https://github.com/smarr/are-we-fast-yet), [The Computer Language Benchmarks Game](https://benchmarksgame-team.pages.debian.net/benchmarksgame/), and Mike Pall's Lua SciMark 2.0a.
-- Go Lua ecosystem projects included as baselines in `bench/compare`: [apogee](https://github.com/matjam/apogee), [modernc.org/lua](https://pkg.go.dev/modernc.org/lua), [arnodel/golua](https://github.com/arnodel/golua), [yuin/gopher-lua](https://github.com/yuin/gopher-lua), [Shopify/go-lua](https://github.com/Shopify/go-lua), and [milochristiansen/lua](https://github.com/milochristiansen/lua).
+- [modernc.org/lua](https://pkg.go.dev/modernc.org/lua), [Are We Fast Yet](https://github.com/smarr/are-we-fast-yet), [The Computer Language Benchmarks Game](https://benchmarksgame-team.pages.debian.net/benchmarksgame/), and Mike Pall's Lua SciMark 2.0a for benchmark suites and baselines.
