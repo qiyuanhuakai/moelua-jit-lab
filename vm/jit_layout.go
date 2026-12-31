@@ -303,6 +303,8 @@ const (
 	jitBPNumParams = int32(unsafe.Offsetof(boundProto{}.numParams))
 	jitBPMaxStack  = int32(unsafe.Offsetof(boundProto{}.maxStack))
 	jitBPIsVararg  = int32(unsafe.Offsetof(boundProto{}.isVararg))
+	jitBPPredKind  = int32(unsafe.Offsetof(boundProto{}.predKind))
+	jitBPPredUVIdx = int32(unsafe.Offsetof(boundProto{}.predUVIdx))
 
 	// callFrame layout
 	jitCFSize           = int32(unsafe.Sizeof(callFrame{}))

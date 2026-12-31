@@ -234,6 +234,7 @@ type a64Baseline struct {
 	optLoops    []*a64OptLoopRef
 	optByEntry  map[int]*a64OptLoopRef
 	optByEnd    map[int]*a64OptLoopRef
+	predByEntry map[int]*a64PredSearchRef
 	jumpTargets    []bool
 	inReuseValid   bool
 	inReuseNoProto bool
@@ -307,6 +308,15 @@ func compileBaselineNativeWithBudget(bp *boundProto, fb *ir.Feedback, canPublish
 			}
 		}
 	}
+	if plans := analyzePredSearch(bp); len(plans) > 0 {
+		c.predByEntry = make(map[int]*a64PredSearchRef, len(plans))
+		for _, pl := range plans {
+			c.predByEntry[pl.forPrepPC] = &a64PredSearchRef{
+				plan:    pl,
+				baseLbl: c.a.NewLabel(),
+			}
+		}
+	}
 	for ipc := 0; ipc < n; ipc++ {
 		c.pcOffsets[ipc] = c.a.Len()
 		c.a.Bind(c.pcLabels[ipc])
@@ -316,6 +326,10 @@ func compileBaselineNativeWithBudget(bp *boundProto, fb *ir.Feedback, canPublish
 			} else if plan2 := analyzePureBinRec2(bp); plan2 != nil {
 				c.emitPureBinRec2Entry(plan2)
 			}
+		}
+		if pref, ok := c.predByEntry[ipc]; ok {
+			c.emitPredSearch(pref)
+			c.a.Bind(pref.baseLbl)
 		}
 		if ref, ok := c.optByEntry[ipc]; ok {
 			c.a.B(ref.entryLbl)
