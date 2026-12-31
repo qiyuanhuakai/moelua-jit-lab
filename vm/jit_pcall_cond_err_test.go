@@ -289,6 +289,69 @@ func TestJITPCallCondErrLeafPUCParity(t *testing.T) {
 			end
 			return s .. "|" .. tostring(lastOk) .. "|" .. tostring(lastV)
 		`},
+		{"audit_c1_table_lt_metamethod_and_c2_float_band_throw", `
+			local ltHits = 0
+			local mt = { __lt = function(a, b) ltHits = ltHits + 1; return a.v < b end }
+			local obj = setmetatable({ v = 1 }, mt)
+			local function fTable(x)
+				if x < 5 then error("lt", 0) end
+				return 1
+			end
+			for i = 1, 2000 do
+				pcall(fTable, obj)
+			end
+			local function fBitFloat(x)
+				if x < 0.0 then error("neg", 0) end
+				return x & 1
+			end
+			local okTrue, okFalse = 0, 0
+			for i = 1, 2000 do
+				local ok = pcall(fBitFloat, 1.5)
+				if ok then okTrue = okTrue + 1 else okFalse = okFalse + 1 end
+			end
+			return ltHits .. "|" .. okTrue .. "|" .. okFalse
+		`},
+		{"audit_loop_carried_v_dead_liveout", `
+			local function parse(i)
+				if i == 9500 then error("bad", 0) end
+				return i + 1
+			end
+			local function run()
+				local v = 0
+				local s = 0
+				for i = 1, 10000 do
+					s = s + v
+					local ok
+					ok, v = pcall(parse, i)
+					if ok then s = s + v end
+				end
+				return s
+			end
+			local ok, err = pcall(run)
+			return tostring(ok) .. "|" .. tostring(type(err))
+		`},
+		{"audit_non_pcall_predecessor_merge_no_false_fold", `
+			local function parse(i)
+				if i % 3 == 0 then error("bad", 0) end
+				return i + 1
+			end
+			local s, badHits = 0, 0
+			for i = 1, 10000 do
+				local ok, v
+				if i % 2 == 0 then
+					ok = false
+					v = 0
+				else
+					ok, v = pcall(parse, i)
+				end
+				if ok then
+					s = s + v
+				elseif v == "bad" then
+					badHits = badHits + 1
+				end
+			end
+			return s .. "|" .. badHits
+		`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

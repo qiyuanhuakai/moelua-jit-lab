@@ -6740,9 +6740,10 @@ func (b *loopBuilder) lowerCondBranch(blk *Block, w, jmp bytecode.Instruction, p
 		return false
 	}
 
+	var jumpMap, fallMap map[uint8]condErrSlotState
 	if len(b.condErrCur) > 0 {
-		jumpMap := cloneCondErrMap(b.condErrCur)
-		fallMap := cloneCondErrMap(b.condErrCur)
+		jumpMap = cloneCondErrMap(b.condErrCur)
+		fallMap = cloneCondErrMap(b.condErrCur)
 		if w.Op() == bytecode.OP_TEST {
 			for slot, st := range b.condErrCur {
 				if st.okSlot == a && st.state == condErrUnknown {
@@ -6766,12 +6767,12 @@ func (b *loopBuilder) lowerCondBranch(blk *Block, w, jmp bytecode.Instruction, p
 				}
 			}
 		}
-		if jIdx >= 0 {
-			b.mergeCondErrIn(jumpBlk, jumpMap)
-		}
-		if fIdx >= 0 {
-			b.mergeCondErrIn(fallBlk, fallMap)
-		}
+	}
+	if jIdx >= 0 {
+		b.mergeCondErrIn(jumpBlk, jumpMap)
+	}
+	if fIdx >= 0 {
+		b.mergeCondErrIn(fallBlk, fallMap)
 	}
 
 	blk.Term = Term{

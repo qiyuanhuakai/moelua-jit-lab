@@ -890,9 +890,6 @@ func (b *loopBuilder) mergeCondErrIn(succBlk int, out map[uint8]condErrSlotState
 		return
 	}
 	if b.condErrIn == nil {
-		if len(out) == 0 {
-			return
-		}
 		b.condErrIn = make(map[int]map[uint8]condErrSlotState, 8)
 		b.condErrSeen = make(map[int]bool, 8)
 	}
@@ -915,9 +912,8 @@ func (b *loopBuilder) mergeCondErrIn(succBlk int, out map[uint8]condErrSlotState
 			merged[slot] = condErrSlotState{state: condErrUnknown}
 		}
 	}
-	for slot, ov := range out {
+	for slot := range out {
 		if _, exists := prev[slot]; !exists {
-			_ = ov
 			merged[slot] = condErrSlotState{state: condErrUnknown}
 		}
 	}
@@ -1308,13 +1304,8 @@ func (b *loopBuilder) lowerCondErrPCallLeaf(blk *Block, a uint8, cArg, pc int, t
 		}
 	}
 
-	// If caller discards all results (cArg == 1), all guards and arg type checks have been
-	// emitted and neither the error branch nor pure suffix has side effects.
-	if cArg == 1 {
-		return true
-	}
-
-	// 2. Evaluate error condition at plan.CmpPC:
+	// 2. Always validate and evaluate error condition at plan.CmpPC even for cArg == 1
+	//    so non-scalar/metamethod operands (e.g. table with __lt) reject cleanly to baseline.
 	//    Lua executes the error block (skips JMP) iff rawCond != cw.K().
 	cw := lp.Code[plan.CmpPC]
 	ca := uint8(cw.A())
@@ -1406,12 +1397,9 @@ func (b *loopBuilder) lowerCondErrPCallLeaf(blk *Block, a uint8, cArg, pc int, t
 		okVal = b.emitBody(blk, Inst{Op: OpNotB, Type: TBool, Args: [3]ValID{rawCond, NoVal, NoVal}, NumArgs: 1, DeoptPC: pc})
 	}
 
-	if cArg == 2 {
-		b.writeSlot(blk, a, okVal, pc)
-		return true
-	}
-
-	// 3. cArg == 3: evaluate pure return suffix [plan.SkipPC, plan.RetPC).
+	// 3. Always validate and evaluate pure return suffix [plan.SkipPC, plan.RetPC) before
+	//    returning for cArg == 1 or cArg == 2 so throwing scalar mismatches (e.g. float & 1)
+	//    fall back safely to baseline pcall instead of silently returning ok=true.
 	for i := plan.SkipPC; i < plan.RetPC; i++ {
 		if !execScalar(lp.Code[i]) {
 			return false
@@ -1421,6 +1409,13 @@ func (b *loopBuilder) lowerCondErrPCallLeaf(blk *Block, a uint8, cArg, pc int, t
 	pureRes, ok := slots[retReg]
 	if !ok {
 		return false
+	}
+	if cArg == 1 {
+		return true
+	}
+	if cArg == 2 {
+		b.writeSlot(blk, a, okVal, pc)
+		return true
 	}
 	resType := b.valType(pureRes)
 
@@ -1441,9 +1436,13 @@ func (b *loopBuilder) lowerCondErrPCallLeaf(blk *Block, a uint8, cArg, pc int, t
 	}
 
 	// Heterogeneous error constant (e.g. string "bad", "<no error object>", bool):
-	// Require loop-local v (!liveOut) and acyclic loop body (no PreciseDeopt/inner loops)
-	// so every use of v is statically proven either KnownOK (reads pureRes) or KnownErr (folds ErrConst).
-	if b.liveOut[a+1] || b.reg.PreciseDeopt || b.reg.HasInnerWhile || b.reg.HasInnerFor {
+	// Require loop-local v (!liveOut and !loop-carried live-in) and acyclic loop body
+	// (no PreciseDeopt/inner loops) so every use of v is statically proven either
+	// KnownOK (reads pureRes) or KnownErr (folds ErrConst).
+	if b.liveOut[a+1] || b.needsPreheaderInit(a+1) || b.reg.PreciseDeopt || b.reg.HasInnerWhile || b.reg.HasInnerFor {
+		return false
+	}
+	if vi, okV := b.varIdx[a+1]; okV && !b.reg.Vars[vi].ZeroInit {
 		return false
 	}
 	b.writeSlot(blk, a, okVal, pc)
