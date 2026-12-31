@@ -3798,8 +3798,10 @@ func runDominatedStoreAndInnerWhileBCE(reg *LoopRegion) {
 		}
 	}
 
-	// Track checked (arr, LoopVar) pairs per block (only if that LoopVar is NOT written in blk after the check
-	// and NOT written on any path between dominator and target!).
+	// Track checked (arr, LoopVar) pairs valid at block exit: a pair is recorded
+	// when a load/store checks any ValID currently equivalent to LoopVar vi (via
+	// OpGetVar or OpSetVar), and invalidated if vi is later overwritten in the
+	// same block by an unchecked value.
 	checkedVarInBlk := make([]map[[2]int32]bool, n)
 	writtenVarsInBlk := make([]map[int32]bool, n)
 	valToVar := make(map[ValID]int32, 32)
@@ -3814,27 +3816,59 @@ func runDominatedStoreAndInnerWhileBCE(reg *LoopRegion) {
 	for bi, blk := range reg.Blocks {
 		w := make(map[int32]bool, 4)
 		cv := make(map[[2]int32]bool, 4)
+		varVals := make(map[int32]map[ValID]bool, 4)
+		checkedVal := make(map[[2]ValID]bool, 8)
+		addVarVal := func(vi int32, v ValID) {
+			s := varVals[vi]
+			if s == nil {
+				s = make(map[ValID]bool, 2)
+				varVals[vi] = s
+			}
+			s[v] = true
+		}
 		for i := range blk.Insts {
 			in := &blk.Insts[i]
 			if in.Dead {
 				continue
 			}
 			switch in.Op {
+			case OpGetVar:
+				addVarVal(in.AuxIdx, in.ID)
 			case OpSetVar:
-				w[in.AuxIdx] = true
+				vi := in.AuxIdx
+				w[vi] = true
+				for k := range cv {
+					if k[1] == vi {
+						delete(cv, k)
+					}
+				}
+				delete(varVals, vi)
+				if in.NumArgs == 1 {
+					val := in.Args[0]
+					addVarVal(vi, val)
+					for ck := range checkedVal {
+						if ck[1] == val {
+							cv[[2]int32{int32(ck[0]), vi}] = true
+						}
+					}
+				}
 			case OpLoadArrInt, OpLoadArrFloat, OpLoadArrGenericFloat, OpLoadArrBool,
 				OpStoreArrInt, OpStoreArrFlt, OpStoreArrGenericFlt, OpStoreArrBool:
-				if vi, ok := valToVar[in.Args[1]]; ok && !w[vi] {
-					cv[[2]int32{int32(in.Args[0]), vi}] = true
+				arrV, idxV := in.Args[0], in.Args[1]
+				checkedVal[[2]ValID{arrV, idxV}] = true
+				for vi, vs := range varVals {
+					if vs[idxV] {
+						cv[[2]int32{int32(arrV), vi}] = true
+					}
 				}
 			}
 		}
 		writtenVarsInBlk[bi] = w
 		checkedVarInBlk[bi] = cv
 	}
-	// Mark dominated stores/loads whose (arr, var) was checked in a strict dominator d
-	// and var is never written in d or any block strictly between d and bi (conservative: never written in any non-exit block?
-	// Specifically: if var is only written at the end of the outer loop — check every block strictly reachable from d before bi).
+	// Mark dominated stores/loads whose (arr, var) held a checked value at exit of
+	// a strict dominator d and var is not written on any path strictly between d and bi
+	// or in bi before this instruction.
 	for bi, blk := range reg.Blocks {
 		varLocalWritten := make(map[int32]bool, 4)
 		for i := range blk.Insts {
@@ -3857,10 +3891,8 @@ func runDominatedStoreAndInnerWhileBCE(reg *LoopRegion) {
 					continue
 				}
 				key := [2]int32{int32(in.Args[0]), vi}
-				// Find a strict dominator d that checked key and didn't write vi, and ensure no other block
-				// reachable on a path from d to bi (stopping at d) writes vi!
 				for d := 0; d < n; d++ {
-					if d == bi || !dom[bi][d] || !checkedVarInBlk[d][key] || writtenVarsInBlk[d][vi] {
+					if d == bi || !dom[bi][d] || !checkedVarInBlk[d][key] {
 						continue
 					}
 					onPath := make([]bool, n)

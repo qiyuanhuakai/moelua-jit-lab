@@ -395,3 +395,49 @@ func TestOptimizeProtoP60(t *testing.T) {
 		}
 	}
 }
+
+func TestDominatedArrBCEAfterSetVar(t *testing.T) {
+	src := `
+local function relax(a, b, w, d)
+  local n = 0
+  for i = 1, #a do
+    local x = d[a[i]] + w[i]
+    local k = b[i]
+    if x < d[k] then
+      d[k] = x
+      n = n + 1
+    end
+  end
+  return n
+end
+return relax
+`
+	root, err := compiler.Compile("relax", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fn := root.Protos[0]
+	fb := &ir.Feedback{
+		ArrKinds: map[uint8]uint8{0: ir.ArrKindInt, 1: ir.ArrKindInt, 2: ir.ArrKindInt, 3: ir.ArrKindInt},
+	}
+	regs := ir.OptimizeProto(fn, fb, 6, 12, 32)
+	if len(regs) == 0 {
+		t.Fatalf("expected relax loop to compile")
+	}
+	foundStoreBCE := false
+	for _, r := range regs {
+		for _, blk := range r.Blocks {
+			for _, in := range blk.Insts {
+				if !in.Dead && in.Op == ir.OpStoreArrInt {
+					if !in.BCE {
+						t.Fatalf("expected dominated OpStoreArrInt(d, k, x) to have BCE=true")
+					}
+					foundStoreBCE = true
+				}
+			}
+		}
+	}
+	if !foundStoreBCE {
+		t.Fatalf("expected OpStoreArrInt in compiled relax loop")
+	}
+}
