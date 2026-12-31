@@ -3551,7 +3551,57 @@ func (e *x64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 			e.a.LEAQ(amd64.RCX, amd64.BaseDisp(idxR, -1))
 			lenR := e.loadG(e.alloc.LenLoc[in.Args[0]], amd64.RDX)
 			e.a.CMPQ(amd64.RCX, lenR)
-			e.a.JCC(amd64.AE, e.preciseDeoptLbl(in))
+			deoptLbl := e.preciseDeoptLbl(in)
+			if tblSlot, ok := e.findArrIntKey0Slot(in); ok {
+				lSlowIdx0 := e.a.NewLabel()
+				lAfterLoad := e.a.NewLabel()
+				e.a.JCC(amd64.AE, lSlowIdx0)
+				e.a.MOVQLoad(amd64.RAX, amd64.Indexed(baseR, amd64.RCX, 8, 0))
+				e.a.Bind(lAfterLoad)
+				e.storeG(loc, amd64.RAX)
+				e.c.deferred = append(e.c.deferred, func() {
+					e.a.Bind(lSlowIdx0)
+					// Fast path for integer key 0 stored in table hash (e.g. 0-indexed DP base case v[0]=0).
+					// RCX == idx - 1, so idx == 0 iff RCX == -1. Only scratch RAX/RCX/RDX are clobbered.
+					e.a.CMPQImm(amd64.RCX, -1)
+					e.a.JCC(amd64.NE, deoptLbl)
+					e.a.MOVLLoad(amd64.RAX, e.c.regBits(tblSlot))
+					e.c.emitResolveSmall(amd64.RAX, amd64.RAX, amd64.RDX) // *Table
+					e.a.MOVZXBL(amd64.RDX, amd64.BaseDisp(amd64.RAX, jitTblFlags))
+					e.a.TESTQImm(amd64.RDX, 1<<jitTblFlagHashBit)
+					e.a.JCC(amd64.E, deoptLbl)
+					e.a.MOVLLoad(amd64.RAX, amd64.BaseDisp(amd64.RAX, jitTblStorageRef))
+					e.a.TESTL(amd64.RAX, amd64.RAX)
+					e.a.JCC(amd64.E, deoptLbl)
+					e.a.TESTQImm(amd64.RAX, -1<<31)
+					e.a.JCC(amd64.NE, deoptLbl)
+					e.c.emitResolveSmall(amd64.RAX, amd64.RAX, amd64.RDX) // *tableHash
+					e.a.MOVLLoad(amd64.RAX, amd64.BaseDisp(amd64.RAX, jitThashNodesRef))
+					e.a.TESTL(amd64.RAX, amd64.RAX)
+					e.a.JCC(amd64.E, deoptLbl)
+					e.c.emitResolveFast(amd64.RAX, amd64.RAX, amd64.RDX) // &nodes[0] (hashIntPos(0, mod) == 0)
+					lWalk := e.a.NewLabel()
+					lHit := e.a.NewLabel()
+					e.a.Bind(lWalk)
+					e.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(amd64.RAX, jitHNodeKey))
+					e.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(amd64.RAX, jitHNodeKey+8))
+					e.a.ORQ(amd64.RCX, amd64.RDX)
+					e.a.JCC(amd64.E, lHit)
+					e.a.MOVSLQ(amd64.RCX, amd64.BaseDisp(amd64.RAX, jitHNodeNext))
+					e.a.TESTQ(amd64.RCX, amd64.RCX)
+					e.a.JCC(amd64.E, deoptLbl)
+					e.a.LEAQ(amd64.RCX, amd64.Indexed(amd64.RCX, amd64.RCX, 4, 0))
+					e.a.LEAQ(amd64.RAX, amd64.Indexed(amd64.RAX, amd64.RCX, 8, 0))
+					e.a.JMP(lWalk)
+					e.a.Bind(lHit)
+					e.a.CMPQMemImm(amd64.BaseDisp(amd64.RAX, jitHNodeVal+8), int32(tagInt))
+					e.a.JCC(amd64.NE, deoptLbl)
+					e.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(amd64.RAX, jitHNodeVal))
+					e.a.JMP(lAfterLoad)
+				})
+				continue
+			}
+			e.a.JCC(amd64.AE, deoptLbl)
 			e.a.MOVQLoad(amd64.RAX, amd64.Indexed(baseR, amd64.RCX, 8, 0))
 			e.storeG(loc, amd64.RAX)
 
@@ -7311,6 +7361,69 @@ func isEmptyBackedgeOrPollTramp(blk *ir.Block) bool {
 		}
 	}
 	return true
+}
+
+// findArrIntKey0Slot returns the invariant local table slot for in.Args[0]
+// when it is sound to handle idx == 0 via the table's hash part instead of deopting.
+// Soundness requires that no other BCE=true access on the same array relies on
+// `in`'s bounds check (i.e. every BCE=true access on arrID is independently proven
+// in-bounds by a preheader OpGuardRange).
+func (e *x64OptEmit) findArrIntKey0Slot(in *ir.Inst) (int, bool) {
+	arrID := in.Args[0]
+	tblSlot := -1
+	hasRange := false
+	var minD, maxD int64
+	for i := range e.reg.Preheader {
+		pi := &e.reg.Preheader[i]
+		if pi.Dead {
+			continue
+		}
+		if pi.ID == arrID {
+			if pi.Op != ir.OpGuardTableArr || pi.Type != ir.TArrInt || pi.NumArgs != 0 || pi.UpvalIdx >= 0 {
+				return 0, false
+			}
+			for _, lv := range e.reg.Vars {
+				if !lv.Synthetic && lv.Slot == pi.Slot {
+					return 0, false
+				}
+			}
+			tblSlot = int(pi.Slot)
+		} else if pi.Op == ir.OpGuardRange && pi.NumArgs == 1 && pi.Args[0] == arrID {
+			if !hasRange {
+				minD, maxD = pi.ImmI, pi.ImmI2
+				hasRange = true
+			} else {
+				if pi.ImmI < minD {
+					minD = pi.ImmI
+				}
+				if pi.ImmI2 > maxD {
+					maxD = pi.ImmI2
+				}
+			}
+		}
+	}
+	if tblSlot < 0 {
+		return 0, false
+	}
+	for _, blk := range e.reg.Blocks {
+		if blk == nil {
+			continue
+		}
+		for i := range blk.Insts {
+			o := &blk.Insts[i]
+			if o.Dead || o.ID == in.ID || !o.BCE || o.Args[0] != arrID {
+				continue
+			}
+			switch o.Op {
+			case ir.OpLoadArrInt, ir.OpStoreArrInt:
+				af, ok := e.reg.Affine[o.Args[1]]
+				if !hasRange || !ok || !af.Valid || af.BaseOff != ir.NoVal || af.Delta < minD || af.Delta > maxD {
+					return 0, false
+				}
+			}
+		}
+	}
+	return tblSlot, true
 }
 
 func (e *x64OptEmit) preciseDeoptLbl(in *ir.Inst) amd64.Label {

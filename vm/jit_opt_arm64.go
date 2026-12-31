@@ -3277,12 +3277,57 @@ func (e *a64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 			}
 			idxR := e.loadG(e.alloc.ValLoc[in.Args[1]], arm64.X13)
 			e.a.SUBImm(arm64.X14, idxR, 1)
+			d := e.dstG(loc, arm64.X15)
 			if !in.BCE {
 				lenR := e.loadG(e.alloc.LenLoc[in.Args[0]], arm64.X15)
 				e.a.CMP(arm64.X14, lenR)
-				e.a.BCond(arm64.HS, e.preciseDeoptLbl(in))
+				deoptLbl := e.preciseDeoptLbl(in)
+				if tblSlot, ok := e.findArrIntKey0Slot(in); ok {
+					lSlowIdx0 := e.a.NewLabel()
+					lAfterLoad := e.a.NewLabel()
+					e.a.BCond(arm64.HS, lSlowIdx0)
+					e.a.LDRReg(d, baseR, arm64.X14, true)
+					e.a.Bind(lAfterLoad)
+					e.storeG(loc, d)
+					e.c.deferred = append(e.c.deferred, func() {
+						e.a.Bind(lSlowIdx0)
+						// Fast path for integer key 0 stored in table hash (e.g. 0-indexed DP base case v[0]=0).
+						// X14 == idx - 1, so idx == 0 iff X14 + 1 == 0. Only scratch X12..X14 clobbered before lHit.
+						e.a.ADDImm(arm64.X14, arm64.X14, 1)
+						e.a.CBNZ(arm64.X14, deoptLbl)
+						e.a.LDRW(arm64.X12, a64Regs, int32(tblSlot*16))
+						e.c.emitResolveSmall(arm64.X12, arm64.X12, arm64.X13) // *Table
+						e.a.LDRB(arm64.X13, arm64.X12, jitTblFlags)
+						e.a.TSTImm(arm64.X13, 1<<jitTblFlagHashBit)
+						e.a.BCond(arm64.EQ, deoptLbl)
+						e.a.LDRW(arm64.X12, arm64.X12, jitTblStorageRef)
+						e.a.CBZ(arm64.X12, deoptLbl)
+						e.c.branchBitSet(arm64.X12, jitArenaLargeBit, deoptLbl)
+						e.c.emitResolveSmall(arm64.X12, arm64.X12, arm64.X13) // *tableHash
+						e.a.LDRW(arm64.X12, arm64.X12, jitThashNodesRef)
+						e.a.CBZ(arm64.X12, deoptLbl)
+						e.c.emitResolveFast(arm64.X12, arm64.X12, arm64.X13) // &nodes[0] (hashIntPos(0, mod) == 0)
+						lWalk := e.a.NewLabel()
+						lHit := e.a.NewLabel()
+						e.a.Bind(lWalk)
+						e.a.LDP(arm64.X13, arm64.X14, arm64.X12, jitHNodeKey)
+						e.a.ORR(arm64.X13, arm64.X13, arm64.X14)
+						e.a.CBZ(arm64.X13, lHit)
+						e.a.LDRSW(arm64.X13, arm64.X12, jitHNodeNext)
+						e.a.CBZ(arm64.X13, deoptLbl)
+						e.a.ADDShift(arm64.X14, arm64.X13, arm64.X13, arm64.ShiftLSL, 2)
+						e.a.ADDShift(arm64.X12, arm64.X12, arm64.X14, arm64.ShiftLSL, 3)
+						e.a.B(lWalk)
+						e.a.Bind(lHit)
+						e.a.LDP(arm64.X13, arm64.X14, arm64.X12, jitHNodeVal)
+						e.a.CBNZ(arm64.X14, deoptLbl)
+						e.a.MOV(d, arm64.X13)
+						e.a.B(lAfterLoad)
+					})
+					continue
+				}
+				e.a.BCond(arm64.HS, deoptLbl)
 			}
-			d := e.dstG(loc, arm64.X15)
 			e.a.LDRReg(d, baseR, arm64.X14, true)
 			e.storeG(loc, d)
 
@@ -6577,6 +6622,69 @@ func isA64InnerStepTrampoline(blk *ir.Block, headBlk int) bool {
 		}
 	}
 	return true
+}
+
+// findArrIntKey0Slot returns the invariant local table slot for in.Args[0]
+// when it is sound to handle idx == 0 via the table's hash part instead of deopting.
+// Soundness requires that no other BCE=true access on the same array relies on
+// `in`'s bounds check (i.e. every BCE=true access on arrID is independently proven
+// in-bounds by a preheader OpGuardRange).
+func (e *a64OptEmit) findArrIntKey0Slot(in *ir.Inst) (int, bool) {
+	arrID := in.Args[0]
+	tblSlot := -1
+	hasRange := false
+	var minD, maxD int64
+	for i := range e.reg.Preheader {
+		pi := &e.reg.Preheader[i]
+		if pi.Dead {
+			continue
+		}
+		if pi.ID == arrID {
+			if pi.Op != ir.OpGuardTableArr || pi.Type != ir.TArrInt || pi.NumArgs != 0 || pi.UpvalIdx >= 0 {
+				return 0, false
+			}
+			for _, lv := range e.reg.Vars {
+				if !lv.Synthetic && lv.Slot == pi.Slot {
+					return 0, false
+				}
+			}
+			tblSlot = int(pi.Slot)
+		} else if pi.Op == ir.OpGuardRange && pi.NumArgs == 1 && pi.Args[0] == arrID {
+			if !hasRange {
+				minD, maxD = pi.ImmI, pi.ImmI2
+				hasRange = true
+			} else {
+				if pi.ImmI < minD {
+					minD = pi.ImmI
+				}
+				if pi.ImmI2 > maxD {
+					maxD = pi.ImmI2
+				}
+			}
+		}
+	}
+	if tblSlot < 0 {
+		return 0, false
+	}
+	for _, blk := range e.reg.Blocks {
+		if blk == nil {
+			continue
+		}
+		for i := range blk.Insts {
+			o := &blk.Insts[i]
+			if o.Dead || o.ID == in.ID || !o.BCE || o.Args[0] != arrID {
+				continue
+			}
+			switch o.Op {
+			case ir.OpLoadArrInt, ir.OpStoreArrInt:
+				af, ok := e.reg.Affine[o.Args[1]]
+				if !hasRange || !ok || !af.Valid || af.BaseOff != ir.NoVal || af.Delta < minD || af.Delta > maxD {
+					return 0, false
+				}
+			}
+		}
+	}
+	return tblSlot, true
 }
 
 func (e *a64OptEmit) preciseDeoptLbl(in *ir.Inst) arm64.Label {
