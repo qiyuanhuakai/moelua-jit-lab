@@ -3,7 +3,7 @@
 [中文](#中文) | [English](#english)
 
 <p align="center">
-  <img src="docs/assets/bench-all-103.svg" alt="MoeLua JIT Lab — Full 103-Benchmark Speedup vs Upstream (4f8d5cd)" width="100%" />
+  <img src="docs/assets/bench-all-140.svg" alt="MoeLua JIT Lab — Full 140-Benchmark Speedup vs Upstream (4f8d5cd)" width="100%" />
 </p>
 
 ---
@@ -70,11 +70,12 @@
 
 当前核心基准矩阵总计 **103 项独立 Lua 运行时基准**：`upstream` **61 项**（`awfy` 14 + `game` 6 + `scimark` 5 + `own` 4 + `micro` 3 + `pair` 16 + `extra` 13）、`audit12` **12 项**（外部合成负载）、`mixed12` **12 项**（独立混合任务）与 `heldout` **18 项**（留出泛化集，未参与调优）；另新增扩展后的 **37 项纯 Lua `ichor_grace` 外部基准集**（共 **140 项**独立脚本，含 +16 项加密/哈希/压缩/JSON/TOML/排序/AI 内核等真实负载），以及 `from25`（`up-32` 配对对照 `v0.3.25` `5d7a58c`）和 `upstream_algoff`（同 61 项算法开关关闭消融）。
 
-测试环境：Windows/AMD64，Intel Core Ultra 9 275HX，固定逻辑核 `CPU 15`，`GOMAXPROCS=1`，Go 1.27.5，`N=524288`（`upstream`/`from25` 为 `reps=7`，`ichor_grace`/`audit12`/`mixed12`/`heldout`/`upstream_algoff` 为 `reps=5`）。全 103 项逐项对比图见本文顶部 [`docs/assets/bench-all-103.svg`](docs/assets/bench-all-103.svg)：
+测试环境：Windows/AMD64，Intel Core Ultra 9 275HX，固定逻辑核 `CPU 15`，`GOMAXPROCS=1`，Go 1.27.5，`N=524288`（`upstream`/`from25` 为 `reps=7`，`ichor_grace`/`audit12`/`mixed12`/`heldout`/`upstream_algoff` 为 `reps=5`）。全 140 项逐项对比图见本文顶部 [`docs/assets/bench-all-140.svg`](docs/assets/bench-all-140.svg)：
 
 | 套件 / 子集 | 用例数 | `v0.3.26` vs 基线 | 中位数 | `self_geo` (`opt_off/opt`) | `vs 上游解释器 (off/opt)` | 批量合计 `sum(ops*med_ms)` | `<1×` |
 |---|---:|---:|---:|---:|---:|---:|---|
-| **`全部 103 项`** | 103 | **`17.3866×`** | **`9.7678×`** | **`30.5590×`** | **`33.5179×`** | `8411.92 → 3563.27 ms`（`2.3607×`） | `1`（负样本 `0.957×`） |
+| **`全部 140 项`** | 140 | **`10.1173×`** | **`3.6007×`** | **`18.0381×`** | **`19.5581×`** | `8902.90 → 3843.29 ms`（`2.3165×`） | `4`（`≥0.858×`） |
+| **`核心 103 项`** | 103 | **`17.3866×`** | **`9.7678×`** | **`30.5590×`** | **`33.5179×`** | `8411.92 → 3563.27 ms`（`2.3607×`） | `1`（负样本 `0.957×`） |
 | **`upstream`（全部）** | 61 | **`32.4110×`** | **`13.0367×`** | **`45.9839×`** | **`50.4303×`** | `8301.57 → 3538.26 ms`（`2.3462×`） | `0` |
 | `up-32`（排除 `pair`/`extra`） | 32 | **`2.7447×`** | `2.0631×` | `3.4320×` | `3.9824×` | `8006.30 → 3537.86 ms`（`2.2630×`） | `0` |
 | `non-micro-29` | 29 | **`2.3584×`** | `2.0026×` | `2.9961×` | `3.5315×` | `7956.82 → 3534.05 ms`（`2.2515×`） | `0` |
@@ -198,11 +199,12 @@ Every patch is driven by a strict "isolate via probe → pinpoint native hotspot
 
 The core benchmark matrix totals **103 distinct Lua runtime benchmarks**: `upstream` **61** (`awfy` 14 + `game` 6 + `scimark` 5 + `own` 4 + `micro` 3 + `pair` 16 + `extra` 13), `audit12` **12** (external synthetic), `mixed12` **12** (independent mixed), and `heldout` **18** (untuned generalization set). In addition, the expanded pure-Lua **`ichor_grace`** external suite now covers **37 scripts** (**140 distinct scripts** total, adding 16 real-world crypto/hash/compression/JSON/TOML/sort/AI-kernel workloads), alongside paired `from25` (`up-32` vs `v0.3.25` `5d7a58c`) and `upstream_algoff` (same 61 with `MOELUA_JIT_ALG=off`).
 
-Measured on Windows/AMD64 (Intel Core Ultra 9 275HX, pinned logical `CPU 15`, `GOMAXPROCS=1`, Go 1.27.5, `N=524288`, `reps=7` for `upstream`/`from25` and `reps=5` for `ichor_grace`/`audit12`/`mixed12`/`heldout`/`upstream_algoff`). See the full 103-benchmark chart at the top of this README ([`docs/assets/bench-all-103.svg`](docs/assets/bench-all-103.svg)):
+Measured on Windows/AMD64 (Intel Core Ultra 9 275HX, pinned logical `CPU 15`, `GOMAXPROCS=1`, Go 1.27.5, `N=524288`, `reps=7` for `upstream`/`from25` and `reps=5` for `ichor_grace`/`audit12`/`mixed12`/`heldout`/`upstream_algoff`). See the full 140-benchmark chart at the top of this README ([`docs/assets/bench-all-140.svg`](docs/assets/bench-all-140.svg)):
 
 | Suite / Subset | Cases | `v0.3.26` vs Base | Median | `self_geo` (`opt_off/opt`) | `vs Upstream Interp (off/opt)` | Batch Sum `sum(ops*med_ms)` | `<1×` |
 |---|---:|---:|---:|---:|---:|---:|---|
-| **`All 103`** | 103 | **`17.3866×`** | **`9.7678×`** | **`30.5590×`** | **`33.5179×`** | `8411.92 → 3563.27 ms` (`2.3607×`) | `1` (neg ctrl `0.957×`) |
+| **`All 140`** | 140 | **`10.1173×`** | **`3.6007×`** | **`18.0381×`** | **`19.5581×`** | `8902.90 → 3843.29 ms` (`2.3165×`) | `4` (`≥0.858×`) |
+| **`Core 103`** | 103 | **`17.3866×`** | **`9.7678×`** | **`30.5590×`** | **`33.5179×`** | `8411.92 → 3563.27 ms` (`2.3607×`) | `1` (neg ctrl `0.957×`) |
 | **`upstream` (all)** | 61 | **`32.4110×`** | **`13.0367×`** | **`45.9839×`** | **`50.4303×`** | `8301.57 → 3538.26 ms` (`2.3462×`) | `0` |
 | `up-32` (excl. `pair`/`extra`) | 32 | **`2.7447×`** | `2.0631×` | `3.4320×` | `3.9824×` | `8006.30 → 3537.86 ms` (`2.2630×`) | `0` |
 | `non-micro-29` | 29 | **`2.3584×`** | `2.0026×` | `2.9961×` | `3.5315×` | `7956.82 → 3534.05 ms` (`2.2515×`) | `0` |
