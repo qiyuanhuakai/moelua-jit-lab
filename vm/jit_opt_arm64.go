@@ -6819,16 +6819,46 @@ func (e *a64OptEmit) emitPeriodicSeq(ps *ir.PeriodicSeqPlan, lScalarLoop, lChunk
 		e.a.STR(arm64.X12, a64Ctx, jitCtxOptSpill+29*8)
 	}
 
-	// 4. For FloatSum, reject non-integer / -0.0 / NaN / ±Inf acc before running period loop.
+	// 4. For FloatSum, reject non-exact / -0.0 / NaN / ±Inf acc before running period loop.
+	//    For float-element FloatSum, select exact dyadic scale K in {2^16, 1.0} in D26 (and
+	//    1/K in D27) so both dyadic fractions and large integers up to 2^53 reduce exactly.
 	//    For FloatMin/FloatMax, reject NaN or -0.0 acc (strict total order without tie ambiguity).
+	isFltElem := ps.SrcKind == ir.PeriodicSrcArrFloat || (ps.HasLut && ps.LutIsFlt)
 	accLoc := e.alloc.VarLoc[ps.AccVar]
 	if ps.OpKind == ir.PeriodicOpFloatSum {
 		accF := e.loadF(accLoc, arm64.D24)
 		if accF != arm64.D24 {
 			e.a.FMOV(arm64.D24, accF)
 		}
-		e.a.FCVTZS(arm64.X12, arm64.D24)
-		e.a.SCVTF(arm64.D25, arm64.X12)
+		if isFltElem {
+			e.a.FMOVToG(arm64.X12, arm64.D24)
+			e.a.MOVImm64(arm64.X13, 0x7fffffffffffffff)
+			e.a.AND(arm64.X12, arm64.X12, arm64.X13)
+			e.a.MOVImm64(arm64.X14, 0x40f0000000000000) // 2^16
+			e.a.MOVImm64(arm64.X15, 0x4230000000000000) // 2^36
+			e.a.MOVImm64(arm64.X16, 0x3ff0000000000000) // 1.0
+			e.a.CMP(arm64.X12, arm64.X15)
+			e.a.CSEL(arm64.X14, arm64.X16, arm64.X14, arm64.HS)
+			if !ps.HasLut {
+				e.a.LDR(arm64.X12, a64Ctx, jitCtxOptSpill+29*8)
+				e.a.LDR(arm64.X12, arm64.X12, 0)
+				e.a.AND(arm64.X12, arm64.X12, arm64.X13)
+				e.a.MOVImm64(arm64.X15, 0x41e0000000000000) // 2^31
+				e.a.CMP(arm64.X12, arm64.X15)
+				e.a.CSEL(arm64.X14, arm64.X16, arm64.X14, arm64.HS)
+			}
+			e.a.FMOVToF(arm64.D26, arm64.X14) // D26 = scale K
+			e.a.MOVImm64(arm64.X15, 0x7fe0000000000000)
+			e.a.SUB(arm64.X15, arm64.X15, arm64.X14)
+			e.a.FMOVToF(arm64.D27, arm64.X15) // D27 = 1/K (exact for K = 2^S)
+			e.a.FMUL(arm64.D25, arm64.D24, arm64.D26)
+			e.a.FCVTZS(arm64.X12, arm64.D25)
+			e.a.SCVTF(arm64.D25, arm64.X12)
+			e.a.FMUL(arm64.D25, arm64.D25, arm64.D27)
+		} else {
+			e.a.FCVTZS(arm64.X12, arm64.D24)
+			e.a.SCVTF(arm64.D25, arm64.X12)
+		}
 		e.a.FMOVToG(arm64.X13, arm64.D24)
 		e.a.FMOVToG(arm64.X17, arm64.D25)
 		e.a.CMP(arm64.X13, arm64.X17)
@@ -6901,7 +6931,6 @@ func (e *a64OptEmit) emitPeriodicSeq(ps *ir.PeriodicSeqPlan, lScalarLoop, lChunk
 	e.a.STR(arm64.XZR, a64Ctx, jitCtxOptSpill+30*8)
 	e.a.STR(arm64.XZR, a64Ctx, jitCtxOptSpill+31*8)
 	e.a.LDR(arm64.X14, a64Ctx, jitCtxOptSpill+26*8) // k = P
-	isFltElem := ps.SrcKind == ir.PeriodicSrcArrFloat || (ps.HasLut && ps.LutIsFlt)
 	mayBeNeg := ps.SrcKind == ir.PeriodicSrcArrInt || (ps.HasLut && !ps.LutIsFlt)
 	loadElem := func(dst arm64.Reg) {
 		e.a.LDR(arm64.X12, a64Ctx, jitCtxOptSpill+29*8)
@@ -6990,8 +7019,10 @@ func (e *a64OptEmit) emitPeriodicSeq(ps *ir.PeriodicSeqPlan, lScalarLoop, lChunk
 	case ir.PeriodicOpFloatSum:
 		if isFltElem {
 			e.a.FMOVToF(arm64.D24, arm64.X15)
-			e.a.FCVTZS(arm64.X12, arm64.D24)
+			e.a.FMUL(arm64.D25, arm64.D24, arm64.D26)
+			e.a.FCVTZS(arm64.X12, arm64.D25)
 			e.a.SCVTF(arm64.D25, arm64.X12)
+			e.a.FMUL(arm64.D25, arm64.D25, arm64.D27)
 			e.a.FMOVToG(arm64.X13, arm64.D25)
 			e.a.CMP(arm64.X15, arm64.X13)
 			e.a.BCond(arm64.NE, lSkip)
@@ -7092,19 +7123,27 @@ func (e *a64OptEmit) emitPeriodicSeq(ps *ir.PeriodicSeqPlan, lScalarLoop, lChunk
 		if accF != arm64.D24 {
 			e.a.FMOV(arm64.D24, accF)
 		}
-		e.a.FCVTZS(arm64.X12, arm64.D24)
+		if isFltElem {
+			e.a.FMUL(arm64.D25, arm64.D24, arm64.D26)
+			e.a.FCVTZS(arm64.X12, arm64.D25)
+		} else {
+			e.a.FCVTZS(arm64.X12, arm64.D24)
+		}
 		e.a.SUB(arm64.X13, arm64.XZR, arm64.X12)
 		e.a.CMPImm(arm64.X12, 0)
-		e.a.CSEL(arm64.X12, arm64.X13, arm64.X12, arm64.LT) // |int64(acc)|
+		e.a.CSEL(arm64.X12, arm64.X13, arm64.X12, arm64.LT) // |int64(acc * K)|
 		e.a.ADDS(arm64.X14, arm64.X14, arm64.X12)
 		e.a.BCond(arm64.CS, lSkip)
 		e.a.CMP(arm64.X14, arm64.X15)
 		e.a.BCond(arm64.HI, lSkip)
-		// Exact int64 delta = nFull * pSum (|delta| <= 2^53).
+		// Exact int64 scaled delta = nFull * pSum (|delta| <= 2^53).
 		e.a.LDR(arm64.X12, a64Ctx, jitCtxOptSpill+27*8)
 		e.a.LDR(arm64.X13, a64Ctx, jitCtxOptSpill+30*8)
 		e.a.MUL(arm64.X12, arm64.X12, arm64.X13)
 		e.a.SCVTF(arm64.D25, arm64.X12)
+		if isFltElem {
+			e.a.FMUL(arm64.D25, arm64.D25, arm64.D27)
+		}
 		e.a.FADD(arm64.D24, arm64.D24, arm64.D25)
 		e.storeF(accLoc, arm64.D24)
 	}

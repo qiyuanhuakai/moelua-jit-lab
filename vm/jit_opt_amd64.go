@@ -7568,16 +7568,49 @@ func (e *x64OptEmit) emitPeriodicSeq(ps *ir.PeriodicSeqPlan, lScalarLoop, lChunk
 		e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+29*8), amd64.RDX)
 	}
 
-	// 4. For FloatSum, reject non-integer / -0.0 / NaN / ±Inf acc before running period loop.
+	// 4. For FloatSum, reject non-exact / -0.0 / NaN / ±Inf acc before running period loop.
+	//    For float-element FloatSum, select exact dyadic scale K in {2^16, 1.0} in XMM14 so
+	//    both dyadic fractions (e.g. 0.5, 1.5, 0.25, k/2^16) and large integers up to 2^53
+	//    reduce with zero IEEE-754 rounding error.
 	//    For FloatMin/FloatMax, reject NaN or -0.0 acc (strict total order without tie ambiguity).
+	isFltElem := ps.SrcKind == ir.PeriodicSrcArrFloat || (ps.HasLut && ps.LutIsFlt)
 	accLoc := e.alloc.VarLoc[ps.AccVar]
 	if ps.OpKind == ir.PeriodicOpFloatSum {
 		accF := e.loadF(accLoc, amd64.XMM12)
 		if accF != amd64.XMM12 {
 			e.a.MOVAPD(amd64.XMM12, accF)
 		}
-		e.a.CVTTSD2SIQ(amd64.RDX, amd64.XMM12)
-		e.a.CVTSI2SDQ(amd64.XMM13, amd64.RDX)
+		if isFltElem {
+			// Choose scale K = 2^16 (0x40f0...) when |acc| < 2^36 and (if direct float array) |a[0]| < 2^31;
+			// otherwise K = 1.0 (0x3ff0...) to preserve exact integer summation up to 2^53.
+			e.a.MOVQFromX(amd64.RAX, amd64.XMM12)
+			e.a.MOVImm64(amd64.RDX, 0x7fffffffffffffff)
+			e.a.ANDQ(amd64.RAX, amd64.RDX)
+			e.a.MOVImm64(amd64.RCX, 0x40f0000000000000) // 2^16
+			e.a.MOVImm64(amd64.RDX, 0x4230000000000000) // 2^36
+			e.a.CMPQ(amd64.RAX, amd64.RDX)
+			e.a.MOVImm64(amd64.RDX, 0x3ff0000000000000) // 1.0
+			e.a.CMOVQ(amd64.AE, amd64.RCX, amd64.RDX)
+			if !ps.HasLut {
+				e.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+29*8))
+				e.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(amd64.RAX, 0))
+				e.a.MOVImm64(amd64.RDX, 0x7fffffffffffffff)
+				e.a.ANDQ(amd64.RAX, amd64.RDX)
+				e.a.MOVImm64(amd64.RDX, 0x41e0000000000000) // 2^31
+				e.a.CMPQ(amd64.RAX, amd64.RDX)
+				e.a.MOVImm64(amd64.RDX, 0x3ff0000000000000) // 1.0
+				e.a.CMOVQ(amd64.AE, amd64.RCX, amd64.RDX)
+			}
+			e.a.MOVQToX(amd64.XMM14, amd64.RCX) // XMM14 = scale K
+			e.a.MOVAPD(amd64.XMM13, amd64.XMM12)
+			e.a.MULSD(amd64.XMM13, amd64.XMM14)
+			e.a.CVTTSD2SIQ(amd64.RDX, amd64.XMM13)
+			e.a.CVTSI2SDQ(amd64.XMM13, amd64.RDX)
+			e.a.DIVSD(amd64.XMM13, amd64.XMM14)
+		} else {
+			e.a.CVTTSD2SIQ(amd64.RDX, amd64.XMM12)
+			e.a.CVTSI2SDQ(amd64.XMM13, amd64.RDX)
+		}
 		e.a.MOVQFromX(amd64.RDX, amd64.XMM12)
 		e.a.MOVQFromX(amd64.RCX, amd64.XMM13)
 		e.a.CMPQ(amd64.RDX, amd64.RCX)
@@ -7650,7 +7683,6 @@ func (e *x64OptEmit) emitPeriodicSeq(ps *ir.PeriodicSeqPlan, lScalarLoop, lChunk
 	e.a.MOVQStoreImm32(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+30*8), 0)
 	e.a.MOVQStoreImm32(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+31*8), 0)
 	e.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+26*8)) // k = P
-	isFltElem := ps.SrcKind == ir.PeriodicSrcArrFloat || (ps.HasLut && ps.LutIsFlt)
 	mayBeNeg := ps.SrcKind == ir.PeriodicSrcArrInt || (ps.HasLut && !ps.LutIsFlt)
 	loadElem := func(dst amd64.Reg) {
 		e.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+29*8))
@@ -7741,15 +7773,18 @@ func (e *x64OptEmit) emitPeriodicSeq(ps *ir.PeriodicSeqPlan, lScalarLoop, lChunk
 		if isFltElem {
 			// Save remaining counter RCX in optSpill[24] while validating float64 element bits.
 			e.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+24*8), amd64.RCX)
-			// Require element is an exact non-(-0.0) finite integer with |v| <= 2^53.
+			// Require element is an exact non-(-0.0) finite multiple of 1/K with |v*K| <= 2^53.
 			e.a.MOVQToX(amd64.XMM12, amd64.RAX)
-			e.a.CVTTSD2SIQ(amd64.RDX, amd64.XMM12)
+			e.a.MOVAPD(amd64.XMM13, amd64.XMM12)
+			e.a.MULSD(amd64.XMM13, amd64.XMM14)
+			e.a.CVTTSD2SIQ(amd64.RDX, amd64.XMM13)
 			e.a.CVTSI2SDQ(amd64.XMM13, amd64.RDX)
+			e.a.DIVSD(amd64.XMM13, amd64.XMM14)
 			e.a.MOVQFromX(amd64.RAX, amd64.XMM12)
 			e.a.MOVQFromX(amd64.RCX, amd64.XMM13)
 			e.a.CMPQ(amd64.RAX, amd64.RCX)
 			e.a.JCC(amd64.NE, lSkip)
-			e.a.MOVQ(amd64.RAX, amd64.RDX) // signed int64 v
+			e.a.MOVQ(amd64.RAX, amd64.RDX) // signed int64 (v * K)
 			e.a.MOVQ(amd64.RCX, amd64.RDX)
 			e.a.NEGQ(amd64.RCX)
 			e.a.TESTQ(amd64.RDX, amd64.RDX)
@@ -7866,20 +7901,29 @@ func (e *x64OptEmit) emitPeriodicSeq(ps *ir.PeriodicSeqPlan, lScalarLoop, lChunk
 		if accF != amd64.XMM12 {
 			e.a.MOVAPD(amd64.XMM12, accF)
 		}
-		e.a.CVTTSD2SIQ(amd64.RDX, amd64.XMM12)
+		if isFltElem {
+			e.a.MOVAPD(amd64.XMM13, amd64.XMM12)
+			e.a.MULSD(amd64.XMM13, amd64.XMM14)
+			e.a.CVTTSD2SIQ(amd64.RDX, amd64.XMM13)
+		} else {
+			e.a.CVTTSD2SIQ(amd64.RDX, amd64.XMM12)
+		}
 		e.a.MOVQ(amd64.RCX, amd64.RDX)
 		e.a.NEGQ(amd64.RCX)
 		e.a.TESTQ(amd64.RDX, amd64.RDX)
-		e.a.CMOVQ(amd64.L, amd64.RDX, amd64.RCX) // |int64(acc)|
-		e.a.ADDQ(amd64.RAX, amd64.RDX)           // |acc| + nFull*pAbs
+		e.a.CMOVQ(amd64.L, amd64.RDX, amd64.RCX) // |int64(acc * K)|
+		e.a.ADDQ(amd64.RAX, amd64.RDX)           // |acc*K| + nFull*pAbs
 		e.a.JCC(amd64.C, lSkip)
 		e.a.CMPQ(amd64.RAX, amd64.R11)
 		e.a.JCC(amd64.A, lSkip)
-		// Exact int64 delta = nFull * pSum (|delta| <= 2^53).
+		// Exact int64 scaled delta = nFull * pSum (|delta| <= 2^53).
 		e.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+27*8))
 		e.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+30*8))
 		e.a.IMULQ(amd64.RAX, amd64.RCX)
 		e.a.CVTSI2SDQ(amd64.XMM13, amd64.RAX)
+		if isFltElem {
+			e.a.DIVSD(amd64.XMM13, amd64.XMM14)
+		}
 		e.a.ADDSD(amd64.XMM12, amd64.XMM13)
 		e.storeF(accLoc, amd64.XMM12)
 	}

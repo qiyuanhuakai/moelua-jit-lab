@@ -962,3 +962,59 @@ return m`},
 		t.Logf("R7_BENCH %-22s off=%8.3fms  r7=%8.3fms  speedup=%.1fx", tc.name, offDur.Seconds()*1e3, r7Dur.Seconds()*1e3, sp)
 	}
 }
+
+func TestJITAlgR7DyadicFloatSumParity(t *testing.T) {
+	cases := []struct {
+		name     string
+		src      string
+		wantEmit bool
+		wantExec bool
+	}{
+		{"modk_p7_half_dyadic", `
+local a = {1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5}
+local s = 0.0
+for i = 1, 200000 do s = s + a[((i - 1) % 7) + 1] end
+return s`, true, true},
+		{"dyadic_mixed_signs_and_fractions", `
+local a = {0.5, -0.25, 1.75, -0.125, 0.0625, 0.0, 1.0 / 65536.0}
+local s = 0.25
+for i = 1, 200000 do s = s + a[((i - 1) % 7) + 1] end
+return s`, true, true},
+		{"dyadic_multi_chunk_fractional_acc_carry", `
+local a = {1.5, 2.25, -0.75}
+local s = -1.5
+for i = 1, 300000 do s = s + a[((i - 1) % 3) + 1] end
+return s`, true, true},
+		{"large_exact_integers_fallback_to_scale1", `
+local a = {100000000000.0, 200000000000.0, -50000000000.0}
+local s = 0.0
+for i = 1, 30000 do s = s + a[((i - 1) % 3) + 1] end
+return s`, true, true},
+		{"non_dyadic_0_1_exact_ieee754_fallback", `
+local a = {0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7}
+local s = 0.0
+for i = 1, 50000 do s = s + a[((i - 1) % 7) + 1] end
+return s`, true, false},
+		{"neg_zero_and_sub_2_16_fallback", `
+local a = {-0.0, 0.5, 1.5}
+local s = 0.0
+for i = 1, 50000 do s = s + a[((i - 1) % 3) + 1] end
+local b = {1.0 / 131072.0, 0.5, 1.5}
+local t = 0.0
+for i = 1, 50000 do t = t + b[((i - 1) % 3) + 1] end
+return s + t`, true, false},
+		{"nan_and_inf_fallback", `
+local a = {1.5, 0.0 / 0.0, 2.5}
+local s = 0.0
+for i = 1, 50000 do s = s + a[((i - 1) % 3) + 1] end
+local b = {1.5, 1.0 / 0.0, 2.5}
+local u = 0.0
+for i = 1, 50000 do u = u + b[((i - 1) % 3) + 1] end
+return tostring(s) .. "|" .. tostring(u)`, true, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r7CompareCase(t, tc.name, tc.src, tc.wantEmit, tc.wantExec)
+		})
+	}
+}
