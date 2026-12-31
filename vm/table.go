@@ -2267,6 +2267,9 @@ func (t *Table) RawSetInt(s *State, i int64, val Value) error {
 		if idx < n {
 			base := s.arena.PtrFast(t.arrRef)
 			if t.arrKind == arrGeneric {
+				if val.IsNil() {
+					t.hdr.Flags |= tblFlagMayHaveNil
+				}
 				*(*Value)(unsafe.Add(base, uintptr(idx)*unsafe.Sizeof(Value{}))) = val
 				s.tableBarrier(t, val)
 				return s.consumeMemErr()
@@ -2406,6 +2409,9 @@ func (t *Table) rawSetIntSlow(s *State, i int64, val Value) {
 					if !t.promoteArrToGeneric(s, val) {
 						return
 					}
+					if val.IsNil() {
+						t.hdr.Flags |= tblFlagMayHaveNil
+					}
 					*t.arrValPtr(s.arena, uint64(idx)) = val
 					s.tableBarrier(t, val)
 					return
@@ -2456,6 +2462,9 @@ func (t *Table) rawSetIntSlow(s *State, i int64, val Value) {
 					}
 					if !t.promoteArrToGeneric(s, val) {
 						return
+					}
+					if val.IsNil() {
+						t.hdr.Flags |= tblFlagMayHaveNil
 					}
 					*t.arrValPtr(s.arena, uint64(idx)) = val
 					s.tableBarrier(t, val)
@@ -2519,6 +2528,9 @@ func (t *Table) rawSetIntSlow(s *State, i int64, val Value) {
 					}
 					if !t.promoteArrToGeneric(s, val) {
 						return
+					}
+					if val.IsNil() {
+						t.hdr.Flags |= tblFlagMayHaveNil
 					}
 					*t.arrValPtr(s.arena, uint64(idx)) = val
 					s.tableBarrier(t, val)
@@ -2758,6 +2770,9 @@ func (t *Table) trySetExistingInt(s *State, i int64, val Value) bool {
 				}
 				if t.isProto() {
 					s.onProtoMutate(t)
+				}
+				if val.IsNil() {
+					t.hdr.Flags |= tblFlagMayHaveNil
 				}
 				*p = val
 				s.tableBarrier(t, val)
