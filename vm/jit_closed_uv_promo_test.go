@@ -182,6 +182,49 @@ local b = run(10000, 0.5)
 local c = run(10000, 10)
 return a .. "|" .. b .. "|" .. c`,
 		},
+		{
+			name: "monomorphic_proto_closure_array_dispatch_and_deopts",
+			src: `
+local function run(handlers, n)
+  local x = 37
+  local total = 0
+  for i = 1, n do
+    x = handlers[(x + i) % #handlers + 1](x)
+    total = total + x
+  end
+  return total .. ":" .. x
+end
+local h1 = {}
+for t = 1, 6 do
+  local k = t
+  h1[t] = function(x) return (x * k + t) % 131071 end
+end
+local r1 = run(h1, 20000)
+local r2 = run(h1, 20000)
+-- Mixed-proto closure in array must deopt cleanly!
+local h2 = { h1[1], h1[2], function(x) return x + 99 end }
+local r3 = run(h2, 1000)
+-- Mutating closed upvalue inside closure-array dispatch (non-uniform path)
+local h3 = {}
+for t = 1, 4 do
+  local acc = t * 10
+  h3[t] = function(x) acc = acc + 1; return (x + acc) % 65535 end
+end
+local r4 = run(h3, 20000)
+-- Mersenne mod edge cases: negative, boundary 2^(2s)-1, large > 2^(2s)
+local function mod_edges()
+  local s = 0
+  local vals = { -100, -1, 0, 1, 14, 15, 16, 131070, 131071, 131072, (1<<34)-2, (1<<34)-1, (1<<34), 1<<50 }
+  for rep = 1, 5000 do
+    for j = 1, #vals do
+      local v = vals[j]
+      s = s + (v % 3) + (v % 7) + (v % 131071)
+    end
+  end
+  return s
+end
+return r1 .. "|" .. r2 .. "|" .. r3 .. "|" .. r4 .. "|" .. mod_edges()`,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

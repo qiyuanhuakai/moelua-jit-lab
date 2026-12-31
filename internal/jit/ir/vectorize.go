@@ -101,7 +101,7 @@ func VectorizeRegion(reg *LoopRegion) {
 				isWrite: isW,
 			})
 			hasMemOp = true
-		case OpLoadArrBool, OpStoreArrBool, OpLoadArrTable,
+		case OpLoadArrBool, OpStoreArrBool, OpLoadArrTable, OpLoadArrClosure, OpLoadUniformClosureUV, OpGuardCalleeClosedInt,
 			OpGuardShape, OpLoadSlotFloat, OpLoadSlotInt, OpStoreSlotFloat, OpStoreSlotInt:
 			return
 		}

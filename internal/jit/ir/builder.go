@@ -103,13 +103,14 @@ type loopBuilder struct {
 	// Per-block current SSA map & shape CSE cache
 	curSlot      map[uint8]ValID
 	curShapes    map[ValID]shapeCacheEntry
-	curSelf      map[uint8]*SelfCall
-	curStrSub    map[uint8]strSubPending
-	strUnboxSlot map[uint8]ValID
-	condErrCur   map[uint8]condErrSlotState
-	condErrIn    map[int]map[uint8]condErrSlotState
-	condErrSeen  map[int]bool
-	failed       bool
+	curSelf         map[uint8]*SelfCall
+	curStrSub       map[uint8]strSubPending
+	strUnboxSlot    map[uint8]ValID
+	condErrCur      map[uint8]condErrSlotState
+	condErrIn       map[int]map[uint8]condErrSlotState
+	condErrSeen     map[int]bool
+	closureGetTable map[int]*InlineTarget
+	failed          bool
 }
 
 type shapeCacheEntry struct {
@@ -435,12 +436,38 @@ func (b *loopBuilder) populateClosedUVTouchedMasks() {
 		}
 	}
 	if !hasClosedUV {
+		for _, blk := range b.reg.Blocks {
+			if blk == nil {
+				continue
+			}
+			for i := range blk.Insts {
+				if !blk.Insts[i].Dead && blk.Insts[i].Op == OpGuardCalleeClosedInt {
+					hasClosedUV = true
+					break
+				}
+			}
+			if hasClosedUV {
+				break
+			}
+		}
+	}
+	if !hasClosedUV {
 		return
 	}
 	mask := b.loopTouchedSlotMask()
 	for i := range b.reg.Preheader {
 		if !b.reg.Preheader[i].Dead && b.reg.Preheader[i].Op == OpGuardCalleeClosedInt {
 			b.reg.Preheader[i].ImmU = mask
+		}
+	}
+	for _, blk := range b.reg.Blocks {
+		if blk == nil {
+			continue
+		}
+		for i := range blk.Insts {
+			if !blk.Insts[i].Dead && blk.Insts[i].Op == OpGuardCalleeClosedInt {
+				blk.Insts[i].ImmU = mask
+			}
 		}
 	}
 }
@@ -515,6 +542,15 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 	// Seed feedback array kinds for upvalues now (register slots are seeded AFTER b.written is known
 	// so outer/sibling loop registers cannot pollute a written temp slot like ab in scimark/LU).
 	if b.fb != nil {
+		for callPC, tgt := range b.fb.InlineCalls {
+			if tgt != nil && tgt.FromArrTable && tgt.GetTablePC >= b.cand.BodyPC &&
+				tgt.GetTablePC < callPC && callPC < b.cand.EndPC && canInlineLeafProtoTarget(tgt) {
+				if b.closureGetTable == nil {
+					b.closureGetTable = make(map[int]*InlineTarget, 2)
+				}
+				b.closureGetTable[tgt.GetTablePC] = tgt
+			}
+		}
 		for uv, ak := range b.fb.UpvalArrs {
 			if t := arrKindToType(ak); t != TUnknown {
 				b.upvArrKind[uv] = t
@@ -1100,6 +1136,12 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 						changed = true
 					}
 				}
+				if b.closureGetTable[pc] != nil {
+					if b.setArrKind(tblSlot, TArrGeneric) {
+						changed = true
+					}
+					continue
+				}
 				if ak := b.arrKindMap[tblSlot]; ak != TUnknown {
 					et := ak.ElemType()
 					if ak == TArrGeneric {
@@ -1252,6 +1294,9 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 		w := b.code[pc]
 		switch w.Op() {
 		case bytecode.OP_GETI, bytecode.OP_GETTABLE:
+			if b.closureGetTable[pc] != nil {
+				continue
+			}
 			tbl := uint8(w.B())
 			if b.arrKindMap[tbl] == TUnknown {
 				def := TArrInt
@@ -1317,6 +1362,9 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 					b.mergeSlotType(a, t)
 				}
 			case bytecode.OP_GETI, bytecode.OP_GETTABLE:
+				if b.closureGetTable[pc] != nil {
+					continue
+				}
 				if ak := b.arrKindMap[uint8(w.B())]; ak != TUnknown {
 					et := ak.ElemType()
 					if ak == TArrGeneric {
@@ -1528,7 +1576,11 @@ func (b *loopBuilder) isSupportedCall(pc int, a uint8, bArg int) bool {
 					return ok && ic.Kind == IntrinsicPCall && (!ic.FromLocal || !b.written[uint8(ic.SrcIdx)])
 				}
 				if canInlineEmptyLeafProto(tgt.Proto) || canInlineLeafProtoTarget(tgt) {
-					if tgt.FromLocal {
+					if tgt.FromArrTable {
+						if b.closureGetTable[tgt.GetTablePC] != tgt {
+							return false
+						}
+					} else if tgt.FromLocal {
 						if b.written[tgt.LocalSlot] {
 							return false
 						}
@@ -1577,7 +1629,11 @@ func (b *loopBuilder) isSupportedCall(pc int, a uint8, bArg int) bool {
 				return ok && ic.Kind == IntrinsicPCall && (!ic.FromLocal || !b.written[uint8(ic.SrcIdx)])
 			}
 			if canInlineLeafProtoTarget(tgt) {
-				if tgt.FromLocal && b.written[tgt.LocalSlot] {
+				if tgt.FromArrTable {
+					if b.closureGetTable[tgt.GetTablePC] != tgt {
+						return false
+					}
+				} else if tgt.FromLocal && b.written[tgt.LocalSlot] {
 					return false
 				}
 				return bArg-1 == tgt.NumParams || (tgt.NumParams <= 3 && bArg-1 >= tgt.NumParams && bArg-1 <= 3)
@@ -3752,6 +3808,15 @@ func (b *loopBuilder) lowerArrGet(blk *Block, a, tblSlot uint8, idxVal ValID, pc
 	case TArrBool:
 		res = b.emitBody(blk, Inst{Op: OpLoadArrBool, Type: TBool, Args: [3]ValID{arrV, idxVal, NoVal}, NumArgs: 2, DeoptPC: pc})
 	case TArrGeneric:
+		if tgt := b.closureGetTable[pc]; tgt != nil {
+			smallFlag := int64(0)
+			if tgt.UniformClosureSmall {
+				smallFlag = 1
+			}
+			res = b.emitBody(blk, Inst{Op: OpLoadArrClosure, Type: TInt, Args: [3]ValID{arrV, idxVal, NoVal}, NumArgs: 2, AuxU32: tgt.ProtoIdx, ImmI: smallFlag, DeoptPC: pc})
+			b.curSlot[a] = res
+			return true
+		}
 		res = b.emitBody(blk, Inst{Op: OpLoadArrTable, Type: TTable, Args: [3]ValID{arrV, idxVal, NoVal}, NumArgs: 2, DeoptPC: pc})
 	default:
 		return false
@@ -4421,7 +4486,13 @@ func (b *loopBuilder) lowerCall(blk *Block, a uint8, bArg, pc int) bool {
 			return false
 		}
 		var calleeV ValID = NoVal
-		if tgt.FromLocal {
+		if tgt.FromArrTable {
+			v, ok := b.curSlot[a]
+			if !ok || b.instOpInBlock(blk, v) != OpLoadArrClosure {
+				return false
+			}
+			calleeV = v
+		} else if tgt.FromLocal {
 			if b.written[tgt.LocalSlot] {
 				return false
 			}
@@ -4498,7 +4569,13 @@ func (b *loopBuilder) lowerCall(blk *Block, a uint8, bArg, pc int) bool {
 		}
 		if tgt, ok := b.fb.InlineCalls[pc]; ok && tgt != nil && canInlineLeafProtoTarget(tgt) {
 			var calleeV ValID = NoVal
-			if tgt.FromLocal {
+			if tgt.FromArrTable {
+				v, ok := b.curSlot[a]
+				if !ok || b.instOpInBlock(blk, v) != OpLoadArrClosure {
+					return false
+				}
+				calleeV = v
+			} else if tgt.FromLocal {
 				if b.written[tgt.LocalSlot] {
 					return false
 				}
@@ -4759,6 +4836,17 @@ func (b *loopBuilder) instOp(id ValID) Op {
 		}
 	}
 	return OpNop
+}
+
+func (b *loopBuilder) instOpInBlock(blk *Block, id ValID) Op {
+	if blk != nil {
+		for i := len(blk.Insts) - 1; i >= 0; i-- {
+			if blk.Insts[i].ID == id {
+				return blk.Insts[i].Op
+			}
+		}
+	}
+	return b.instOp(id)
 }
 
 // leafReturnIndex finds the single OP_RETURN1 (or OP_RETURN with B==2) terminating a tiny leaf proto,
@@ -5078,7 +5166,8 @@ func (b *loopBuilder) inlineLeafProtoTarget(blk *Block, tgt *InlineTarget, calle
 	for i, v := range args {
 		slots[uint8(i)] = v
 	}
-	// Pre-hoist referenced upvalues.
+	// Pre-hoist referenced upvalues (or emit body upvalue guards when calleeV is loaded dynamically in body).
+	calleeInPre := b.instOp(calleeV) != OpNop
 	uvVals := make([]ValID, len(tgt.UpvalKinds))
 	for ui := range uvVals {
 		uvVals[ui] = NoVal
@@ -5088,11 +5177,26 @@ func (b *loopBuilder) inlineLeafProtoTarget(blk *Block, tgt *InlineTarget, calle
 			return NoVal, CalleeUpvalNone, false
 		}
 		if uvVals[uv] == NoVal {
-			v, ok := b.hoistCalleeUpval(calleeV, uv, tgt.UpvalKinds[uv], callPC)
-			if !ok {
-				return NoVal, CalleeUpvalNone, false
+			if calleeInPre {
+				v, ok := b.hoistCalleeUpval(calleeV, uv, tgt.UpvalKinds[uv], callPC)
+				if !ok {
+					return NoVal, CalleeUpvalNone, false
+				}
+				uvVals[uv] = v
+			} else {
+				if tgt.UpvalKinds[uv] != CalleeUpvalClosedInt {
+					return NoVal, CalleeUpvalNone, false
+				}
+				uvVals[uv] = b.emitBody(blk, Inst{
+					Op:       OpGuardCalleeClosedInt,
+					Type:     TInt,
+					Args:     [3]ValID{calleeV, NoVal, NoVal},
+					NumArgs:  1,
+					UpvalIdx: -1,
+					AuxIdx:   int32(uv),
+					DeoptPC:  callPC,
+				})
 			}
-			uvVals[uv] = v
 		}
 		return uvVals[uv], tgt.UpvalKinds[uv], true
 	}

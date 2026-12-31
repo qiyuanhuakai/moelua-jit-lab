@@ -630,6 +630,9 @@ func (a *Assembler) MUL(rd, rn, rm Reg) { a.MADD(rd, rn, rm, XZR) }
 func (a *Assembler) SMULH(rd, rn, rm Reg) {
 	a.emit(0x9B407C00 | uint32(rm&31)<<16 | uint32(rn&31)<<5 | uint32(rd&31))
 }
+func (a *Assembler) UMULH(rd, rn, rm Reg) {
+	a.emit(0x9BC07C00 | uint32(rm&31)<<16 | uint32(rn&31)<<5 | uint32(rd&31))
+}
 func (a *Assembler) UDIV(rd, rn, rm Reg) {
 	a.emit(0x9AC00800 | uint32(rm&31)<<16 | uint32(rn&31)<<5 | uint32(rd&31))
 }

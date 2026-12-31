@@ -676,6 +676,13 @@ func (a *Assembler) IMULQImm(dst, src Reg, imm int32) {
 // CQO sign-extends RAX into RDX:RAX (48 99).
 func (a *Assembler) CQO() { a.emit2(0x48, 0x99) }
 
+// MUL1Q multiplies unsigned RAX by src, leaving the 128-bit product in RDX:RAX.
+func (a *Assembler) MUL1Q(src Reg) {
+	a.emitREXRegReg(true, 0, uint8(src), false)
+	a.emit1(0xF7)
+	a.emitModRMReg(4, uint8(src))
+}
+
 // IMUL1Q multiplies signed RAX by src, leaving the 128-bit product in RDX:RAX.
 func (a *Assembler) IMUL1Q(src Reg) {
 	a.emitREXRegReg(true, 0, uint8(src), false)

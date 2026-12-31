@@ -163,7 +163,7 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 				}
 			}
 			switch in.Op {
-			case OpLoadArrInt, OpLoadArrFloat, OpLoadArrGenericFloat, OpLoadArrBool, OpLoadArrTable,
+			case OpLoadArrInt, OpLoadArrFloat, OpLoadArrGenericFloat, OpLoadArrBool, OpLoadArrTable, OpLoadArrClosure, OpLoadUniformClosureUV,
 				OpStoreArrInt, OpStoreArrFlt, OpStoreArrGenericFlt, OpStoreArrBool:
 				if !in.BCE && in.Args[0] != NoVal {
 					arrLenScore[in.Args[0]] += w
@@ -293,7 +293,7 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 			}
 			// Un-BCE'd array accesses need the hoisted arrLen in body!
 			switch in.Op {
-			case OpLoadArrInt, OpLoadArrFloat, OpLoadArrGenericFloat, OpLoadArrBool, OpLoadArrTable,
+			case OpLoadArrInt, OpLoadArrFloat, OpLoadArrGenericFloat, OpLoadArrBool, OpLoadArrTable, OpLoadArrClosure, OpLoadUniformClosureUV,
 				OpStoreArrInt, OpStoreArrFlt, OpStoreArrGenericFlt, OpStoreArrBool:
 				if !in.BCE && in.Args[0] != NoVal {
 					needsDynLen[in.Args[0]] = true
@@ -308,7 +308,7 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 	// Also mark arrLen needed for every preheader OpGuardRange / OpGuardMaskBound / OpGuardArrMinLen / OpGuardArrGenericAllFloat / OpGuardIntLELen / OpLoadArrTable!
 	for i := range reg.Preheader {
 		in := &reg.Preheader[i]
-		if !in.Dead && (in.Op == OpGuardRange || in.Op == OpGuardMaskBound || in.Op == OpGuardArrMinLen || in.Op == OpGuardArrGenericAllFloat || in.Op == OpGuardIntLELen || in.Op == OpGuardArrUniformShape || (in.Op == OpLoadArrTable && !in.BCE)) && in.Args[0] != NoVal {
+		if !in.Dead && (in.Op == OpGuardRange || in.Op == OpGuardMaskBound || in.Op == OpGuardArrMinLen || in.Op == OpGuardArrGenericAllFloat || in.Op == OpGuardIntLELen || in.Op == OpGuardArrUniformShape || in.Op == OpGuardArrUniformClosure || ((in.Op == OpLoadArrTable || in.Op == OpLoadArrClosure || in.Op == OpLoadUniformClosureUV) && !in.BCE)) && in.Args[0] != NoVal {
 			needsDynLen[in.Args[0]] = true
 		}
 	}

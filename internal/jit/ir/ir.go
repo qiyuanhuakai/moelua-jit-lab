@@ -5,6 +5,7 @@ package ir
 
 import (
 	"fmt"
+	"math/bits"
 
 	"github.com/yuchanns/moelua/bytecode"
 )
@@ -106,6 +107,7 @@ const (
 	OpGuardArrMinLen          // Args[0] = arrVal, ImmI = minLen; guards arrLen >= ImmI
 	OpGuardArrGenericAllFloat // Args[0] = arrVal, ImmI = minLen; guards arrLen >= ImmI and slots 0..ImmI-1 are all tagFloat
 	OpGuardArrUniformShape    // Args[0] = arrVal, AuxU32 = shapeRef, ImmU = slotMask, ImmI = modeFlags (bit0=needNoMeta, bit1=allInt), ImmI2 = maxLen (0 = unbounded)
+	OpGuardArrUniformClosure  // Args[0] = arrVal, AuxU32 = protoIdx, AuxIdx = numUVs (1..2), ImmU = touchedMask, ImmI2 = maxLen (32); caches closed/open int upvals in ctx.optUVCache{0,1}
 	OpGuardIntLELen           // Args[0] = arrVal, Args[1] = hiVal; guards uint64(hiVal) <= uint64(arrLen)
 	OpGuardIntRange           // Args[0] = *Upvalue (from OpGuardCalleeClosedInt), ImmI = min, ImmI2 = max; guards min <= closed.int <= max
 	OpGuardProtoEpoch         // ImmU = expected s.protoEpoch (for metatable-backed method inlining)
@@ -166,6 +168,8 @@ const (
 	OpLoadArrGenericFloat // Args[0] = arrGenericFloatVal, Args[1] = 1-based idx (TInt); 16B stride
 	OpLoadArrBool         // Args[0] = arrVal, Args[1] = 1-based idx (TInt)
 	OpLoadArrTable        // Args[0] = arrGenericVal, Args[1] = 1-based idx (TInt); guard elem tag == tagTable -> *Table
+	OpLoadArrClosure      // Args[0] = arrGenericVal, Args[1] = 1-based idx (TInt); AuxU32 = protoIdx; guard elem tag == tagClosure && cl.protoIdx == AuxU32 -> *Closure (TInt)
+	OpLoadUniformClosureUV // Args[0] = arrGenericVal, Args[1] = 1-based idx (TInt); AuxIdx = uvIdx (0 or 1); loads preheader-cached int64 upval from ctx.optUVCache{0,1}[idx-1]
 	OpStoreArrInt         // Args[0] = arrVal, Args[1] = 1-based idx, Args[2] = val (TInt)
 	OpStoreArrFlt         // Args[0] = arrVal, Args[1] = 1-based idx, Args[2] = val (TFloat)
 	OpStoreArrGenericFlt  // Args[0] = arrGenericFloatVal, Args[1] = 1-based idx, Args[2] = val (TFloat); 16B stride
@@ -695,8 +699,11 @@ type InlineTarget struct {
 	NumParams  int
 	FromLocal  bool
 	LocalSlot  uint8
-	FromUpval  bool
-	UpvalIdx   uint8
+	FromUpval    bool
+	UpvalIdx     uint8
+	FromArrTable        bool // true when callee is loaded from a monomorphic-proto closure array at GetTablePC
+	UniformClosureSmall bool // true when observed closure array length <= 32 (eligible for preheader UV snapshot)
+	GetTablePC          int
 	IsPCall      bool // true when Feedback observed pcall(pureLeaf, ...) at this PC
 	IsPCallError bool // true when Feedback observed pcall(error, arg?) with C in {1,2}, B in {2,3}
 	UpvalKinds []CalleeUpvalKind
@@ -876,6 +883,19 @@ func MagicSignedDivPos(d int64) (m int64, addD bool, shift uint8) {
 	}
 	mag := q2 + 1
 	return int64(mag), int64(mag) < 0, uint8(p - 64)
+}
+
+// MagicUnsignedDivNonNeg computes (m, shift) for any non-power-of-two d in [3, 2^62)
+// such that for every non-negative int64 x (0 <= x < 2^63),
+// floor(x / d) == umulh(uint64(x), m) >> shift with zero overflow/sign fixup.
+func MagicUnsignedDivNonNeg(d int64) (m uint64, shift uint8) {
+	ad := uint64(d)
+	s := uint8(bits.Len64(ad) - 1)
+	q, r := bits.Div64(uint64(1)<<s, 0, ad)
+	if r != 0 {
+		q++
+	}
+	return q, s
 }
 
 func (r *LoopRegion) String() string {

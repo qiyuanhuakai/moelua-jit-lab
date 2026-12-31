@@ -380,7 +380,7 @@ func relSubNoWrap(a, b int64) bool {
 
 func isArrAccessOp(op Op) bool {
 	switch op {
-	case OpLoadArrInt, OpLoadArrFloat, OpLoadArrGenericFloat, OpLoadArrBool, OpLoadArrTable,
+	case OpLoadArrInt, OpLoadArrFloat, OpLoadArrGenericFloat, OpLoadArrBool, OpLoadArrTable, OpLoadArrClosure, OpLoadUniformClosureUV,
 		OpStoreArrInt, OpStoreArrFlt, OpStoreArrGenericFlt, OpStoreArrBool:
 		return true
 	}

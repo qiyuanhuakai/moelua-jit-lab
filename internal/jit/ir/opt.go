@@ -49,6 +49,7 @@ func OptimizeRegionWithConfig(reg *LoopRegion, algFlags AlgFlags, algSink *AlgRe
 	runDCE(reg)
 	detectBoundedInnerWhile(reg)
 	runUniformShapeBCE(reg)
+	runUniformClosureBCE(reg)
 	runInnerForBCE(reg)
 	if !verifyOrHoistDeoptSafety(reg) {
 		return false
@@ -64,6 +65,128 @@ func OptimizeRegionWithConfig(reg *LoopRegion, algFlags AlgFlags, algSink *AlgRe
 		runInnerForUnroll2(reg)
 	}
 	return true
+}
+
+// runUniformClosureBCE hoists a small (<=32) read-only monomorphic-proto closure array's
+// closed/open integer upvalues (1..2 upvalues) into a flat preheader cache on jitExecCtx,
+// replacing per-iteration closure/upvalue pointer chasing with a single indexed load.
+func runUniformClosureBCE(reg *LoopRegion) {
+	if reg == nil || len(reg.Blocks) == 0 {
+		return
+	}
+	// Require zero memory/upvalue mutations anywhere in the loop body so cached upvalues stay exact.
+	for _, blk := range reg.Blocks {
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			if in.Dead {
+				continue
+			}
+			switch in.Op {
+			case OpStoreClosedInt, OpStoreArrInt, OpStoreArrFlt, OpStoreArrGenericFlt, OpStoreArrBool,
+				OpStoreArrTable, OpStoreSlotFloat, OpStoreSlotInt, OpGuardMetaNewIndexInc, OpNewTableSmall:
+				return
+			}
+		}
+	}
+	preArr := make(map[ValID]bool, 4)
+	for i := range reg.Preheader {
+		in := &reg.Preheader[i]
+		if !in.Dead && in.Op == OpGuardTableArr && in.Type == TArrGeneric {
+			preArr[in.ID] = true
+		}
+	}
+	if len(preArr) == 0 {
+		return
+	}
+	var clLoad *Inst
+	for _, blk := range reg.Blocks {
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			if in.Dead || in.Op != OpLoadArrClosure {
+				continue
+			}
+			if clLoad != nil || in.ImmI == 0 || !preArr[in.Args[0]] {
+				return
+			}
+			clLoad = in
+		}
+	}
+	if clLoad == nil {
+		return
+	}
+	// Verify every use of clLoad is OpGuardCalleeClosedInt with AuxIdx in {0,1},
+	// and every use of those guards is OpLoadClosedInt.
+	uvGuards := make(map[ValID]*Inst, 2)
+	var touchedMask uint64
+	maxUV := int32(-1)
+	for _, blk := range reg.Blocks {
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			if in.Dead {
+				continue
+			}
+			for k := uint8(0); k < in.NumArgs; k++ {
+				if in.Args[k] == clLoad.ID {
+					if in.Op != OpGuardCalleeClosedInt || k != 0 || in.AuxIdx < 0 || in.AuxIdx > 1 {
+						return
+					}
+					uvGuards[in.ID] = in
+					touchedMask = in.ImmU
+					if in.AuxIdx > maxUV {
+						maxUV = in.AuxIdx
+					}
+				}
+			}
+		}
+	}
+	if len(uvGuards) == 0 || maxUV < 0 {
+		return
+	}
+	var loads []*Inst
+	for _, blk := range reg.Blocks {
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			if in.Dead {
+				continue
+			}
+			for k := uint8(0); k < in.NumArgs; k++ {
+				if _, isUV := uvGuards[in.Args[k]]; isUV {
+					if in.Op != OpLoadClosedInt || k != 0 {
+						return
+					}
+					loads = append(loads, in)
+				}
+			}
+		}
+	}
+	if len(loads) == 0 {
+		return
+	}
+	reg.Preheader = append(reg.Preheader, Inst{
+		ID:       reg.newVal(),
+		Op:       OpGuardArrUniformClosure,
+		Type:     TInt,
+		Args:     [3]ValID{clLoad.Args[0], NoVal, NoVal},
+		NumArgs:  1,
+		UpvalIdx: -1,
+		AuxU32:   clLoad.AuxU32,
+		AuxIdx:   maxUV + 1,
+		ImmU:     touchedMask,
+		ImmI2:    32,
+		DeoptPC:  clLoad.DeoptPC,
+	})
+	for _, ld := range loads {
+		ug := uvGuards[ld.Args[0]]
+		ld.Op = OpLoadUniformClosureUV
+		ld.Args = [3]ValID{clLoad.Args[0], clLoad.Args[1], NoVal}
+		ld.NumArgs = 2
+		ld.AuxIdx = ug.AuxIdx
+		ld.BCE = clLoad.BCE
+	}
+	for _, ug := range uvGuards {
+		ug.Dead = true
+	}
+	clLoad.Dead = true
 }
 
 // detectSeqAppend recognizes single-block step-+1 counted LoopForInt loops that
@@ -116,7 +239,7 @@ func detectSeqAppend(reg *LoopRegion) {
 			continue
 		}
 		switch in.Op {
-		case OpLoadArrInt, OpLoadArrFloat, OpLoadArrGenericFloat, OpLoadArrBool, OpLoadArrTable:
+		case OpLoadArrInt, OpLoadArrFloat, OpLoadArrGenericFloat, OpLoadArrBool, OpLoadArrTable, OpLoadArrClosure, OpLoadUniformClosureUV:
 			if in.Args[0] == arrV {
 				return
 			}
@@ -2931,7 +3054,7 @@ func runInnerForBCE(reg *LoopRegion) {
 				continue
 			}
 			switch in.Op {
-			case OpLoadArrInt, OpLoadArrFloat, OpLoadArrGenericFloat, OpLoadArrBool, OpLoadArrTable,
+			case OpLoadArrInt, OpLoadArrFloat, OpLoadArrGenericFloat, OpLoadArrBool, OpLoadArrTable, OpLoadArrClosure, OpLoadUniformClosureUV,
 				OpStoreArrInt, OpStoreArrFlt, OpStoreArrGenericFlt, OpStoreArrBool:
 				if !isPreArr[in.Args[0]] {
 					continue
@@ -2960,9 +3083,9 @@ func runInnerForBCE(reg *LoopRegion) {
 
 func canDeoptMidLoop(in *Inst) bool {
 	switch in.Op {
-	case OpLenTable, OpLoadSlotTable, OpGuardValArr, OpGuardSlotTag, OpGuardSlotCalleePro, OpGuardDynamicRange, OpGuardDynamicRangeLen, OpGuardNotAlias, OpUnboxStr, OpGuardStrLen, OpLoadStrByte, OpGuardMetaNewIndexInc, OpNewTableSmall:
+	case OpLenTable, OpLoadSlotTable, OpGuardValArr, OpGuardSlotTag, OpGuardSlotCalleePro, OpGuardDynamicRange, OpGuardDynamicRangeLen, OpGuardNotAlias, OpUnboxStr, OpGuardStrLen, OpLoadStrByte, OpGuardMetaNewIndexInc, OpNewTableSmall, OpLoadArrClosure, OpGuardCalleeClosedInt:
 		return true
-	case OpLoadArrTable, OpGuardShape:
+	case OpLoadArrTable, OpGuardShape, OpLoadUniformClosureUV:
 		return !in.BCE
 	case OpGuardInnerPoll:
 		return in.ImmI != 0
@@ -3444,7 +3567,7 @@ func runBlockCSE(reg *LoopRegion) {
 				// Any memory store conservatively invalidates cached loads in this block
 				// because two Lua registers may alias the same backing Table at runtime.
 				clear(memSeen)
-			case OpLoadArrInt, OpLoadArrFloat, OpLoadArrGenericFloat, OpLoadArrBool, OpLoadArrTable,
+			case OpLoadArrInt, OpLoadArrFloat, OpLoadArrGenericFloat, OpLoadArrBool, OpLoadArrTable, OpLoadArrClosure, OpLoadUniformClosureUV,
 				OpLoadSlotFloat, OpLoadSlotNumFloat, OpLoadSlotInt, OpLoadSlotTable, OpGuardValArr, OpGuardMetaIndexLeaf, OpLoadProtoField:
 				k := cseKey{op: in.Op, typ: in.Type, a0: in.Args[0], a1: in.Args[1], auxIdx: in.AuxIdx}
 				if prev, ok := memSeen[k]; ok {
@@ -5083,7 +5206,7 @@ func runBCE(reg *LoopRegion) {
 				continue
 			}
 			switch in.Op {
-			case OpLoadArrInt, OpLoadArrFloat, OpLoadArrGenericFloat, OpLoadArrBool, OpLoadArrTable,
+			case OpLoadArrInt, OpLoadArrFloat, OpLoadArrGenericFloat, OpLoadArrBool, OpLoadArrTable, OpLoadArrClosure, OpLoadUniformClosureUV,
 				OpStoreArrInt, OpStoreArrFlt, OpStoreArrGenericFlt, OpStoreArrBool, OpStoreArrTable:
 				arrV := in.Args[0]
 				idxV := in.Args[1]
@@ -5166,7 +5289,7 @@ func runBCE(reg *LoopRegion) {
 				continue
 			}
 			switch in.Op {
-			case OpLoadArrInt, OpLoadArrFloat, OpLoadArrBool, OpLoadArrTable,
+			case OpLoadArrInt, OpLoadArrFloat, OpLoadArrBool, OpLoadArrTable, OpLoadArrClosure,
 				OpStoreArrInt, OpStoreArrFlt, OpStoreArrBool, OpStoreArrTable:
 			default:
 				continue
@@ -5846,7 +5969,7 @@ func hasSideEffect(in *Inst) bool {
 		OpStoreSlotFloat, OpStoreSlotInt,
 		OpGuardRange, OpGuardMaskBound, OpGuardArrMinLen, OpGuardArrGenericAllFloat, OpGuardArrUniformShape, OpGuardIntLELen, OpGuardIntRange,
 		OpGuardInnerPoll, OpGuardDynamicRange, OpGuardDynamicRangeLen, OpGuardNotAlias,
-		OpGuardShape, OpLoadArrTable, OpGuardSlotTag, OpGuardSlotCalleePro,
+		OpGuardShape, OpLoadArrTable, OpLoadArrClosure, OpLoadUniformClosureUV, OpGuardSlotTag, OpGuardSlotCalleePro,
 		OpGuardUpvalSqrt, OpGuardUpvalAbs, OpGuardRegSqrt, OpGuardRegAbs,
 		OpGuardUpvalStrByte, OpGuardUpvalStrSub, OpGuardUpvalPCall, OpGuardTabUpPCall, OpGuardUpvalError,
 		OpGuardRegStrByte, OpGuardRegStrSub, OpGuardRegPCall, OpGuardRegError,

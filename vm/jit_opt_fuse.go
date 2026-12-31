@@ -231,7 +231,7 @@ func isInvariantPreheaderGuard(op ir.Op) bool {
 		ir.OpGuardMetaIndexLeaf, ir.OpLoadProtoField, ir.OpGuardMetaNewIndexInc,
 		ir.OpGuardProtoEpoch, ir.OpGuardICCalleeAbs,
 		ir.OpGuardCalleePro, ir.OpGuardCalleeClosedInt, ir.OpGuardCalleeUpvalArr,
-		ir.OpGuardArrUniformShape, ir.OpUnboxStr, ir.OpGuardStrLen,
+		ir.OpGuardArrUniformShape, ir.OpGuardArrUniformClosure, ir.OpUnboxStr, ir.OpGuardStrLen,
 		ir.OpGuardUpvalInt, ir.OpGuardUpvalFlt, ir.OpGuardUpvalSqrt, ir.OpGuardUpvalAbs,
 		ir.OpGuardRegSqrt, ir.OpGuardRegAbs,
 		ir.OpGuardRegStrByte, ir.OpGuardUpvalStrByte, ir.OpGuardRegStrSub, ir.OpGuardUpvalStrSub,
@@ -240,4 +240,17 @@ func isInvariantPreheaderGuard(op ir.Op) bool {
 		return true
 	}
 	return false
+}
+
+// mersenneModShift reports whether k == (1<<s)-1 for s in [2, 30], returning s.
+// For any x in [0, (1<<(2*s))-2], x % k == r - (r >= k ? k : 0) where r = (x & k) + (x >> s).
+func mersenneModShift(k int64) (uint8, bool) {
+	if k < 3 || k >= (1<<30) || (k&(k+1)) != 0 {
+		return 0, false
+	}
+	var s uint8
+	for v := k + 1; v > 1; v >>= 1 {
+		s++
+	}
+	return s, s >= 2 && s <= 30
 }

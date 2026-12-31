@@ -781,6 +781,114 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 					aborted = true
 					break
 				}
+				if (bop == bytecode.OP_GETTABLE || bop == bytecode.OP_GETI) && uint8(bw.A()) == cur &&
+					(w.C() == 2 || w.C() == 1) && w.B() >= 1 && cur == a {
+					tCur := uint8(bw.B())
+					var arrVal Value
+					tFound := false
+					for tb := back - 1; tb >= cand.BodyPC; tb-- {
+						tbw := p.Code[tb]
+						tbop := tbw.Op()
+						if tbop == bytecode.OP_GETUPVAL && uint8(tbw.A()) == tCur {
+							if tbw.B() < len(upvalVals) {
+								arrVal = upvalVals[tbw.B()]
+								tFound = true
+							}
+							break
+						}
+						if tbop == bytecode.OP_MOVE && uint8(tbw.A()) == tCur {
+							tCur = uint8(tbw.B())
+							continue
+						}
+						switch tbop {
+						case bytecode.OP_SETI, bytecode.OP_SETTABLE, bytecode.OP_SETFIELD,
+							bytecode.OP_EQ, bytecode.OP_LT, bytecode.OP_LE, bytecode.OP_EQK, bytecode.OP_EQI,
+							bytecode.OP_LTI, bytecode.OP_LEI, bytecode.OP_GTI, bytecode.OP_GEI,
+							bytecode.OP_TEST, bytecode.OP_JMP:
+						default:
+							if uint8(tbw.A()) == tCur {
+								tFound = true
+								tb = cand.BodyPC - 1
+							}
+						}
+					}
+					if !tFound && regs != nil && int(tCur) < int(bp.maxStack) {
+						arrVal = regs[tCur]
+					}
+					if arrVal.IsTable() {
+						if arrT := s.asTable(arrVal); arrT != nil && arrT.arrKind == arrGeneric &&
+							arrT.arrLen > 0 && arrT.arrRef != arena.NullRef {
+							nScan := int(arrT.arrLen)
+							if nScan > 32 {
+								nScan = 32
+							}
+							var ccl0 *Closure
+							allSame := true
+							for k := 0; k < nScan; k++ {
+								ev := *arrT.arrValPtr(s.arena, uint64(k))
+								if !ev.IsClosure() {
+									allSame = false
+									break
+								}
+								ec := s.asClosure(ev)
+								if ec == nil {
+									allSame = false
+									break
+								}
+								if k == 0 {
+									ccl0 = ec
+								} else if ec.protoIdx != ccl0.protoIdx || ec.nUpvals != ccl0.nUpvals {
+									allSame = false
+									break
+								}
+							}
+							if allSame && ccl0 != nil && ccl0.nUpvals <= 2 {
+								if cbp := s.boundProtoOf(ccl0); cbp != nil && cbp.proto != nil && !cbp.isVararg && int(cbp.numParams) <= 3 {
+									var uvKinds []ir.CalleeUpvalKind
+									uvOK := true
+									if ccl0.nUpvals > 0 {
+										uvKinds = make([]ir.CalleeUpvalKind, ccl0.nUpvals)
+										for ui := range int(ccl0.nUpvals) {
+											uvKinds[ui] = ir.CalleeUpvalClosedInt
+										}
+										for k := 0; k < nScan && uvOK; k++ {
+											ec := s.asClosure(*arrT.arrValPtr(s.arena, uint64(k)))
+											if ec == nil || ec.upvalsRef == arena.NullRef {
+												uvOK = false
+												break
+											}
+											for ui := range int(ccl0.nUpvals) {
+												uv := s.closureUpval(ec, ui)
+												if uv == nil || !uv.get(s).IsInt() {
+													uvOK = false
+													break
+												}
+											}
+										}
+									}
+									if uvOK {
+										if fb.InlineCalls == nil {
+											fb.InlineCalls = make(map[int]*ir.InlineTarget, 4)
+										}
+										fb.InlineCalls[pc] = &ir.InlineTarget{
+											ProtoIdx:            ccl0.protoIdx,
+											Proto:               cbp.proto,
+											NumParams:           int(cbp.numParams),
+											FromArrTable:        true,
+											UniformClosureSmall: arrT.arrLen <= 32,
+											GetTablePC:          back,
+											UpvalKinds:          uvKinds,
+										}
+										aborted = true
+										break
+									}
+								}
+							}
+						}
+					}
+					aborted = true
+					break
+				}
 				if bop == bytecode.OP_MOVE && uint8(bw.A()) == cur {
 					cur = uint8(bw.B())
 					continue

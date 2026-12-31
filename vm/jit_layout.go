@@ -112,6 +112,8 @@ type jitExecCtx struct {
 	optInitRem  int64      // initial remaining trip count when HasNumFloatInit skips materialize on iter-1 deopt
 	optVecTmp   uint64     // dedicated 8-byte scratch slot for SIMD vector loops (e.g. AMD64 pair counter save)
 	optSpill    [32]uint64 // pointer-free scratch spill slots for Tier-2 optimizing loop IR
+	optUVCache0 [32]int64  // preheader-cached closed/open int64 upval[0] for small read-only closure arrays
+	optUVCache1 [32]int64  // preheader-cached closed/open int64 upval[1] for small read-only closure arrays
 	// Advisory only. A body guard miss on an invariant receiver can persist
 	// for every subsequent iteration. Avoid repeating the same OSR attempt
 	// until FORPREP. A different frame may overwrite this hint or share the
@@ -191,6 +193,8 @@ const (
 	jitCtxOptInitRem  = int32(unsafe.Offsetof(jitExecCtx{}.optInitRem))
 	jitCtxOptVecTmp   = int32(unsafe.Offsetof(jitExecCtx{}.optVecTmp))
 	jitCtxOptSpill    = int32(unsafe.Offsetof(jitExecCtx{}.optSpill))
+	jitCtxOptUVCache0 = int32(unsafe.Offsetof(jitExecCtx{}.optUVCache0))
+	jitCtxOptUVCache1 = int32(unsafe.Offsetof(jitExecCtx{}.optUVCache1))
 
 	// Value layout
 	jitValSize = int32(unsafe.Sizeof(Value{}))
