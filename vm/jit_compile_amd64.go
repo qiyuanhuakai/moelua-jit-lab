@@ -4121,6 +4121,7 @@ func (c *x64Baseline) emitGetField(ipc int, w bytecode.Instruction, isSelf bool)
 
 	lPoly := c.a.NewLabel()
 	lProto := c.a.NewLabel()
+	lDictEnv := c.a.NewLabel()
 	lStore := c.a.NewLabel()
 	lStoreNoReuse := lStore
 	if reuseOut {
@@ -4198,6 +4199,8 @@ func (c *x64Baseline) emitGetField(ipc int, w bytecode.Instruction, isSelf bool)
 
 		c.deferred = append(c.deferred, func() {
 			c.a.Bind(lNotProto)
+			c.a.CMPLImm(amd64.RCX, int32(icEnvSlot))
+			c.a.JCC(amd64.E, lDictEnv)
 			c.a.CMPLImm(amd64.RCX, int32(icMetaIndex))
 			c.a.JCC(amd64.NE, lPoly)
 			if !c.needMetaIdx {
@@ -4217,6 +4220,36 @@ func (c *x64Baseline) emitGetField(ipc int, w bytecode.Instruction, isSelf bool)
 	c.a.JCC(amd64.E, lDict)
 	c.deferred = append(c.deferred, func() {
 		c.a.Bind(lDict)
+		lDictSlow := c.a.NewLabel()
+		c.a.CMPBMemImm(amd64.BaseDisp(amd64.R8, jitICKind), uint8(icEnvSlot))
+		c.a.JCC(amd64.NE, lDictSlow)
+		c.a.Bind(lDictEnv)
+		c.a.MOVLLoad(amd64.R9, amd64.BaseDisp(amd64.R8, jitICHolderRef))
+		c.a.MOVLLoad(amd64.R10, amd64.BaseDisp(amd64.RSI, jitTblSelf))
+		c.a.CMPL(amd64.R9, amd64.R10)
+		c.a.JCC(amd64.NE, lDictSlow)
+		c.a.MOVZXBL(amd64.R9, amd64.BaseDisp(amd64.RSI, jitTblFlags))
+		c.a.TESTQImm(amd64.R9, 1<<jitTblFlagHashBit)
+		c.a.JCC(amd64.E, lDictSlow)
+		c.a.MOVLLoad(amd64.R9, amd64.BaseDisp(amd64.RSI, jitTblStorageRef))
+		c.emitResolveSmall(amd64.R9, amd64.R9, amd64.R10) // *tableHash
+		c.a.MOVQLoad(amd64.R10, amd64.BaseDisp(amd64.R9, jitThashDictGen))
+		c.a.CMPQMem(amd64.R10, amd64.BaseDisp(amd64.R8, jitICEpoch))
+		c.a.JCC(amd64.NE, lDictSlow)
+		c.a.MOVLLoad(amd64.R9, amd64.BaseDisp(amd64.R9, jitThashNodesRef))
+		c.a.TESTL(amd64.R9, amd64.R9)
+		c.a.JCC(amd64.E, lDictSlow)
+		c.emitResolveFast(amd64.R9, amd64.R9, amd64.R10) // *hashNode[0]
+		c.a.MOVLLoad(amd64.R10, amd64.BaseDisp(amd64.R8, jitICSlot))
+		c.a.LEAQ(amd64.R10, amd64.Indexed(amd64.R10, amd64.R10, 4, 0)) // slot * 5
+		c.a.LEAQ(amd64.R9, amd64.Indexed(amd64.R9, amd64.R10, 8, 0))   // + slot * 40
+		c.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(amd64.R9, jitHNodeVal))
+		c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(amd64.R9, jitHNodeVal+8))
+		c.a.CMPQImm(amd64.RDX, int32(tagNil))
+		c.a.JCC(amd64.NE, lStoreNoReuse)
+		c.a.CMPLMemImm(amd64.BaseDisp(amd64.RSI, jitTblMetaRef), 0)
+		c.a.JCC(amd64.E, lStoreNoReuse)
+		c.a.Bind(lDictSlow)
 		c.a.MOVImm32(amd64.RDI, uint32(w.C()))
 		c.loadExtraHelper(amd64.R11, jitCtxHelperGetFieldDict)
 		c.a.CALLReg(amd64.R11)

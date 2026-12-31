@@ -447,6 +447,57 @@ return total .. "|" .. holder.ref.v .. "|" .. niHits .. "|" .. tostring(mu.x)
 	assertTableICParity(t, code)
 }
 
+func TestJITGetFieldDictEnvSlotParity(t *testing.T) {
+	code := `
+-- 1. Dict-mode stdlib tables (string, math) hot GETFIELD + native call hints.
+local s = string.rep("AbCd/123/", 400)
+local acc = 0
+for i = 1, #s - 1 do
+  local a = string.byte(string.sub(s, i, i))
+  local b = string.byte(s, i + 1)
+  acc = acc + math.floor((a * 3 + b) / 4)
+end
+
+-- 2. User dict table (forced into dict mode via long key): in-place update, rehash, nil + setmetatable AFTER warm!
+local d = {}
+d[string.rep("long_key_", 10)] = 1
+d.x = 10
+d.y = 20
+local function getX(t) return t.x end
+local sumD = 0
+for i = 1, 2000 do
+  sumD = sumD + getX(d)
+  if i == 500 then d.x = 30 end
+  if i == 1000 then
+    -- Trigger rehash / dictGen bump.
+    for k = 1, 64 do d["k" .. k] = k end
+    d.x = 40
+  end
+  if i == 1500 then
+    -- Attach __index metatable AFTER icEnvSlot was warmed with noMeta, then delete d.x!
+    setmetatable(d, { __index = function(_, k) return k == "x" and 77 or 0 end })
+    d.x = nil
+  end
+end
+
+-- 3. Dict-mode OP_SELF + method replacement.
+local obj = {}
+obj[string.rep("force_dict_", 8)] = true
+obj.v = 7
+function obj:calc(k) return self.v + k end
+local sumSelf = 0
+for i = 1, 1000 do
+  sumSelf = sumSelf + obj:calc(i % 5)
+  if i == 500 then
+    function obj:calc(k) return self.v * 2 + k end
+  end
+end
+
+return acc .. "|" .. sumD .. "|" .. sumSelf
+`
+	assertTableICParity(t, code)
+}
+
 func TestJITTableICStateSize(t *testing.T) {
 	if sz := unsafe.Sizeof(vm.State{}); sz > 880 {
 		t.Fatalf("sizeof(vm.State) = %d > 880", sz)

@@ -1235,6 +1235,22 @@ func (s *State) getFieldSlow(th *Thread, ev *frameEnv, ipc int, w bytecode.Instr
 					return false, nil
 				}
 			}
+		} else if OptimizeEnabled && uint(ipc) < uint(len(ev.bp.icSlots)) && key.IsShort() {
+			if slot, ok := t.hashFindStrSlot(s, key); ok {
+				v := s.tableHashValAt(t, slot)
+				if !v.IsNil() {
+					ic := icAt(ev.bp.ic, ev.bp.icSlots[ipc])
+					if ic.polyRef == arena.NullRef {
+						ic.setEnvSlotFor(s, t, int32(slot), !t.hasMeta())
+					}
+					regs[a] = v
+					return false, nil
+				}
+				if !t.hasMeta() {
+					regs[a] = v
+					return false, nil
+				}
+			}
 		}
 		v := t.RawGetStr(s, key)
 		if !v.IsNil() || !t.hasMeta() {

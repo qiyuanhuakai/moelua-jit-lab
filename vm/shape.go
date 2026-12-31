@@ -1200,6 +1200,18 @@ func (ic *ICEntry) setTabUpFast(s *State, t *Table, val Value) bool {
 }
 
 func (ic *ICEntry) getFieldFast(a *arena.Arena, t *Table, protoEpoch uint64) (Value, bool) {
+	if ic.kind == icEnvSlot {
+		if ic.holderRef == t.self && t.hasHash() {
+			h := arena.AsSmall[tableHash](a, t.storageRef)
+			if ic.epoch == h.dictGen && h.nodesRef != arena.NullRef {
+				v := (*hashNode)(unsafe.Add(a.PtrFast(h.nodesRef), uintptr(ic.slot)*unsafe.Sizeof(hashNode{}))).val
+				if !v.IsNil() || !t.hasMeta() {
+					return v, true
+				}
+			}
+		}
+		return NilValue(), false
+	}
 	if t.shapeRef == ic.shapeRef {
 		if ic.kind == icOwnSlot {
 			v := t.slotAt(a, int(ic.slot))

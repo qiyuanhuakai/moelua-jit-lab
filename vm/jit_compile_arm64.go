@@ -3982,6 +3982,7 @@ func (c *a64Baseline) emitGetField(ipc int, w bytecode.Instruction, isSelf bool)
 
 	lPoly := c.a.NewLabel()
 	lProto := c.a.NewLabel()
+	lDictEnv := c.a.NewLabel()
 	lStore := c.a.NewLabel()
 	lStoreNoReuse := lStore
 	if reuseOut {
@@ -4061,6 +4062,8 @@ func (c *a64Baseline) emitGetField(ipc int, w bytecode.Instruction, isSelf bool)
 
 		c.deferred = append(c.deferred, func() {
 			c.a.Bind(lNotProto)
+			c.a.CMPImm(arm64.X5, uint32(icEnvSlot))
+			c.a.BCond(arm64.EQ, lDictEnv)
 			c.a.CMPImm(arm64.X5, uint32(icMetaIndex))
 			c.a.BCond(arm64.NE, lPoly)
 			if !c.needMetaIdx {
@@ -4079,6 +4082,36 @@ func (c *a64Baseline) emitGetField(ipc int, w bytecode.Instruction, isSelf bool)
 	c.a.CBZ(arm64.X3, lDict)
 	c.deferred = append(c.deferred, func() {
 		c.a.Bind(lDict)
+		lDictSlow := c.a.NewLabel()
+		c.a.LDRB(arm64.X5, arm64.X4, jitICKind)
+		c.a.CMPImm(arm64.X5, uint32(icEnvSlot))
+		c.a.BCond(arm64.NE, lDictSlow)
+		c.a.Bind(lDictEnv)
+		c.a.LDRW(arm64.X5, arm64.X4, jitICHolderRef)
+		c.a.LDRW(arm64.X6, arm64.X2, jitTblSelf)
+		c.a.CMPW(arm64.X5, arm64.X6)
+		c.a.BCond(arm64.NE, lDictSlow)
+		c.a.LDRB(arm64.X5, arm64.X2, jitTblFlags)
+		c.a.TSTImm(arm64.X5, uint64(1)<<jitTblFlagHashBit)
+		c.a.BCond(arm64.EQ, lDictSlow)
+		c.a.LDRW(arm64.X5, arm64.X2, jitTblStorageRef)
+		c.emitResolveSmall(arm64.X5, arm64.X5, arm64.X6) // *tableHash
+		c.a.LDR(arm64.X6, arm64.X5, jitThashDictGen)
+		c.a.LDR(arm64.X7, arm64.X4, jitICEpoch)
+		c.a.CMP(arm64.X6, arm64.X7)
+		c.a.BCond(arm64.NE, lDictSlow)
+		c.a.LDRW(arm64.X5, arm64.X5, jitThashNodesRef)
+		c.a.CBZ(arm64.X5, lDictSlow)
+		c.emitResolveFast(arm64.X5, arm64.X5, arm64.X6) // *hashNode[0]
+		c.a.LDRW(arm64.X6, arm64.X4, jitICSlot)
+		c.a.ADDShift(arm64.X6, arm64.X6, arm64.X6, arm64.ShiftLSL, 2) // slot * 5
+		c.a.ADDShift(arm64.X5, arm64.X5, arm64.X6, arm64.ShiftLSL, 3) // + slot * 40
+		c.a.LDP(arm64.X0, arm64.X1, arm64.X5, jitHNodeVal)
+		c.a.CMPImm(arm64.X1, uint32(tagNil))
+		c.a.BCond(arm64.NE, lStoreNoReuse)
+		c.a.LDRW(arm64.X6, arm64.X2, jitTblMetaRef)
+		c.a.CBZ(arm64.X6, lStoreNoReuse)
+		c.a.Bind(lDictSlow)
 		c.a.MOVImm32(arm64.X3, uint32(w.C()))
 		c.loadExtraHelper(arm64.X16, jitCtxHelperGetFieldDict)
 		c.a.BLR(arm64.X16)
