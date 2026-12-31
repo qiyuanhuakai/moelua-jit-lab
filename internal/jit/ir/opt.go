@@ -65,6 +65,10 @@ func OptimizeRegionWithConfig(reg *LoopRegion, algFlags AlgFlags, algSink *AlgRe
 			elimDeadLoopVars(reg)
 			runDCE(reg)
 		}
+		if hoistInnerWhileInvariantSlots(reg) {
+			elimDeadLoopVars(reg)
+			runDCE(reg)
+		}
 		detectBinarySearchInnerWhile(reg)
 		detectSeqAppend(reg)
 		runInnerForUnroll2(reg)
@@ -991,6 +995,252 @@ func detectBinarySearchInnerWhile(reg *LoopRegion) {
 			}
 		}
 	}
+}
+
+// hoistInnerWhileInvariantSlots hoists BCE=true OpGuardShape (slotsBase resolve)
+// and read-only BCE=true OpLoadSlotFloat/OpLoadSlotInt on an inner-loop-invariant
+// TTable LoopVar (written once in block 0, never written elsewhere) out of
+// InnerWhileHeadBlk into block 0 via synthetic ZeroInit LoopVars.
+// Eliminates repeated slots pointer resolution and read-only field reloads
+// (e.g. i_body.x/y/z/mass in NBody) across the inner j loop.
+func hoistInnerWhileInvariantSlots(reg *LoopRegion) bool {
+	if reg == nil || !reg.HasInnerWhile || reg.PreciseDeopt || len(reg.Blocks) < 3 {
+		return false
+	}
+	hbID := reg.InnerWhileHeadBlk
+	if hbID <= 0 || hbID >= len(reg.Blocks) {
+		return false
+	}
+	b0 := reg.Blocks[0]
+	hb := reg.Blocks[hbID]
+	if b0 == nil || hb == nil {
+		return false
+	}
+	// Collect all slot indices written anywhere in the region.
+	writtenSlots := make(map[int32]bool, 8)
+	for _, blk := range reg.Blocks {
+		if blk == nil {
+			continue
+		}
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			if !in.Dead && (in.Op == OpStoreSlotFloat || in.Op == OpStoreSlotInt) {
+				writtenSlots[in.AuxIdx] = true
+			}
+		}
+	}
+	// Find TTable LoopVars written strictly once in b0 and never in any other block.
+	b0SetVal := make(map[int32]ValID, 4)
+	b0SetCount := make(map[int32]int, 4)
+	otherWritten := make(map[int32]bool, 4)
+	for bi, blk := range reg.Blocks {
+		if blk == nil {
+			continue
+		}
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			if in.Dead || in.Op != OpSetVar || in.NumArgs != 1 {
+				continue
+			}
+			if bi == 0 {
+				b0SetCount[in.AuxIdx]++
+				b0SetVal[in.AuxIdx] = in.Args[0]
+			} else {
+				otherWritten[in.AuxIdx] = true
+			}
+		}
+	}
+	// Map hb OpGetVar -> varIdx and find BCE=true OpGuardShape on an invariant TTable var.
+	hbGetVar := make(map[ValID]int32, 8)
+	for i := range hb.Insts {
+		in := &hb.Insts[i]
+		if !in.Dead && in.Op == OpGetVar {
+			hbGetVar[in.ID] = in.AuxIdx
+		}
+	}
+	// Count existing FP LoopVars so we don't overflow the 12 FP register budget.
+	fpVars := 0
+	for _, lv := range reg.Vars {
+		if lv.Type == TFloat {
+			fpVars++
+		}
+	}
+	const maxHoistFP = 5
+	hoistedFP := 0
+	changed := false
+	remap := make(map[ValID]ValID, 8)
+
+	for i := range hb.Insts {
+		gs := &hb.Insts[i]
+		if gs.Dead || gs.Op != OpGuardShape || !gs.BCE || gs.NumArgs != 1 {
+			continue
+		}
+		tv, ok := hbGetVar[gs.Args[0]]
+		if !ok || tv < 0 || int(tv) >= len(reg.Vars) || reg.Vars[tv].Type != TTable {
+			continue
+		}
+		if b0SetCount[tv] != 1 || otherWritten[tv] {
+			continue
+		}
+		tblVal := b0SetVal[tv]
+		if tblVal == NoVal {
+			continue
+		}
+		// Ensure gs.ID is only used inside hb (safe to replace with OpGetVar in hb).
+		usedOutsideHB := false
+		for bi, blk := range reg.Blocks {
+			if blk == nil || bi == hbID {
+				continue
+			}
+			if blk.Term.CondVal == gs.ID {
+				usedOutsideHB = true
+				break
+			}
+			for j := range blk.Insts {
+				in := &blk.Insts[j]
+				if in.Dead {
+					continue
+				}
+				for a := uint8(0); a < in.NumArgs; a++ {
+					if in.Args[a] == gs.ID {
+						usedOutsideHB = true
+						break
+					}
+				}
+				if usedOutsideHB {
+					break
+				}
+			}
+			if usedOutsideHB {
+				break
+			}
+		}
+		if usedOutsideHB {
+			continue
+		}
+		// Emit hoisted OpGuardShape in b0 and store into a synthetic TTable LoopVar.
+		zeroI := reg.newVal()
+		reg.Preheader = append(reg.Preheader, Inst{
+			ID:       zeroI,
+			Op:       OpConstInt,
+			Type:     TInt,
+			ImmI:     0,
+			UpvalIdx: -1,
+		})
+		hoistGS := *gs
+		hoistGS.ID = reg.newVal()
+		hoistGS.Args = [3]ValID{tblVal, NoVal, NoVal}
+		hoistGS.DeoptPC = b0.Term.DeoptPC
+		b0.Insts = append(b0.Insts, hoistGS)
+
+		slotsVarIdx := int32(len(reg.Vars))
+		reg.Vars = append(reg.Vars, LoopVar{
+			Type:      TTable,
+			InitVal:   zeroI,
+			LiveOut:   false,
+			Written:   true,
+			ZeroInit:  true,
+			Synthetic: true,
+		})
+		b0.Insts = append(b0.Insts, Inst{
+			ID:       reg.newVal(),
+			Op:       OpSetVar,
+			Type:     TTable,
+			Args:     [3]ValID{hoistGS.ID, NoVal, NoVal},
+			NumArgs:  1,
+			AuxIdx:   slotsVarIdx,
+			UpvalIdx: -1,
+			DeoptPC:  b0.Term.DeoptPC,
+		})
+
+		// Hoist read-only BCE=true OpLoadSlotFloat / OpLoadSlotInt using gs.ID in hb.
+		type slotKey struct {
+			op   Op
+			slot int32
+		}
+		hoistedSlotVar := make(map[slotKey]int32, 4)
+		for j := i + 1; j < len(hb.Insts); j++ {
+			ld := &hb.Insts[j]
+			if ld.Dead || !ld.BCE || ld.NumArgs != 1 || ld.Args[0] != gs.ID {
+				continue
+			}
+			if ld.Op != OpLoadSlotFloat && ld.Op != OpLoadSlotInt {
+				continue
+			}
+			if writtenSlots[ld.AuxIdx] {
+				continue
+			}
+			sk := slotKey{op: ld.Op, slot: ld.AuxIdx}
+			varIdx, exists := hoistedSlotVar[sk]
+			if !exists {
+				if ld.Op == OpLoadSlotFloat && (hoistedFP >= maxHoistFP || fpVars+hoistedFP >= 11) {
+					continue
+				}
+				hoistLD := *ld
+				hoistLD.ID = reg.newVal()
+				hoistLD.Args = [3]ValID{hoistGS.ID, NoVal, NoVal}
+				hoistLD.DeoptPC = b0.Term.DeoptPC
+				b0.Insts = append(b0.Insts, hoistLD)
+
+				var initV ValID
+				var vType Type
+				if ld.Op == OpLoadSlotFloat {
+					vType = TFloat
+					initV = reg.newVal()
+					reg.Preheader = append(reg.Preheader, Inst{
+						ID:       initV,
+						Op:       OpConstFloat,
+						Type:     TFloat,
+						ImmU:     0,
+						UpvalIdx: -1,
+					})
+					hoistedFP++
+				} else {
+					vType = TInt
+					initV = zeroI
+				}
+				varIdx = int32(len(reg.Vars))
+				reg.Vars = append(reg.Vars, LoopVar{
+					Type:      vType,
+					InitVal:   initV,
+					LiveOut:   false,
+					Written:   true,
+					ZeroInit:  true,
+					Synthetic: true,
+				})
+				b0.Insts = append(b0.Insts, Inst{
+					ID:       reg.newVal(),
+					Op:       OpSetVar,
+					Type:     vType,
+					Args:     [3]ValID{hoistLD.ID, NoVal, NoVal},
+					NumArgs:  1,
+					AuxIdx:   varIdx,
+					UpvalIdx: -1,
+					DeoptPC:  b0.Term.DeoptPC,
+				})
+				hoistedSlotVar[sk] = varIdx
+			}
+			// Replace ld in place with OpGetVar(varIdx).
+			ld.Op = OpGetVar
+			ld.Args = [3]ValID{NoVal, NoVal, NoVal}
+			ld.NumArgs = 0
+			ld.AuxIdx = varIdx
+			ld.BCE = false
+		}
+
+		// Replace gs in place with OpGetVar(slotsVarIdx).
+		gs.Op = OpGetVar
+		gs.Type = TTable
+		gs.Args = [3]ValID{NoVal, NoVal, NoVal}
+		gs.NumArgs = 0
+		gs.AuxIdx = slotsVarIdx
+		gs.BCE = false
+		changed = true
+	}
+	if len(remap) > 0 {
+		applyRemap(reg, remap)
+	}
+	return changed
 }
 
 // detectInnerRowSOR recognizes `v[x] = om4*((vp[x]+vn[x])+(v[x-1]+v[x+1])) + om1*v[x]`
@@ -3320,6 +3570,7 @@ func runUniformShapeBCE(reg *LoopRegion) {
 	var slotMask uint64
 	sawFloat, sawInt := false, false
 	var slotLoads []*Inst
+	var slotStores []*Inst
 	for _, blk := range reg.Blocks {
 		for i := range blk.Insts {
 			in := &blk.Insts[i]
@@ -3342,6 +3593,7 @@ func runUniformShapeBCE(reg *LoopRegion) {
 				}
 				sawFloat = true
 				slotMask |= 1 << uint(in.AuxIdx)
+				slotStores = append(slotStores, in)
 			case OpLoadSlotInt:
 				if shapeObjs[in.Args[0]] {
 					if in.AuxIdx < 0 || in.AuxIdx >= 64 || sawFloat {
@@ -3357,6 +3609,7 @@ func runUniformShapeBCE(reg *LoopRegion) {
 				}
 				sawInt = true
 				slotMask |= 1 << uint(in.AuxIdx)
+				slotStores = append(slotStores, in)
 			case OpLoadSlotNumFloat, OpLoadSlotTable, OpGuardSlotTag:
 				if shapeObjs[in.Args[0]] {
 					return
@@ -3407,6 +3660,9 @@ func runUniformShapeBCE(reg *LoopRegion) {
 	}
 	for _, sl := range slotLoads {
 		sl.BCE = true
+	}
+	for _, ss := range slotStores {
+		ss.BCE = true
 	}
 }
 
@@ -4210,8 +4466,16 @@ func runBlockCSE(reg *LoopRegion) {
 				}
 			case OpStoreClosedInt:
 				closedIntVal[in.Args[0]] = in.Args[1]
-			case OpStoreArrInt, OpStoreArrFlt, OpStoreArrGenericFlt, OpStoreArrBool, OpStoreArrTable, OpStoreSlotFloat, OpStoreSlotInt, OpGuardMetaNewIndexInc:
-				// Any memory store conservatively invalidates cached loads in this block
+			case OpStoreSlotFloat, OpStoreSlotInt:
+				// A slot store on slot AuxIdx cannot alias array storage or any other slot index.
+				for k := range memSeen {
+					if k.op == OpGuardMetaIndexLeaf ||
+						((k.op == OpLoadSlotFloat || k.op == OpLoadSlotNumFloat || k.op == OpLoadSlotInt || k.op == OpLoadSlotTable) && k.auxIdx == in.AuxIdx) {
+						delete(memSeen, k)
+					}
+				}
+			case OpStoreArrInt, OpStoreArrFlt, OpStoreArrGenericFlt, OpStoreArrBool, OpStoreArrTable, OpGuardMetaNewIndexInc:
+				// Any array/meta store conservatively invalidates cached loads in this block
 				// because two Lua registers may alias the same backing Table at runtime.
 				clear(memSeen)
 			case OpLoadArrInt, OpLoadArrFloat, OpLoadArrGenericFloat, OpLoadArrBool, OpLoadArrTable, OpLoadArrClosure, OpLoadUniformClosureUV,

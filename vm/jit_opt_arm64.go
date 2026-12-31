@@ -1844,25 +1844,24 @@ func (e *a64OptEmit) emitPreheader(defaultFail arm64.Label) {
 			e.a.CMP(arm64.X13, arm64.X14)
 			e.a.BCond(arm64.LO, lUCLoop)
 		case ir.OpGuardArrUniformShape:
-			if e.alloc.UsedSpills > 30 {
-				e.a.B(fail)
-				continue
-			}
 			lenR := e.loadG(e.alloc.LenLoc[in.Args[0]], arm64.X13)
-			e.a.CBZ(lenR, fail)
+			if lenR != arm64.X13 {
+				e.a.MOV(arm64.X13, lenR)
+			}
+			e.a.CBZ(arm64.X13, fail)
 			if in.ImmI2 > 0 {
 				e.a.MOVImm64(arm64.X14, uint64(in.ImmI2))
-				e.a.CMP(lenR, arm64.X14)
+				e.a.CMP(arm64.X13, arm64.X14)
 				e.a.BCond(arm64.HI, fail)
 			}
-			e.a.STR(lenR, a64Ctx, jitCtxOptSpill+31*8)
 			baseR := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
-			e.a.STR(baseR, a64Ctx, jitCtxOptSpill+30*8)
+			if baseR != arm64.X12 {
+				e.a.MOV(arm64.X12, baseR)
+			}
 			lLoop := e.a.NewLabel()
 			lExt := e.a.NewLabel()
 			lSlots := e.a.NewLabel()
 			e.a.Bind(lLoop)
-			e.a.LDR(arm64.X12, a64Ctx, jitCtxOptSpill+30*8)
 			e.a.LDP(arm64.X14, arm64.X15, arm64.X12, 0)
 			e.a.CMPImm(arm64.X15, uint32(tagTable))
 			e.a.BCond(arm64.NE, fail)
@@ -1907,12 +1906,8 @@ func (e *a64OptEmit) emitPreheader(defaultFail arm64.Label) {
 					mask &^= 1 << uint(s)
 				}
 			}
-			e.a.LDR(arm64.X12, a64Ctx, jitCtxOptSpill+30*8)
 			e.a.ADDImm(arm64.X12, arm64.X12, 16)
-			e.a.STR(arm64.X12, a64Ctx, jitCtxOptSpill+30*8)
-			e.a.LDR(arm64.X13, a64Ctx, jitCtxOptSpill+31*8)
 			e.a.SUBSImm(arm64.X13, arm64.X13, 1)
-			e.a.STR(arm64.X13, a64Ctx, jitCtxOptSpill+31*8)
 			e.a.BCond(arm64.NE, lLoop)
 		case ir.OpGuardProtoEpoch:
 			e.a.LDR(arm64.X12, a64Ctx, jitCtxProtoEpoch)
@@ -3737,6 +3732,12 @@ func (e *a64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 		case ir.OpLoadSlotFloat:
 			baseR := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
 			off := in.AuxIdx * 16
+			d := e.dstF(loc, arm64.D24)
+			if in.BCE && off <= 32760 {
+				e.a.LDRD(d, baseR, off)
+				e.storeF(loc, d)
+				continue
+			}
 			if off <= 504 {
 				e.a.LDP(arm64.X13, arm64.X14, baseR, off)
 			} else {
@@ -3748,7 +3749,6 @@ func (e *a64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 				e.a.CMPImm(arm64.X14, uint32(tagFloat))
 				e.a.BCond(arm64.NE, e.deopt)
 			}
-			d := e.dstF(loc, arm64.D24)
 			e.a.FMOVToF(d, arm64.X13)
 			e.storeF(loc, d)
 
@@ -3848,9 +3848,13 @@ func (e *a64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 		case ir.OpStoreSlotFloat:
 			baseR := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
 			valF := e.loadF(e.alloc.ValLoc[in.Args[1]], arm64.D24)
+			off := in.AuxIdx * 16
+			if in.BCE && off <= 32760 {
+				e.a.STRD(valF, baseR, off)
+				continue
+			}
 			e.a.FMOVToG(arm64.X13, valF)
 			e.a.MOVZ(arm64.X14, uint16(tagFloat), 0)
-			off := in.AuxIdx * 16
 			if off <= 504 {
 				e.a.STP(arm64.X13, arm64.X14, baseR, off)
 			} else {
@@ -3862,6 +3866,10 @@ func (e *a64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 			baseR := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
 			valR := e.loadG(e.alloc.ValLoc[in.Args[1]], arm64.X13)
 			off := in.AuxIdx * 16
+			if in.BCE && off <= 32760 {
+				e.a.STR(valR, baseR, off)
+				continue
+			}
 			if off <= 504 {
 				e.a.STP(valR, arm64.XZR, baseR, off)
 			} else {

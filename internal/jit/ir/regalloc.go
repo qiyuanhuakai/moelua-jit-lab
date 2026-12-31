@@ -921,9 +921,10 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 						}
 					}
 				}
-				// 2. Dead-input GPR reuse for OpCmpI: both AMD64 and ARM64 read both operands
-				//    before writing the boolean result, so reusing a dying input GPR avoids spills.
-				if in.Op == OpCmpI {
+				// 2. Dead-input GPR reuse for ops that read all operands before writing loc
+				//    (OpCmpI, OpGuardShape, unary shifts/addimm): reusing a dying input GPR avoids spills.
+				switch in.Op {
+				case OpCmpI, OpGuardShape, OpAddIImm, OpSarI, OpShrI, OpShlI, OpNegI, OpBNotI:
 					reused := false
 					for k := uint8(0); k < in.NumArgs; k++ {
 						a := in.Args[k]
