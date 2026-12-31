@@ -127,25 +127,25 @@ func getJITExtraHelpers() (jitTrampHelpers, bool) {
 			metaNewLbl:  a.NewLabel(),
 		}
 
-		tblSetOOBOff := a.Len()
+		extraTblSetOOBOff := a.Len()
 		tc.emitTblSetOOBHelper()
 
-		metaIdxOff := a.Len()
+		extraMetaIdxOff := a.Len()
 		tc.emitMetaFieldHelper(false)
 
-		metaNewOff := a.Len()
+		extraMetaNewOff := a.Len()
 		tc.emitMetaFieldHelper(true)
 
-		newTblSmallOff := a.Len()
+		extraNewTblSmallOff := a.Len()
 		tc.emitNewTblSmallHelper()
 
-		newTblBufOff := a.Len()
+		extraNewTblBufOff := a.Len()
 		tc.emitNewTblBufHelper()
 
-		callSetMetaOff := a.Len()
+		extraCallSetMetaOff := a.Len()
 		tc.emitCallSetMetaHelper()
 
-		getFieldDictOff := a.Len()
+		extraGetFieldDictOff := a.Len()
 		tc.emitGetFieldDictHelper()
 
 		code, err := a.Finish()
@@ -159,13 +159,13 @@ func getJITExtraHelpers() (jitTrampHelpers, bool) {
 		base := reg.Addr()
 		x64ExtraHelpersRegion = reg
 		x64ExtraHelpers = jitTrampHelpers{
-			tblSetOOB:    base + uintptr(tblSetOOBOff),
-			metaIdx:      base + uintptr(metaIdxOff),
-			metaNew:      base + uintptr(metaNewOff),
-			newTblSmall:  base + uintptr(newTblSmallOff),
-			newTblBuf:    base + uintptr(newTblBufOff),
-			callSetMeta:  base + uintptr(callSetMetaOff),
-			getFieldDict: base + uintptr(getFieldDictOff),
+			tblSetOOB:    base + uintptr(extraTblSetOOBOff),
+			metaIdx:      base + uintptr(extraMetaIdxOff),
+			metaNew:      base + uintptr(extraMetaNewOff),
+			newTblSmall:  base + uintptr(extraNewTblSmallOff),
+			newTblBuf:    base + uintptr(extraNewTblBufOff),
+			callSetMeta:  base + uintptr(extraCallSetMetaOff),
+			getFieldDict: base + uintptr(extraGetFieldDictOff),
 		}
 		x64ExtraHelpersOK = true
 	})
