@@ -5082,7 +5082,7 @@ func runBlockCSE(reg *LoopRegion) {
 			case OpStoreSlotFloat, OpStoreSlotInt:
 				// A slot store on slot AuxIdx cannot alias array storage or any other slot index.
 				for k := range memSeen {
-					if k.op == OpGuardMetaIndexLeaf ||
+					if k.op == OpGuardMetaIndexLeaf || k.op == OpLoadProtoField ||
 						((k.op == OpLoadSlotFloat || k.op == OpLoadSlotNumFloat || k.op == OpLoadSlotInt || k.op == OpLoadSlotTable) && k.auxIdx == in.AuxIdx) {
 						delete(memSeen, k)
 					}

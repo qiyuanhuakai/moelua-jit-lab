@@ -383,7 +383,8 @@ func isInvariantPreheaderGuard(op ir.Op) bool {
 		ir.OpGuardRegSqrt, ir.OpGuardRegAbs,
 		ir.OpGuardRegStrByte, ir.OpGuardUpvalStrByte, ir.OpGuardRegStrSub, ir.OpGuardUpvalStrSub,
 		ir.OpGuardRegPCall, ir.OpGuardUpvalPCall, ir.OpGuardTabUpPCall,
-		ir.OpGuardRegError, ir.OpGuardUpvalError:
+		ir.OpGuardRegError, ir.OpGuardUpvalError,
+		ir.OpGuardCalleeUpvalError, ir.OpGuardCalleeTabUpError:
 		return true
 	}
 	return false
