@@ -53,6 +53,9 @@ func findUnusedFusedCmpConst(blk *ir.Block, cmpIdx int, minImm, maxImm int64) in
 	if blk.Term.Kind == ir.TermCondBr && blk.Term.CondVal == rID {
 		return -1
 	}
+	if blk.Term.BatchPollPC > 0 && (blk.Term.BatchPollCnt == rID || blk.Term.BatchPollLo == rID) {
+		return -1
+	}
 	return constIdx
 }
 
@@ -208,6 +211,9 @@ func matchSpilledArrIntSwap(blk *ir.Block, i int, alloc *ir.AllocResult) (endIdx
 		}
 	}
 	if blk.Term.Kind == ir.TermCondBr && (blk.Term.CondVal == l0.ID || blk.Term.CondVal == l1.ID) {
+		return 0, 0, 0, 0, false
+	}
+	if blk.Term.BatchPollPC > 0 && (blk.Term.BatchPollCnt == l0.ID || blk.Term.BatchPollCnt == l1.ID || blk.Term.BatchPollLo == l0.ID || blk.Term.BatchPollLo == l1.ID) {
 		return 0, 0, 0, 0, false
 	}
 	return s1Idx, arr, idxA, idxB, true
