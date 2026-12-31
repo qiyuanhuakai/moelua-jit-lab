@@ -367,7 +367,79 @@ func (b *loopBuilder) build() *LoopRegion {
 			return nil
 		}
 	}
+	b.populateClosedUVTouchedMasks()
 	return b.reg
+}
+
+func (b *loopBuilder) loopTouchedSlotMask() uint64 {
+	var mask uint64
+	mark := func(slot uint8) {
+		if slot < 64 {
+			mask |= 1 << slot
+		}
+	}
+	for s := range b.readInLoop {
+		mark(s)
+	}
+	for s := range b.written {
+		mark(s)
+	}
+	if b.cand.Kind == LoopForInt {
+		mark(b.cand.ForBase)
+		mark(b.cand.ForBase + 1)
+		mark(b.cand.ForBase + 2)
+	}
+	if b.cand.Inner != nil {
+		mark(b.cand.Inner.ForBase)
+		mark(b.cand.Inner.ForBase + 1)
+		mark(b.cand.Inner.ForBase + 2)
+	}
+	if b.cand.InnerWhile != nil && b.cand.InnerWhile.IsFor {
+		mark(b.cand.InnerWhile.ForBase)
+		mark(b.cand.InnerWhile.ForBase + 1)
+		mark(b.cand.InnerWhile.ForBase + 2)
+	}
+	for _, lv := range b.reg.Vars {
+		if !lv.Synthetic && !lv.IsClosedUV {
+			mark(lv.Slot)
+		}
+	}
+	for i := range b.reg.Preheader {
+		in := &b.reg.Preheader[i]
+		if in.Dead || in.UpvalIdx >= 0 {
+			continue
+		}
+		switch in.Op {
+		case OpUnboxInt, OpUnboxFloat, OpUnboxNumFloat, OpUnboxTable, OpUnboxBool, OpUnboxStr,
+			OpGuardTableArr, OpLenTable, OpGuardCalleePro,
+			OpGuardRegSqrt, OpGuardRegAbs, OpGuardRegStrByte, OpGuardRegStrSub,
+			OpGuardRegPCall, OpGuardRegError:
+			mark(in.Slot)
+		}
+	}
+	return mask
+}
+
+func (b *loopBuilder) populateClosedUVTouchedMasks() {
+	if b.reg == nil {
+		return
+	}
+	hasClosedUV := false
+	for i := range b.reg.Preheader {
+		if !b.reg.Preheader[i].Dead && b.reg.Preheader[i].Op == OpGuardCalleeClosedInt {
+			hasClosedUV = true
+			break
+		}
+	}
+	if !hasClosedUV {
+		return
+	}
+	mask := b.loopTouchedSlotMask()
+	for i := range b.reg.Preheader {
+		if !b.reg.Preheader[i].Dead && b.reg.Preheader[i].Op == OpGuardCalleeClosedInt {
+			b.reg.Preheader[i].ImmU = mask
+		}
+	}
 }
 
 func (b *loopBuilder) emitPre(in Inst) ValID {
@@ -6452,6 +6524,7 @@ func (b *loopBuilder) buildNestedFor() *LoopRegion {
 	if !b.validateWidenedNestedFloats(b2) {
 		return nil
 	}
+	b.populateClosedUVTouchedMasks()
 	return b.reg
 }
 

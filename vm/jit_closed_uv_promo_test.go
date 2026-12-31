@@ -123,6 +123,65 @@ local function run(n)
 end
 return run(12000) .. "," .. c`,
 		},
+		{
+			name: "same_frame_open_upval_unaliased",
+			src: `
+local function run(n)
+  local u = 0
+  local function step()
+    u = u + 1
+    return 1.5
+  end
+  local s = 0.0
+  for i = 1, n do
+    s = s + step()
+  end
+  return string.format("%.17g,%d", s, u)
+end
+local r
+for rep = 1, 5 do r = run(20000) end
+return r`,
+		},
+		{
+			name: "same_frame_open_upval_aliased_with_loop_local",
+			src: `
+local function run(n)
+  local u = 1
+  local function step()
+    u = u + 2
+    return 1
+  end
+  local s = 0
+  for i = 1, n do
+    s = s + step() + u
+    u = u + 1
+  end
+  return s .. "," .. u
+end
+local r
+for rep = 1, 5 do r = run(20000) end
+return r`,
+		},
+		{
+			name: "same_frame_open_upval_deopt_nonint",
+			src: `
+local function run(n, init)
+  local u = init
+  local function step()
+    u = u + 1
+    return 1.5
+  end
+  local s = 0.0
+  for i = 1, n do
+    s = s + step()
+  end
+  return string.format("%.17g,%s", s, tostring(u))
+end
+local a = run(10000, 0)
+local b = run(10000, 0.5)
+local c = run(10000, 10)
+return a .. "|" .. b .. "|" .. c`,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
