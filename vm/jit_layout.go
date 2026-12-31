@@ -373,6 +373,7 @@ const (
 	jitTblFlagIndexProxyBit    = 4
 	jitTblFlagProxyPoisonedBit = 5
 	jitTblExtraFlags           = int32(unsafe.Offsetof(Table{}.extraFlags))
+	jitTblExtraAutoSpecBit     = tblExtraAutoSpecBit
 	jitTMNewIndexBit           = uint8(TMNewIndex)
 	jitTMEqBit                 = uint8(TMEq)
 	jitFramePCall              = uint8(framePCall)

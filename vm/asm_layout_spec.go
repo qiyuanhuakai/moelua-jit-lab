@@ -118,6 +118,7 @@ func asmLayoutSpec() []asmLayoutGroup {
 				{"TBL_STORAGEREF", int64(unsafe.Offsetof(Table{}.storageRef)), "unsafe.Offsetof(Table{}.storageRef)", false},
 				{"TBL_ARRLEN", int64(unsafe.Offsetof(Table{}.arrLen)), "unsafe.Offsetof(Table{}.arrLen)", false},
 				{"TBL_ARRCAP", int64(unsafe.Offsetof(Table{}.arrCap)), "unsafe.Offsetof(Table{}.arrCap)", false},
+				{"TBL_EXTRA_FLAGS", int64(unsafe.Offsetof(Table{}.extraFlags)), "unsafe.Offsetof(Table{}.extraFlags)", false},
 				{"TBL_SLOTSLEN", int64(unsafe.Offsetof(Table{}.slotsLen)), "unsafe.Offsetof(Table{}.slotsLen)", false},
 				{"TBL_SLOTSCAP", int64(unsafe.Offsetof(Table{}.slotsCap)), "unsafe.Offsetof(Table{}.slotsCap)", false},
 				{"TBL_ARRKIND", int64(unsafe.Offsetof(Table{}.arrKind)), "unsafe.Offsetof(Table{}.arrKind)", false},
@@ -125,6 +126,7 @@ func asmLayoutSpec() []asmLayoutGroup {
 				{"TBL_INLINESLOTS", int64(unsafe.Offsetof(Table{}.inlineSlots)), "unsafe.Offsetof(Table{}.inlineSlots)", false},
 				{"TBL_FLAG_HASH_BIT", int64(tblFlagHasHashBit), "tblFlagHasHashBit", false},
 				{"TBL_FLAG_ISPROTO_BIT", int64(tblFlagIsProtoBit), "tblFlagIsProtoBit", false},
+				{"TBL_EXTRA_AUTOSPEC_BIT", int64(tblExtraAutoSpecBit), "tblExtraAutoSpecBit", false},
 			},
 		},
 		{

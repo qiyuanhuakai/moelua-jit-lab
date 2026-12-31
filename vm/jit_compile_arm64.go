@@ -2220,6 +2220,10 @@ func (c *a64Baseline) emitTblSetOOBHelper() {
 	c.a.LDRB(arm64.X6, tblReg, jitTblFlags)
 	c.a.ORRImm(arm64.X6, arm64.X6, 1<<jitTblFlagMayHaveNilBit)
 	c.a.STRB(arm64.X6, tblReg, jitTblFlags)
+	// A sparse generic write ends the table.create auto-specialization window.
+	c.a.LDRB(arm64.X6, tblReg, jitTblExtraFlags)
+	c.a.ANDImm(arm64.X6, arm64.X6, ^uint64(1<<jitTblExtraAutoSpecBit))
+	c.a.STRB(arm64.X6, tblReg, jitTblExtraFlags)
 	c.a.B(lRetInBounds)
 
 	c.a.Bind(lExactAppend)
@@ -2385,7 +2389,9 @@ func (c *a64Baseline) emitTblSetOOBHelper() {
 	c.a.BCond(arm64.NE, lCold)
 	c.a.CMPImm(valTag, uint32(tagNil))
 	c.a.BCond(arm64.EQ, lCold)
-	c.a.CBZ(arm64.X4, lCold)
+	// table.create auto-spec pending: let the cold path specialize the empty array.
+	c.a.LDRB(arm64.X7, tblReg, jitTblExtraFlags)
+	c.branchBitSet(arm64.X7, jitTblExtraAutoSpecBit, lCold)
 	lAppGenBarrierOK := c.a.NewLabel()
 	lAppGenDoBar := c.a.NewLabel()
 	c.a.SUBImm(arm64.X7, valTag, uint32(tagFirstGC))

@@ -34,7 +34,8 @@ const (
 )
 
 const (
-	tblExtraAutoSpec uint8 = 1 << 0 // pre-allocated empty arrGeneric from table.create; specialize on first write
+	tblExtraAutoSpecBit       = 0                        // bit index of tblExtraAutoSpec (TBL_EXTRA_AUTOSPEC_BIT in asm_offsets.h)
+	tblExtraAutoSpec    uint8 = 1 << tblExtraAutoSpecBit // pre-allocated empty arrGeneric from table.create; specialize on first write
 )
 
 // hashNode is a 40-byte noscan Brent chained hash slot stored inside State.arena.
@@ -1088,6 +1089,8 @@ func (t *Table) resizeTable(s *State, recomputeArr bool, newArrCap uint32, newHa
 		t.arrKind = arrEmpty
 		t.extraFlags &^= tblExtraAutoSpec
 	case arrActionAlloc:
+		// Any array re-layout ends the table.create auto-specialization window.
+		t.extraFlags &^= tblExtraAutoSpec
 		if newArrKind != arrGeneric {
 			if oldArrRef != arena.NullRef && oldArrLen > 0 {
 				switch newArrKind {

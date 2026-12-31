@@ -2282,6 +2282,10 @@ func (c *x64Baseline) emitTblSetOOBHelper() {
 	c.a.MOVZXBL(amd64.R10, amd64.BaseDisp(tblReg, jitTblFlags))
 	c.a.ORQImm(amd64.R10, 1<<jitTblFlagMayHaveNilBit)
 	c.a.MOVBStore(amd64.BaseDisp(tblReg, jitTblFlags), amd64.R10)
+	// A sparse generic write ends the table.create auto-specialization window.
+	c.a.MOVZXBL(amd64.R10, amd64.BaseDisp(tblReg, jitTblExtraFlags))
+	c.a.ANDLImm(amd64.R10, ^int32(1<<jitTblExtraAutoSpecBit))
+	c.a.MOVBStore(amd64.BaseDisp(tblReg, jitTblExtraFlags), amd64.R10)
 	c.a.JMP(lRetInBounds)
 
 	c.a.Bind(lExactAppend)
@@ -2449,8 +2453,10 @@ func (c *x64Baseline) emitTblSetOOBHelper() {
 	c.a.JCC(amd64.NE, lCold)
 	c.a.CMPQImm(valTag, int32(tagNil))
 	c.a.JCC(amd64.E, lCold)
-	c.a.TESTL(amd64.RCX, amd64.RCX)
-	c.a.JCC(amd64.E, lCold)
+	// table.create auto-spec pending: let the cold path specialize the empty array.
+	c.a.MOVZXBL(amd64.R10, amd64.BaseDisp(tblReg, jitTblExtraFlags))
+	c.a.TESTQImm(amd64.R10, 1<<jitTblExtraAutoSpecBit)
+	c.a.JCC(amd64.NE, lCold)
 	lAppGenBarrierOK := c.a.NewLabel()
 	lAppGenDoBar := c.a.NewLabel()
 	c.a.LEAQ(amd64.R10, amd64.BaseDisp(valTag, -int32(tagFirstGC)))

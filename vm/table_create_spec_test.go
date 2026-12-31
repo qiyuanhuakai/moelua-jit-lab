@@ -147,4 +147,164 @@ func TestTableCreateSpecialization(t *testing.T) {
 			t.Fatalf("res=%v err=%v", res, err)
 		}
 	})
+
+	t.Run("resize_alloc_clears_autospec", func(t *testing.T) {
+		s := NewTestState()
+		defer s.Close()
+		res := runTableCreateChunk(t, s, false, `return table.create(8, 0)`)
+		tbl := s.AsTable(res[0])
+		if tbl.extraFlags&tblExtraAutoSpec == 0 {
+			t.Fatalf("table.create(8, 0) should arm tblExtraAutoSpec")
+		}
+		if !tbl.resizeTable(s, true, 16, 0, false, NilValue(), NilValue()) {
+			t.Fatalf("resizeTable failed")
+		}
+		if tbl.arrKind != arrGeneric || tbl.arrCap != 16 || tbl.extraFlags != 0 {
+			t.Fatalf("after arrActionAlloc: kind=%d cap=%d extraFlags=%#x", tbl.arrKind, tbl.arrCap, tbl.extraFlags)
+		}
+	})
+
+	for _, useJIT := range []bool{false, true} {
+		name := "interp"
+		if useJIT {
+			name = "jit"
+		}
+		t.Run("flag_lifecycle_"+name, func(t *testing.T) {
+			if useJIT && !JITSupported() {
+				t.Skip("JIT not supported")
+			}
+			testTableCreateFlagLifecycle(t, useJIT)
+		})
+	}
+}
+
+func runTableCreateChunk(t *testing.T, s *State, useJIT bool, src string) []Value {
+	t.Helper()
+	if JITSupported() {
+		s.SetJITEnabled(useJIT)
+	}
+	cl, err := s.LoadChunk([]byte(src), "=tcreate_lifecycle")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.Call(cl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+func testTableCreateFlagLifecycle(t *testing.T, useJIT bool) {
+	s := NewTestState()
+	defer s.Close()
+
+	// Each helper is warmed with many calls so the JIT variant runs the final call
+	// through compiled code (tblSetOOB helper: lSparseInCap / lAppGen).
+	res := runTableCreateChunk(t, s, useJIT, `
+		local function sparse(t) t[5] = 42; return t end
+		local function sparsek(t, k) t[k] = "v"; return t end
+		local function boolfill(n)
+			local t = table.create(16, 0)
+			for i = 1, n do t[i] = (i % 3 == 0) end
+			return t
+		end
+		local function hashed()
+			local t = table.create(16, 4)
+			t[1] = 1
+			return t
+		end
+		local function hashedfill(n)
+			local t = table.create(16, 100)
+			for i = 1, n do t[i] = i end
+			return t
+		end
+		local function intfill(n)
+			local t = table.create(10000, 0)
+			for i = 1, n do t[i] = i end
+			return t
+		end
+		local a, b, c, d, e, f
+		for _ = 1, 2000 do
+			a = sparse(table.create(32, 0))
+			b = sparsek(table.create(32, 0), 7)
+			d = hashed()
+			e = hashedfill(12)
+		end
+		for _ = 1, 40 do c = boolfill(256) end
+		for _ = 1, 4 do f = intfill(10001) end
+		return a, b, c, d, e, f, sparse, boolfill
+	`)
+	if len(res) != 8 {
+		t.Fatalf("got %d results, want 8", len(res))
+	}
+	if useJIT {
+		for _, idx := range []int{6, 7} {
+			cl := s.asClosure(res[idx])
+			if int(cl.protoIdx) >= len(s.jit.funcs) || s.jit.funcs[cl.protoIdx] == nil {
+				t.Fatalf("result %d: helper was not JIT-compiled; test would not cover JIT paths", idx)
+			}
+		}
+	}
+
+	// (a) sparse in-cap generic writes (JIT lSparseInCap) end the auto-spec window.
+	for i, want := range []struct {
+		len uint32
+		key int64
+	}{{5, 5}, {7, 7}} {
+		tbl := s.AsTable(res[i])
+		if tbl.arrKind != arrGeneric || tbl.arrLen != want.len || tbl.extraFlags != 0 {
+			t.Fatalf("sparse[%d]: kind=%d len=%d extraFlags=%#x, want generic len=%d flags=0",
+				i, tbl.arrKind, tbl.arrLen, tbl.extraFlags, want.len)
+		}
+		for k := int64(1); k < want.key; k++ {
+			if v := tbl.RawGetInt(s, k); !v.IsNil() {
+				t.Fatalf("sparse[%d][%d] = %v, want nil", i, k, v)
+			}
+		}
+		if v := tbl.RawGetInt(s, want.key); v.IsNil() {
+			t.Fatalf("sparse[%d][%d] is nil", i, want.key)
+		}
+	}
+
+	// (b) table.create(16, 0) bool fill 1..256 specializes and grows correctly.
+	tb := s.AsTable(res[2])
+	if tb.arrKind != arrBool || tb.arrLen != 256 || tb.arrCap < 256 || tb.extraFlags != 0 {
+		t.Fatalf("boolfill: kind=%d len=%d cap=%d extraFlags=%#x", tb.arrKind, tb.arrLen, tb.arrCap, tb.extraFlags)
+	}
+	for i := int64(1); i <= 256; i++ {
+		if v := tb.RawGetInt(s, i); !v.IsBool() || v.IsTrue() != (i%3 == 0) {
+			t.Fatalf("boolfill[%d] = %v", i, v)
+		}
+	}
+
+	// (c) table.create(16, 4): nrec <= maxShapeProps uses shape record slots (no hash
+	// part), so auto-spec still applies; table.create(16, 100) has a real hash part,
+	// never arms auto-spec, and its appends (t[1] = 1, ...) stay generic.
+	td := s.AsTable(res[3])
+	if td.hasHash() || td.arrKind != arrInt || td.arrLen != 1 || td.extraFlags != 0 {
+		t.Fatalf("create(16,4): hash=%v kind=%d len=%d extraFlags=%#x", td.hasHash(), td.arrKind, td.arrLen, td.extraFlags)
+	}
+	if v := td.RawGetInt(s, 1); !v.IsInt() || v.Int() != 1 {
+		t.Fatalf("create(16,4)[1] = %v", v)
+	}
+	te := s.AsTable(res[4])
+	if !te.hasHash() || te.arrKind != arrGeneric || te.arrLen != 12 || te.extraFlags != 0 {
+		t.Fatalf("create(16,100): hash=%v kind=%d len=%d extraFlags=%#x", te.hasHash(), te.arrKind, te.arrLen, te.extraFlags)
+	}
+	for i := int64(1); i <= 12; i++ {
+		if v := te.RawGetInt(s, i); !v.IsInt() || v.Int() != i {
+			t.Fatalf("hashedfill[%d] = %v", i, v)
+		}
+	}
+
+	// (d) table.create(10000, 0) int fill 1..10001 crosses arrCap (large-span Realloc).
+	tf := s.AsTable(res[5])
+	if tf.arrKind != arrInt || tf.arrLen != 10001 || tf.arrCap < 10001 || tf.extraFlags != 0 {
+		t.Fatalf("intfill: kind=%d len=%d cap=%d extraFlags=%#x", tf.arrKind, tf.arrLen, tf.arrCap, tf.extraFlags)
+	}
+	for i := int64(1); i <= 10001; i++ {
+		if v := tf.RawGetInt(s, i); !v.IsInt() || v.Int() != i {
+			t.Fatalf("intfill[%d] = %v", i, v)
+		}
+	}
 }

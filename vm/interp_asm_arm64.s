@@ -1184,7 +1184,8 @@ settab_app_generic:
 	BNE	exit_cold
 	CMP	$TAG_NIL, R3
 	BEQ	exit_cold
-	CBZ	R5, exit_cold
+	MOVBU	TBL_EXTRA_FLAGS(R4), R13
+	TBNZ	$TBL_EXTRA_AUTOSPEC_BIT, R13, exit_cold // table.create auto-spec pending: specialize in Go
 	SUB	$TAG_FIRST_GC, R3, R13
 	CMP	$(TAG_LAST_GC-TAG_FIRST_GC), R13
 	BHI	settab_app_gen_store

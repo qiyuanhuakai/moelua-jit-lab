@@ -67,23 +67,25 @@
 #define MARK_BLACK_BIT   2
 
 // Table layout (sizeof == 80)
-#define TBL_SIZE             80
-#define TBL_MARK             5
-#define TBL_FLAGS            7
-#define TBL_SELF             12
-#define TBL_SHAPEREF         16
-#define TBL_METAREF          20
-#define TBL_ARRREF           24
-#define TBL_STORAGEREF       28
-#define TBL_ARRLEN           32
-#define TBL_ARRCAP           36
-#define TBL_SLOTSLEN         44
-#define TBL_SLOTSCAP         45
-#define TBL_ARRKIND          46
-#define TBL_TMFLAGS          47
-#define TBL_INLINESLOTS      48
-#define TBL_FLAG_HASH_BIT    3
-#define TBL_FLAG_ISPROTO_BIT 0
+#define TBL_SIZE               80
+#define TBL_MARK               5
+#define TBL_FLAGS              7
+#define TBL_SELF               12
+#define TBL_SHAPEREF           16
+#define TBL_METAREF            20
+#define TBL_ARRREF             24
+#define TBL_STORAGEREF         28
+#define TBL_ARRLEN             32
+#define TBL_ARRCAP             36
+#define TBL_EXTRA_FLAGS        40
+#define TBL_SLOTSLEN           44
+#define TBL_SLOTSCAP           45
+#define TBL_ARRKIND            46
+#define TBL_TMFLAGS            47
+#define TBL_INLINESLOTS        48
+#define TBL_FLAG_HASH_BIT      3
+#define TBL_FLAG_ISPROTO_BIT   0
+#define TBL_EXTRA_AUTOSPEC_BIT 0
 
 // Table array kinds
 #define ARR_EMPTY   0

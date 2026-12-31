@@ -148,6 +148,8 @@ const (
 	_ = uint(32 - (unsafe.Offsetof(Table{}.arrLen)))
 	_ = uint((unsafe.Offsetof(Table{}.arrCap)) - 36)
 	_ = uint(36 - (unsafe.Offsetof(Table{}.arrCap)))
+	_ = uint((unsafe.Offsetof(Table{}.extraFlags)) - 40)
+	_ = uint(40 - (unsafe.Offsetof(Table{}.extraFlags)))
 	_ = uint((unsafe.Offsetof(Table{}.slotsLen)) - 44)
 	_ = uint(44 - (unsafe.Offsetof(Table{}.slotsLen)))
 	_ = uint((unsafe.Offsetof(Table{}.slotsCap)) - 45)
@@ -162,6 +164,8 @@ const (
 	_ = uint(3 - (tblFlagHasHashBit))
 	_ = uint((tblFlagIsProtoBit) - 0)
 	_ = uint(0 - (tblFlagIsProtoBit))
+	_ = uint((tblExtraAutoSpecBit) - 0)
+	_ = uint(0 - (tblExtraAutoSpecBit))
 
 	// Table array kinds
 	_ = uint((arrEmpty) - 0)
