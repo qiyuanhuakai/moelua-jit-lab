@@ -4019,7 +4019,9 @@ func elimDeadLoopVars(reg *LoopRegion) {
 				}
 			}
 		}
-		// 3. Any OpGetVar(vi) whose owner is non-zero and != vi+1 is read outside vi's self-updates.
+		// 3. Any OpGetVar(vi) whose owner is not vi+1 (including 0 / unreferenced
+		//    post-hoist GetVars whose LoopVar is still materialized on poll/deopt,
+		//    such as awfy/NBody after hoistInnerWhileInvariantSlots) keeps vi alive.
 		usedOutside := make([]bool, len(reg.Vars))
 		for _, blk := range reg.Blocks {
 			for i := range blk.Insts {
@@ -4031,7 +4033,7 @@ func elimDeadLoopVars(reg *LoopRegion) {
 				if vi < 0 || vi >= len(reg.Vars) {
 					continue
 				}
-				if o := owner[in.ID]; o != 0 && o != vi+1 {
+				if owner[in.ID] != vi+1 {
 					usedOutside[vi] = true
 				}
 			}

@@ -130,7 +130,47 @@ func TestElimDeadLoopVars(t *testing.T) {
 		}
 	})
 
-	// Shape 4: truly dead pure self-update var is still eliminated.
+	// Shape 4: unreferenced OpGetVar(v) (owner == 0, e.g. awfy/NBody after
+	// hoistInnerWhileInvariantSlots replaces body uses with synthetic vars before runDCE).
+	// Must keep OpSetVar(v) so mid-loop poll/deopt materializes the live baseline slot.
+	t.Run("keeps_var_with_zero_owner_getvar", func(t *testing.T) {
+		reg := &LoopRegion{
+			Kind:    LoopForInt,
+			NextVal: 20,
+			Vars: []LoopVar{
+				{Slot: 0, Type: TInt, IsForIdx: true},
+				{Slot: 5, Type: TTable, Written: true, LiveOut: false, InitVal: 1},
+			},
+			Preheader: []Inst{
+				{ID: 1, Op: OpUnboxTable, Type: TTable},
+				{ID: 2, Op: OpGuardTableArr, Type: TTable},
+			},
+			Blocks: []*Block{
+				{
+					ID: 0,
+					Insts: []Inst{
+						{ID: 3, Op: OpGetVar, Type: TInt, AuxIdx: 0},
+						{ID: 4, Op: OpLoadArrTable, Type: TTable, BCE: true, NumArgs: 2, Args: [3]ValID{2, 3}},
+						{ID: NoVal, Op: OpSetVar, Type: TTable, AuxIdx: 1, NumArgs: 1, Args: [3]ValID{4}},
+					},
+					Term: Term{Kind: TermJump, Succ: [2]int{1, -1}},
+				},
+				{
+					ID: 1,
+					Insts: []Inst{
+						{ID: 5, Op: OpGetVar, Type: TTable, AuxIdx: 1}, // owner == 0
+					},
+					Term: Term{Kind: TermBackedge},
+				},
+			},
+		}
+		elimDeadLoopVars(reg)
+		if got := countLiveSetVar(reg, 1); got != 1 {
+			t.Fatalf("zero-owner OpGetVar var OpSetVar was wrongly eliminated (got %d live SetVars, want 1)", got)
+		}
+	})
+
+	// Shape 5: truly dead pure self-update var is still eliminated.
 	t.Run("eliminates_pure_unused_self_update", func(t *testing.T) {
 		reg := &LoopRegion{
 			Kind:    LoopForInt,
