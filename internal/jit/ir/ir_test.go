@@ -441,3 +441,50 @@ return relax
 		t.Fatalf("expected OpStoreArrInt in compiled relax loop")
 	}
 }
+
+func TestIfConvertPureDiamonds(t *testing.T) {
+	src := `
+local function bsearch_sum(a)
+  local sum = 0
+  for k = 1, 1000 do
+    local target = (k * 503) % 990000
+    local low, high = 1, #a
+    while low < high do
+      local idx = (low + high) // 2
+      if a[idx] < target then low = idx + 1 else high = idx end
+    end
+    sum = sum + low
+  end
+  return sum
+end
+return bsearch_sum
+`
+	root, err := compiler.Compile("bsearch_sum", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fn := root.Protos[0]
+	fb := &ir.Feedback{
+		ArrKinds: map[uint8]uint8{0: ir.ArrKindInt},
+	}
+	regs := ir.OptimizeProto(fn, fb, 6, 12, 32)
+	if len(regs) == 0 {
+		t.Fatalf("expected outer bsearch loop to compile")
+	}
+	selects := 0
+	for _, r := range regs {
+		if !r.HasInnerWhile {
+			t.Fatalf("expected HasInnerWhile=true")
+		}
+		for _, blk := range r.Blocks {
+			for _, in := range blk.Insts {
+				if !in.Dead && in.Op == ir.OpSelectI {
+					selects++
+				}
+			}
+		}
+	}
+	if selects < 2 {
+		t.Fatalf("expected >= 2 OpSelectI from 2-arm diamond if-conversion, got %d", selects)
+	}
+}

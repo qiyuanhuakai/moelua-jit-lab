@@ -61,6 +61,10 @@ func OptimizeRegionWithConfig(reg *LoopRegion, algFlags AlgFlags, algSink *AlgRe
 	AnalyzeAlgPlan(reg, algFlags, algSink)
 	if reg.Alg == nil && reg.Vec == nil && reg.InnerRowVec == nil && reg.InnerGatherDot == nil && reg.InnerRowSOR == nil {
 		promoteClosedUpvals(reg)
+		if ifConvertPureDiamonds(reg) {
+			elimDeadLoopVars(reg)
+			runDCE(reg)
+		}
 		detectSeqAppend(reg)
 		runInnerForUnroll2(reg)
 	}
@@ -375,6 +379,408 @@ func promoteClosedUpvals(reg *LoopRegion) {
 			}
 		}
 	}
+}
+
+// ifConvertPureDiamonds converts small, pure, non-deoptable 1-arm and 2-arm
+// conditional diamonds updating at most 2 scalar TInt/TBool LoopVars into
+// branchless OpSelectI instructions (CMOV on AMD64, CSEL on ARM64), eliminating
+// unpredictable branches in binary search, two-pointer, and Monte Carlo loops.
+func ifConvertPureDiamonds(reg *LoopRegion) bool {
+	if reg == nil || reg.PreciseDeopt || len(reg.Blocks) < 3 {
+		return false
+	}
+	n := len(reg.Blocks)
+	predCnt := make([]int, n)
+	for _, blk := range reg.Blocks {
+		if blk == nil {
+			continue
+		}
+		switch blk.Term.Kind {
+		case TermJump:
+			if s := blk.Term.Succ[0]; s >= 0 && s < n {
+				predCnt[s]++
+			}
+		case TermCondBr:
+			for _, s := range blk.Term.Succ {
+				if s >= 0 && s < n {
+					predCnt[s]++
+				}
+			}
+		}
+	}
+
+	isPureSelectArm := func(blk *Block) (map[int32]bool, bool) {
+		if blk == nil || blk.InnerCopy != nil {
+			return nil, false
+		}
+		live := 0
+		var written map[int32]bool
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			if in.Dead {
+				continue
+			}
+			live++
+			if live > 6 {
+				return nil, false
+			}
+			switch in.Op {
+			case OpConstInt, OpConstBool, OpGetVar,
+				OpAddI, OpSubI, OpMulI, OpAddIImm,
+				OpAndI, OpOrI, OpXorI, OpShlI, OpShrI, OpSarI,
+				OpNegI, OpBNotI, OpCmpI, OpNotB, OpSelectI:
+			case OpSetVar:
+				if in.NumArgs != 1 || in.AuxIdx < 0 || int(in.AuxIdx) >= len(reg.Vars) {
+					return nil, false
+				}
+				lv := &reg.Vars[in.AuxIdx]
+				if (lv.Type != TInt && lv.Type != TBool) || lv.IsForIdx {
+					return nil, false
+				}
+				if written == nil {
+					written = make(map[int32]bool, 2)
+				}
+				written[in.AuxIdx] = true
+			default:
+				return nil, false
+			}
+		}
+		return written, true
+	}
+
+	noExternalUses := func(armA, armB int) bool {
+		defs := make(map[ValID]bool, 12)
+		for _, id := range []int{armA, armB} {
+			if id < 0 {
+				continue
+			}
+			for i := range reg.Blocks[id].Insts {
+				in := &reg.Blocks[id].Insts[i]
+				if !in.Dead {
+					defs[in.ID] = true
+				}
+			}
+		}
+		if len(defs) == 0 {
+			return true
+		}
+		for i := range reg.Vars {
+			if defs[reg.Vars[i].InitVal] {
+				return false
+			}
+		}
+		for bi, blk := range reg.Blocks {
+			if blk == nil || bi == armA || bi == armB {
+				continue
+			}
+			if defs[blk.Term.CondVal] {
+				return false
+			}
+			for i := range blk.Insts {
+				in := &blk.Insts[i]
+				if in.Dead {
+					continue
+				}
+				for a := 0; a < int(in.NumArgs); a++ {
+					if defs[in.Args[a]] {
+						return false
+					}
+				}
+			}
+		}
+		return true
+	}
+
+	canBeArm := func(id, parent int) bool {
+		if id <= 0 || id >= n || id == parent || predCnt[id] != 1 {
+			return false
+		}
+		if reg.HasInnerWhile && id == reg.InnerWhileHeadBlk {
+			return false
+		}
+		return true
+	}
+
+	converted := false
+	for bi, blk := range reg.Blocks {
+		if blk == nil || blk.Term.Kind != TermCondBr || blk.Term.CondVal == NoVal || blk.Term.BatchPollPC != 0 {
+			continue
+		}
+		tID, fID := blk.Term.Succ[0], blk.Term.Succ[1]
+		if tID < 0 || tID >= n || fID < 0 || fID >= n || tID == fID || tID == bi || fID == bi {
+			continue
+		}
+		var tArm, fArm int = -1, -1
+		var newTerm Term
+
+		// Case 1: 2-arm diamond (both single-pred pure arms jump to the exact same target / backedge).
+		if canBeArm(tID, bi) && canBeArm(fID, bi) {
+			tb, fb := reg.Blocks[tID], reg.Blocks[fID]
+			sameTerm := false
+			if tb.Term.Kind == TermBackedge && fb.Term.Kind == TermBackedge &&
+				tb.Term.BatchPollPC == 0 && fb.Term.BatchPollPC == 0 {
+				sameTerm = true
+			} else if tb.Term.Kind == TermJump && fb.Term.Kind == TermJump &&
+				tb.Term.Succ[0] == fb.Term.Succ[0] && tb.Term.PollPC == fb.Term.PollPC &&
+				tb.Term.BatchPollPC == 0 && fb.Term.BatchPollPC == 0 {
+				sameTerm = true
+			}
+			if sameTerm {
+				tw, okT := isPureSelectArm(tb)
+				fw, okF := isPureSelectArm(fb)
+				if okT && okF {
+					union := make(map[int32]bool, 4)
+					for k := range tw {
+						union[k] = true
+					}
+					for k := range fw {
+						union[k] = true
+					}
+					if len(union) >= 1 && len(union) <= 2 && noExternalUses(tID, fID) {
+						tArm, fArm = tID, fID
+						newTerm = tb.Term
+					}
+				}
+			}
+		}
+
+		// Case 2: 1-arm diamond (true arm jumps to fID).
+		if tArm < 0 && fArm < 0 && canBeArm(tID, bi) {
+			tb := reg.Blocks[tID]
+			if tb.Term.Kind == TermJump && tb.Term.Succ[0] == fID &&
+				tb.Term.PollPC == 0 && tb.Term.BatchPollPC == 0 {
+				if tw, okT := isPureSelectArm(tb); okT && len(tw) >= 1 && len(tw) <= 2 && noExternalUses(tID, -1) {
+					tArm = tID
+					newTerm = Term{Kind: TermJump, Succ: [2]int{fID, -1}, DeoptPC: blk.Term.DeoptPC}
+				}
+			}
+		}
+
+		// Case 3: 1-arm diamond (false arm jumps to tID).
+		if tArm < 0 && fArm < 0 && canBeArm(fID, bi) {
+			fb := reg.Blocks[fID]
+			if fb.Term.Kind == TermJump && fb.Term.Succ[0] == tID &&
+				fb.Term.PollPC == 0 && fb.Term.BatchPollPC == 0 {
+				if fw, okF := isPureSelectArm(fb); okF && len(fw) >= 1 && len(fw) <= 2 && noExternalUses(-1, fID) {
+					fArm = fID
+					newTerm = Term{Kind: TermJump, Succ: [2]int{tID, -1}, DeoptPC: blk.Term.DeoptPC}
+				}
+			}
+		}
+
+		if tArm < 0 && fArm < 0 {
+			continue
+		}
+
+		// Track current LoopVar values at the end of blk so OpGetVar in arms can forward directly.
+		blkVarVal := make(map[int32]ValID, 8)
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			if in.Dead {
+				continue
+			}
+			if in.Op == OpGetVar {
+				blkVarVal[in.AuxIdx] = in.ID
+			} else if in.Op == OpSetVar && in.NumArgs == 1 {
+				blkVarVal[in.AuxIdx] = in.Args[0]
+			}
+		}
+		getBaseVar := func(vi int32) ValID {
+			if v, ok := blkVarVal[vi]; ok {
+				return v
+			}
+			id := reg.newVal()
+			blk.Insts = append(blk.Insts, Inst{
+				ID:       id,
+				Op:       OpGetVar,
+				Type:     reg.Vars[vi].Type,
+				AuxIdx:   vi,
+				UpvalIdx: -1,
+				DeoptPC:  blk.Term.DeoptPC,
+			})
+			blkVarVal[vi] = id
+			return id
+		}
+		speculateArm := func(armID int) map[int32]ValID {
+			if armID < 0 {
+				return nil
+			}
+			arm := reg.Blocks[armID]
+			armVar := make(map[int32]ValID, 4)
+			valMap := make(map[ValID]ValID, len(arm.Insts))
+			written := make(map[int32]ValID, 2)
+			for i := range arm.Insts {
+				in := &arm.Insts[i]
+				if in.Dead {
+					continue
+				}
+				switch in.Op {
+				case OpGetVar:
+					if v, ok := armVar[in.AuxIdx]; ok {
+						valMap[in.ID] = v
+					} else {
+						valMap[in.ID] = getBaseVar(in.AuxIdx)
+					}
+				case OpSetVar:
+					v := in.Args[0]
+					if mv, ok := valMap[v]; ok {
+						v = mv
+					}
+					armVar[in.AuxIdx] = v
+					written[in.AuxIdx] = v
+				default:
+					cp := *in
+					cp.ID = reg.newVal()
+					for a := 0; a < int(cp.NumArgs); a++ {
+						if mv, ok := valMap[cp.Args[a]]; ok {
+							cp.Args[a] = mv
+						}
+					}
+					blk.Insts = append(blk.Insts, cp)
+					valMap[in.ID] = cp.ID
+				}
+			}
+			return written
+		}
+
+		condV := blk.Term.CondVal
+		tWritten := speculateArm(tArm)
+		fWritten := speculateArm(fArm)
+
+		// Collect written vars in deterministic ascending order.
+		var vars []int32
+		seenV := make(map[int32]bool, 4)
+		for vi := range tWritten {
+			if !seenV[vi] {
+				seenV[vi] = true
+				vars = append(vars, vi)
+			}
+		}
+		for vi := range fWritten {
+			if !seenV[vi] {
+				seenV[vi] = true
+				vars = append(vars, vi)
+			}
+		}
+		for i := 1; i < len(vars); i++ {
+			for j := i; j > 0 && vars[j] < vars[j-1]; j-- {
+				vars[j], vars[j-1] = vars[j-1], vars[j]
+			}
+		}
+		for _, vi := range vars {
+			tv, okT := tWritten[vi]
+			if !okT {
+				tv = getBaseVar(vi)
+			}
+			fv, okF := fWritten[vi]
+			if !okF {
+				fv = getBaseVar(vi)
+			}
+			if tv == fv {
+				continue
+			}
+			selID := reg.newVal()
+			blk.Insts = append(blk.Insts, Inst{
+				ID:       selID,
+				Op:       OpSelectI,
+				Type:     reg.Vars[vi].Type,
+				Args:     [3]ValID{condV, tv, fv},
+				NumArgs:  3,
+				UpvalIdx: -1,
+				DeoptPC:  blk.Term.DeoptPC,
+			})
+			setID := reg.newVal()
+			blk.Insts = append(blk.Insts, Inst{
+				ID:       setID,
+				Op:       OpSetVar,
+				Type:     reg.Vars[vi].Type,
+				Args:     [3]ValID{selID, NoVal, NoVal},
+				NumArgs:  1,
+				AuxIdx:   vi,
+				UpvalIdx: -1,
+				DeoptPC:  blk.Term.DeoptPC,
+			})
+		}
+		blk.Term = newTerm
+		converted = true
+	}
+
+	if !converted {
+		return false
+	}
+
+	// Fold TermJump to an empty TermBackedge block (when no poll is lost).
+	for _, blk := range reg.Blocks {
+		if blk != nil && blk.Term.Kind == TermJump && blk.Term.PollPC == 0 && blk.Term.BatchPollPC == 0 {
+			t := blk.Term.Succ[0]
+			if t > 0 && t < len(reg.Blocks) && reg.Blocks[t] != nil &&
+				reg.Blocks[t].Term.Kind == TermBackedge && reg.Blocks[t].Term.BatchPollPC == 0 &&
+				!(reg.HasInnerWhile && t == reg.InnerWhileHeadBlk) {
+				empty := true
+				for i := range reg.Blocks[t].Insts {
+					if !reg.Blocks[t].Insts[i].Dead {
+						empty = false
+						break
+					}
+				}
+				if empty {
+					blk.Term = reg.Blocks[t].Term
+				}
+			}
+		}
+	}
+
+	// Compact unreachable blocks via reachability from block 0.
+	reach := make([]bool, len(reg.Blocks))
+	reach[0] = true
+	queue := []int{0}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		blk := reg.Blocks[cur]
+		if blk == nil {
+			continue
+		}
+		add := func(s int) {
+			if s >= 0 && s < len(reg.Blocks) && !reach[s] {
+				reach[s] = true
+				queue = append(queue, s)
+			}
+		}
+		switch blk.Term.Kind {
+		case TermJump:
+			add(blk.Term.Succ[0])
+		case TermCondBr:
+			add(blk.Term.Succ[0])
+			add(blk.Term.Succ[1])
+		}
+	}
+	oldToNew := make([]int, len(reg.Blocks))
+	for i := range oldToNew {
+		oldToNew[i] = -1
+	}
+	newBlocks := make([]*Block, 0, len(reg.Blocks))
+	for i, blk := range reg.Blocks {
+		if reach[i] {
+			oldToNew[i] = len(newBlocks)
+			blk.ID = len(newBlocks)
+			newBlocks = append(newBlocks, blk)
+		}
+	}
+	for _, blk := range newBlocks {
+		switch blk.Term.Kind {
+		case TermJump:
+			blk.Term.Succ[0] = oldToNew[blk.Term.Succ[0]]
+		case TermCondBr:
+			blk.Term.Succ[0] = oldToNew[blk.Term.Succ[0]]
+			blk.Term.Succ[1] = oldToNew[blk.Term.Succ[1]]
+		}
+	}
+	if reg.HasInnerWhile && reg.InnerWhileHeadBlk >= 0 && reg.InnerWhileHeadBlk < len(oldToNew) {
+		reg.InnerWhileHeadBlk = oldToNew[reg.InnerWhileHeadBlk]
+	}
+	reg.Blocks = newBlocks
+	return true
 }
 
 // detectInnerRowSOR recognizes `v[x] = om4*((vp[x]+vn[x])+(v[x-1]+v[x+1])) + om1*v[x]`
