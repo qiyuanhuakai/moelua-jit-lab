@@ -751,10 +751,18 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 					if setIdx >= 0 {
 						vr := res.VarLoc[dstVar]
 						safe := true
-						// (a) No earlier live OpGetVar(dstVar) still needed after idx.
+						// (a) No earlier live value still needed after idx that lives in vr
+						// (including OpGetVar(dstVar) or an earlier instruction coalesced into vr).
 						for j := 0; j < idx; j++ {
 							gj := &blk.Insts[j]
-							if !gj.Dead && gj.Op == OpGetVar && int(gj.AuxIdx) == dstVar && lastUse[gj.ID] > idx {
+							if gj.Dead {
+								continue
+							}
+							if gj.Op == OpGetVar && int(gj.AuxIdx) == dstVar && lastUse[gj.ID] > idx {
+								safe = false
+								break
+							}
+							if gj.ID != NoVal && int(gj.ID) < len(res.ValLoc) && res.ValLoc[gj.ID] == vr && lastUse[gj.ID] > idx {
 								safe = false
 								break
 							}
