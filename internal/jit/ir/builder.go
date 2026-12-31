@@ -841,9 +841,14 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 				return false
 			}
 		case bytecode.OP_JMP:
-			// Forward unconditional jump (e.g. else skip or break), or allowed inner backedge.
+			// Forward unconditional jump (e.g. else skip or break), or allowed loop backedge.
 			target := pc + 1 + w.SJ()
-			if b.cand.InnerWhile != nil && pc == b.cand.InnerWhile.EndPC && target == b.cand.InnerWhile.BodyPC {
+			if b.cand.Kind == LoopWhile && !b.cand.CondBackedge && target == b.cand.BodyPC {
+				continue
+			}
+			if b.cand.InnerWhile != nil && !b.cand.InnerWhile.IsFor &&
+				(pc == b.cand.InnerWhile.EndPC || (!b.cand.InnerWhile.CondBackedge && pc >= b.cand.InnerWhile.BodyPC && pc < b.cand.InnerWhile.EndPC)) &&
+				target == b.cand.InnerWhile.BodyPC {
 				continue
 			}
 			if iw := b.innerBackedgeAt(pc); iw != nil && target == iw.BodyPC {
@@ -3295,7 +3300,7 @@ func (b *loopBuilder) lowerBlock(blk *Block, startPC, endPC int, pcToBlock map[i
 				blk.Term = Term{Kind: TermExit, ExitTargetPC: target, DeoptPC: pc}
 				return true
 			}
-			if target == b.cand.EndPC {
+			if target == b.cand.EndPC || (b.cand.Kind == LoopWhile && !b.cand.CondBackedge && target == b.cand.BodyPC) {
 				blk.Term = Term{Kind: TermBackedge, DeoptPC: pc}
 				return true
 			}

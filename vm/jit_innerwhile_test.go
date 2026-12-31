@@ -131,6 +131,29 @@ local function check(n)
 end
 return check(50)`,
 		},
+		{
+			name: "multi_backedge_binary_search_while",
+			src: `
+local a = {}
+for i = 1, 256 do a[i] = i * i end
+local sum = 0
+for k = 1, 500 do
+  local target = (k * 503) % 65000
+  local low, high = 1, #a
+  while low < high do
+    local idx = (low + high) // 2
+    if a[idx] < target then low = idx + 1 else high = idx end
+  end
+  sum = sum + low
+end
+-- Also standalone multi-backedge while loop with if/else
+local lo, hi = 1, #a
+while lo < hi do
+  local mid = (lo + hi) // 2
+  if a[mid] < 12345 then lo = mid + 1 else hi = mid end
+end
+return sum .. "," .. lo`,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

@@ -141,6 +141,23 @@ func DiscoverLoops(p *bytecode.Proto) []LoopCandidate {
 				if isMMBinOp(code[target].Op()) || (target > 0 && isCompareOrTestOp(code[target-1].Op())) {
 					continue
 				}
+				// Merge multiple unconditional backward JMPs sharing the exact same LoopWhile
+				// header (e.g. Lua 5.5 jump-threaded `while c do if p then ... else ... end end`).
+				merged := false
+				for ri := len(raw) - 1; ri >= 0; ri-- {
+					prev := &raw[ri]
+					if prev.Kind == LoopWhile && !prev.CondBackedge &&
+						prev.EntryPC == target && prev.BodyPC == target &&
+						prev.ExitPC == prev.EndPC+1 && prev.EndPC < pc {
+						prev.EndPC = pc
+						prev.ExitPC = pc + 1
+						merged = true
+						break
+					}
+				}
+				if merged {
+					continue
+				}
 			}
 			raw = append(raw, LoopCandidate{
 				Kind:         LoopWhile,
@@ -374,7 +391,15 @@ func matchSimpleNestedWhile(code []bytecode.Instruction, raw []LoopCandidate, id
 		}
 		if op == bytecode.OP_JMP {
 			target := pc + 1 + w.SJ()
-			if target <= pc || target < c.BodyPC {
+			if target <= pc {
+				// Allow multiple unconditional backedges targeting the inner LoopWhile header.
+				if !isFor && !in.CondBackedge && pc >= in.BodyPC && pc < in.EndPC &&
+					target == in.BodyPC && !(pc > in.BodyPC && isCompareOrTestOp(code[pc-1].Op())) {
+					continue
+				}
+				return nil, false
+			}
+			if target < c.BodyPC {
 				return nil, false
 			}
 			// Do not allow jumps from outside inner into the middle of inner.
@@ -555,8 +580,13 @@ func hasInternalBackedgeOrExternalEntry(code []bytecode.Instruction, c LoopCandi
 			target := pc + 1 + w.SJ()
 			insideSrc := pc >= c.BodyPC && pc < c.EndPC
 			if insideSrc {
-				// Reject internal backward jumps (irreducible or nested loops).
+				// Reject internal backward jumps (irreducible or nested loops),
+				// except additional unconditional backedges to the header of a LoopWhile.
 				if target <= pc {
+					if c.Kind == LoopWhile && !c.CondBackedge && target == c.BodyPC &&
+						!(pc > c.BodyPC && isCompareOrTestOp(code[pc-1].Op())) {
+						continue
+					}
 					return true
 				}
 				// Forward jumps must either stay inside [BodyPC, EndPC] or exit cleanly past EndPC.
