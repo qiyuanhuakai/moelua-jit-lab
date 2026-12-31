@@ -475,6 +475,15 @@ func (c *a64Baseline) tblSetOOBLabel() arm64.Label {
 
 // --- Register & Arena Helpers ---
 
+func (c *a64Baseline) storePair(rt1, rt2, rn arm64.Reg, off int32) {
+	if off >= -512 && off <= 504 && off&7 == 0 {
+		c.a.STP(rt1, rt2, rn, off)
+		return
+	}
+	c.a.STR(rt1, rn, off)
+	c.a.STR(rt2, rn, off+8)
+}
+
 func (c *a64Baseline) loadReg(slot int, bitsReg, tagReg arm64.Reg) {
 	off := int32(slot * 16)
 	if off <= 504 {
@@ -2954,9 +2963,16 @@ func (c *a64Baseline) emitSetList(ipc int, w bytecode.Instruction) {
 		c.a.MOVImm64(arm64.X5, uint64(last*16))
 		c.a.ADD(arm64.X4, arm64.X4, arm64.X5)
 	}
+	var baseOff int32
 	for i := 0; i < n; i++ {
 		c.loadReg(a+1+i, arm64.X0, arm64.X1)
-		c.a.STP(arm64.X0, arm64.X1, arm64.X4, int32(i*16))
+		off := int32(i*16) - baseOff
+		if off > 504 {
+			c.a.ADDImm(arm64.X4, arm64.X4, uint32(off))
+			baseOff += off
+			off = 0
+		}
+		c.a.STP(arm64.X0, arm64.X1, arm64.X4, off)
 		lSkip := c.a.NewLabel()
 		lNonNil := c.a.NewLabel()
 		c.a.CMPImm(arm64.X1, uint32(tagNil))
@@ -7820,9 +7836,9 @@ func (c *a64Baseline) emitPureBinRecEntry(plan *pureBinRecPlan) {
 		c.a.CBZ(arm64.X3, c.poll(0))
 		c.a.LDRW(arm64.X6, a64Ctx, jitCtxCurClRef)
 		c.a.MOVZ(arm64.X7, uint16(tagClosure), 0)
-		c.a.STP(arm64.X6, arm64.X7, arm64.X2, call1Off)
+		c.storePair(arm64.X6, arm64.X7, arm64.X2, call1Off)
 		emitAddDelta(arm64.X0, arm64.X0, plan.d1)
-		c.a.STP(arm64.X0, arm64.XZR, arm64.X2, call1Off+16)
+		c.storePair(arm64.X0, arm64.XZR, arm64.X2, call1Off+16)
 		c.a.B(c.cold(plan.call1PC))
 
 		c.a.Bind(lMatHaveDepth)
@@ -7947,10 +7963,10 @@ func (c *a64Baseline) emitPureBinRecEntry(plan *pureBinRecPlan) {
 		c.a.LDR(arm64.X3, a64Ctx, jitCtxOptSpill)
 		c.a.CBZ(arm64.X3, c.poll(0))
 		c.a.MOVZ(arm64.X7, uint16(tagClosure), 0)
-		c.a.STP(arm64.X10, arm64.X7, arm64.X9, call1Off)
+		c.storePair(arm64.X10, arm64.X7, arm64.X9, call1Off)
 		c.a.LDR(arm64.X0, arm64.X9, 0)
 		emitAddDelta(arm64.X0, arm64.X0, plan.d1)
-		c.a.STP(arm64.X0, arm64.XZR, arm64.X9, call1Off+16)
+		c.storePair(arm64.X0, arm64.XZR, arm64.X9, call1Off+16)
 		c.a.MOVImm64(arm64.X11, uint64(plan.call1PC))
 		c.a.STR(arm64.X11, arm64.X8, jitCFPC)
 		c.a.B(c.cold(plan.call1PC))
@@ -8204,11 +8220,11 @@ func (c *a64Baseline) emitPureBinRec2Entry(plan *pureBinRec2Plan) {
 		c.a.CBZ(arm64.X13, c.poll(0))
 		c.a.LDRW(arm64.X6, a64Ctx, jitCtxCurClRef)
 		c.a.MOVZ(arm64.X7, uint16(tagClosure), 0)
-		c.a.STP(arm64.X6, arm64.X7, arm64.X3, call1Off)
+		c.storePair(arm64.X6, arm64.X7, arm64.X3, call1Off)
 		emitAddDelta(arm64.X0, arm64.X0, plan.da1)
 		emitAddDelta(arm64.X1, arm64.X1, plan.db1)
-		c.a.STP(arm64.X0, arm64.XZR, arm64.X3, call1Off+16)
-		c.a.STP(arm64.X1, arm64.XZR, arm64.X3, call1Off+32)
+		c.storePair(arm64.X0, arm64.XZR, arm64.X3, call1Off+16)
+		c.storePair(arm64.X1, arm64.XZR, arm64.X3, call1Off+32)
 		c.a.B(c.cold(plan.call1PC))
 
 		c.a.Bind(lMatHaveDepth)
@@ -8335,13 +8351,13 @@ func (c *a64Baseline) emitPureBinRec2Entry(plan *pureBinRec2Plan) {
 		c.a.LDR(arm64.X13, a64Ctx, jitCtxOptSpill)
 		c.a.CBZ(arm64.X13, c.poll(0))
 		c.a.MOVZ(arm64.X7, uint16(tagClosure), 0)
-		c.a.STP(arm64.X10, arm64.X7, arm64.X9, call1Off)
+		c.storePair(arm64.X10, arm64.X7, arm64.X9, call1Off)
 		c.a.LDR(arm64.X0, arm64.X9, 0)
 		c.a.LDR(arm64.X1, arm64.X9, 16)
 		emitAddDelta(arm64.X0, arm64.X0, plan.da1)
 		emitAddDelta(arm64.X1, arm64.X1, plan.db1)
-		c.a.STP(arm64.X0, arm64.XZR, arm64.X9, call1Off+16)
-		c.a.STP(arm64.X1, arm64.XZR, arm64.X9, call1Off+32)
+		c.storePair(arm64.X0, arm64.XZR, arm64.X9, call1Off+16)
+		c.storePair(arm64.X1, arm64.XZR, arm64.X9, call1Off+32)
 		c.a.MOVImm64(arm64.X11, uint64(plan.call1PC))
 		c.a.STR(arm64.X11, arm64.X8, jitCFPC)
 		c.a.B(c.cold(plan.call1PC))

@@ -565,3 +565,50 @@ func TestARM64PeriodicSeqSpillLimit(t *testing.T) {
 		t.Fatalf("PeriodicSeq needSpills guard check failed: foundSeq2=%v foundLutFlt=%v", foundSeq2, foundLutFlt)
 	}
 }
+
+// TestARM64PairOffsetBounds verifies that OP_SETLIST (n > 32, e.g. SHA-256/SHA-512 K tables)
+// and self-recursive call1Off saves never pass an out-of-range offset (>= 512) to ARM64 LDP/STP.
+func TestARM64PairOffsetBounds(t *testing.T) {
+	aBad := arm64.New(16)
+	aBad.STP(arm64.X0, arm64.X1, arm64.X4, 512)
+	if _, err := aBad.Finish(); err == nil {
+		t.Fatalf("expected STP(..., 512) to fail Finish()")
+	}
+
+	aGood := arm64.New(32)
+	aGood.ADDImm(arm64.X4, arm64.X4, 512)
+	aGood.STP(arm64.X0, arm64.X1, arm64.X4, 0)
+	aGood.STR(arm64.X0, arm64.X2, 512)
+	aGood.STR(arm64.X1, arm64.X2, 520)
+	if _, err := aGood.Finish(); err != nil {
+		t.Fatalf("bounded pair emission failed Finish(): %v", err)
+	}
+
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "jit_compile_arm64.go", nil, 0)
+	if err != nil {
+		t.Fatalf("parse jit_compile_arm64.go: %v", err)
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || len(call.Args) != 4 {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || (sel.Sel.Name != "STP" && sel.Sel.Name != "LDP") {
+			return true
+		}
+		arg := exprText(fset, call.Args[3])
+		if strings.Contains(arg, "call1Off") {
+			t.Errorf("%s: direct %s with unbounded %s (use storePair)", fset.Position(call.Pos()), sel.Sel.Name, arg)
+		}
+		if arg == "int32(i*16)" {
+			// Only safe inside an explicit bounded unroll (`nparams <= 8`).
+			pos := fset.Position(call.Pos())
+			if pos.Line < 4770 || pos.Line > 4805 {
+				t.Errorf("%s: direct %s with unbounded %s", pos, sel.Sel.Name, arg)
+			}
+		}
+		return true
+	})
+}
