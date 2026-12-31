@@ -16,6 +16,153 @@ func instUsesVal(in *ir.Inst, id ir.ValID) bool {
 	return false
 }
 
+type fusedSelectInfo struct {
+	cmpIdx int
+	notIdx int
+	invert bool
+}
+
+// findFusedSelectCmps identifies single-use OpCmpI/OpCmpF (+ optional single-use OpNotB)
+// instructions in blk whose sole consumer in reg is an OpSelectI or OpSelectF in blk,
+// and whose compare operand locations are not overwritten between cmpIdx and selIdx.
+func findFusedSelectCmps(blk *ir.Block, reg *ir.LoopRegion, alloc *ir.AllocResult, skipCmp, skipNot int, allowCmpFForSelectI bool) (map[int]fusedSelectInfo, map[int]bool) {
+	var fused map[int]fusedSelectInfo
+	var skip map[int]bool
+	hasSelect := false
+	for i := range blk.Insts {
+		in := &blk.Insts[i]
+		if !in.Dead && (in.Op == ir.OpSelectI || in.Op == ir.OpSelectF) {
+			hasSelect = true
+			break
+		}
+	}
+	if !hasSelect {
+		return nil, nil
+	}
+	// Count all uses of each ValID across the whole region (including terminators and Vars).
+	useCnt := make(map[ir.ValID]int, len(blk.Insts))
+	for i := range reg.Vars {
+		if reg.Vars[i].InitVal != ir.NoVal {
+			useCnt[reg.Vars[i].InitVal]++
+		}
+	}
+	for _, b := range reg.Blocks {
+		if b == nil {
+			continue
+		}
+		if b.Term.Kind == ir.TermCondBr && b.Term.CondVal != ir.NoVal {
+			useCnt[b.Term.CondVal]++
+		}
+		if b.Term.BatchPollPC > 0 {
+			if b.Term.BatchPollCnt != ir.NoVal {
+				useCnt[b.Term.BatchPollCnt]++
+			}
+			if b.Term.BatchPollLo != ir.NoVal {
+				useCnt[b.Term.BatchPollLo]++
+			}
+		}
+		for i := range b.Insts {
+			in := &b.Insts[i]
+			if in.Dead {
+				continue
+			}
+			for k := uint8(0); k < in.NumArgs; k++ {
+				useCnt[in.Args[k]]++
+			}
+		}
+	}
+	defIdx := make(map[ir.ValID]int, len(blk.Insts))
+	for i := range blk.Insts {
+		if !blk.Insts[i].Dead {
+			defIdx[blk.Insts[i].ID] = i
+		}
+	}
+	for selIdx := range blk.Insts {
+		sel := &blk.Insts[selIdx]
+		if sel.Dead || (sel.Op != ir.OpSelectI && sel.Op != ir.OpSelectF) || sel.NumArgs != 3 {
+			continue
+		}
+		condID := sel.Args[0]
+		notIdx := -1
+		invert := false
+		if ni, ok := defIdx[condID]; ok && ni < selIdx && ni != skipNot && useCnt[condID] == 1 {
+			if nInst := &blk.Insts[ni]; !nInst.Dead && nInst.Op == ir.OpNotB && nInst.NumArgs == 1 {
+				notIdx = ni
+				invert = true
+				condID = nInst.Args[0]
+			}
+		}
+		cmpIdx, ok := defIdx[condID]
+		if !ok || cmpIdx >= selIdx || cmpIdx == skipCmp || useCnt[condID] != 1 {
+			continue
+		}
+		if notIdx >= 0 && cmpIdx >= notIdx {
+			continue
+		}
+		cmp := &blk.Insts[cmpIdx]
+		if cmp.Dead || (cmp.Op != ir.OpCmpI && cmp.Op != ir.OpCmpF) || cmp.NumArgs != 2 {
+			continue
+		}
+		// On AMD64, OpCmpF fused into OpSelectI only supports ordered inequalities (LT/LE/GT/GE).
+		if cmp.Op == ir.OpCmpF && sel.Op == ir.OpSelectI && !allowCmpFForSelectI {
+			if cmp.AuxCond == ir.CmpEQ || cmp.AuxCond == ir.CmpNE {
+				continue
+			}
+		}
+		// Verify no instruction in (cmpIdx, selIdx) overwrites cmp's operand locations or has side effects.
+		aLoc := alloc.ValLoc[cmp.Args[0]]
+		bLoc := alloc.ValLoc[cmp.Args[1]]
+		safe := true
+		for k := cmpIdx + 1; k < selIdx; k++ {
+			if k == notIdx {
+				continue
+			}
+			mid := &blk.Insts[k]
+			if mid.Dead {
+				continue
+			}
+			switch mid.Op {
+			case ir.OpConstInt, ir.OpConstFloat, ir.OpConstBool, ir.OpGetVar, ir.OpSetVar,
+				ir.OpAddI, ir.OpSubI, ir.OpMulI, ir.OpAddIImm,
+				ir.OpAndI, ir.OpOrI, ir.OpXorI, ir.OpShlI, ir.OpShrI, ir.OpSarI,
+				ir.OpNegI, ir.OpBNotI, ir.OpAddF, ir.OpSubF, ir.OpMulF, ir.OpDivF,
+				ir.OpNegF, ir.OpIntToFloat, ir.OpNotB:
+			default:
+				safe = false
+			}
+			if !safe {
+				break
+			}
+			if mid.Op == ir.OpSetVar {
+				vloc := alloc.VarLoc[mid.AuxIdx]
+				if vloc == aLoc || vloc == bLoc {
+					safe = false
+					break
+				}
+			} else if mid.ID != ir.NoVal {
+				kloc := alloc.ValLoc[mid.ID]
+				if kloc == aLoc || kloc == bLoc {
+					safe = false
+					break
+				}
+			}
+		}
+		if !safe {
+			continue
+		}
+		if fused == nil {
+			fused = make(map[int]fusedSelectInfo, 4)
+			skip = make(map[int]bool, 8)
+		}
+		fused[selIdx] = fusedSelectInfo{cmpIdx: cmpIdx, notIdx: notIdx, invert: invert}
+		skip[cmpIdx] = true
+		if notIdx >= 0 {
+			skip[notIdx] = true
+		}
+	}
+	return fused, skip
+}
+
 // findUnusedFusedCmpConst returns the index of a single-use OpConstInt in blk
 // whose sole consumer is the fused OpCmpI at cmpIdx (when its immediate fits [minImm, maxImm]).
 // Returns -1 when no constant can be elided.

@@ -430,16 +430,17 @@ func ifConvertPureDiamonds(reg *LoopRegion) bool {
 				return nil, false
 			}
 			switch in.Op {
-			case OpConstInt, OpConstBool, OpGetVar,
+			case OpConstInt, OpConstFloat, OpConstBool, OpGetVar,
 				OpAddI, OpSubI, OpMulI, OpAddIImm,
 				OpAndI, OpOrI, OpXorI, OpShlI, OpShrI, OpSarI,
-				OpNegI, OpBNotI, OpCmpI, OpNotB, OpSelectI:
+				OpNegI, OpBNotI, OpCmpI, OpNotB, OpSelectI,
+				OpAddF, OpSubF, OpMulF, OpNegF, OpIntToFloat, OpCmpF, OpSelectF:
 			case OpSetVar:
 				if in.NumArgs != 1 || in.AuxIdx < 0 || int(in.AuxIdx) >= len(reg.Vars) {
 					return nil, false
 				}
 				lv := &reg.Vars[in.AuxIdx]
-				if (lv.Type != TInt && lv.Type != TBool) || lv.IsForIdx {
+				if (lv.Type != TInt && lv.Type != TBool && lv.Type != TFloat) || lv.IsForIdx {
 					return nil, false
 				}
 				if written == nil {
@@ -685,9 +686,13 @@ func ifConvertPureDiamonds(reg *LoopRegion) bool {
 				continue
 			}
 			selID := reg.newVal()
+			selOp := OpSelectI
+			if reg.Vars[vi].Type == TFloat {
+				selOp = OpSelectF
+			}
 			blk.Insts = append(blk.Insts, Inst{
 				ID:       selID,
-				Op:       OpSelectI,
+				Op:       selOp,
 				Type:     reg.Vars[vi].Type,
 				Args:     [3]ValID{condV, tv, fv},
 				NumArgs:  3,

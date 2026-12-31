@@ -780,7 +780,23 @@ func (a *Assembler) DIVSDMem(dst XReg, m Mem)  { a.emitSSE2RegMem(0xF2, 0x5E, ds
 func (a *Assembler) UCOMISD(lhs, rhs XReg)     { a.emitSSE2RegReg(0x66, 0x2E, lhs, rhs) }
 func (a *Assembler) XORPD(dst, src XReg)       { a.emitSSE2RegReg(0x66, 0x57, dst, src) }
 func (a *Assembler) ANDPD(dst, src XReg)       { a.emitSSE2RegReg(0x66, 0x54, dst, src) }
+func (a *Assembler) ANDNPD(dst, src XReg)      { a.emitSSE2RegReg(0x66, 0x55, dst, src) }
+func (a *Assembler) ORPD(dst, src XReg)        { a.emitSSE2RegReg(0x66, 0x56, dst, src) }
 func (a *Assembler) XORPS(dst, src XReg)       { a.emitSSE2RegReg(0x00, 0x57, dst, src) }
+
+// SSE2 CMPSD comparison predicates.
+const (
+	CmpSDEQ  byte = 0
+	CmpSDLT  byte = 1
+	CmpSDLE  byte = 2
+	CmpSDNEQ byte = 4
+)
+
+// CMPSD compares low float64 lanes of dst and src, setting dst[63:0] to all-1s or all-0s.
+func (a *Assembler) CMPSD(dst, src XReg, pred byte) {
+	a.emitSSE2RegReg(0xF2, 0xC2, dst, src)
+	a.emit1(pred)
+}
 
 // CVTSI2SDQ converts signed int64 in src to float64 in dst.
 func (a *Assembler) CVTSI2SDQ(dst XReg, src Reg) {

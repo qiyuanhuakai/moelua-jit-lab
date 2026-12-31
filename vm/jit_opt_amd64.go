@@ -115,6 +115,13 @@ func (e *x64OptEmit) loadF(loc ir.RegLoc, scratch amd64.XReg) amd64.XReg {
 	return scratch
 }
 
+func (e *x64OptEmit) dstG(loc ir.RegLoc, scratch amd64.Reg) amd64.Reg {
+	if loc.Phys >= 0 {
+		return x64OptGPRs[loc.Phys]
+	}
+	return scratch
+}
+
 func (e *x64OptEmit) dstF(loc ir.RegLoc, scratch amd64.XReg) amd64.XReg {
 	if loc.Phys >= 0 {
 		return x64OptFPs[loc.Phys]
@@ -3047,8 +3054,9 @@ func (e *x64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 		clear(e.fusedLoc)
 	}
 	skipConst := findUnusedFusedCmpConst(blk, skipCmp, -0x80000000, 0x7fffffff)
+	fusedSel, skipSel := findFusedSelectCmps(blk, e.reg, e.alloc, skipCmp, skipNot, false)
 	for i := 0; i < len(blk.Insts); i++ {
-		if i == skipCmp || i == skipNot || i == skipConst {
+		if i == skipCmp || i == skipNot || i == skipConst || skipSel[i] {
 			continue
 		}
 		in := &blk.Insts[i]
@@ -3090,8 +3098,9 @@ func (e *x64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 		case ir.OpAddI:
 			l := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
 			r := e.loadG(e.alloc.ValLoc[in.Args[1]], amd64.RCX)
-			e.a.LEAQ(amd64.RAX, amd64.Indexed(l, r, 1, 0))
-			e.storeG(loc, amd64.RAX)
+			d := e.dstG(loc, amd64.RAX)
+			e.a.LEAQ(d, amd64.Indexed(l, r, 1, 0))
+			e.storeG(loc, d)
 		case ir.OpSubI:
 			l := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
 			r := e.loadG(e.alloc.ValLoc[in.Args[1]], amd64.RCX)
@@ -3126,13 +3135,14 @@ func (e *x64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 				continue
 			}
 			l := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
+			d := e.dstG(loc, amd64.RAX)
 			if in.ImmI >= -0x80000000 && in.ImmI <= 0x7fffffff {
-				e.a.LEAQ(amd64.RAX, amd64.BaseDisp(l, int32(in.ImmI)))
+				e.a.LEAQ(d, amd64.BaseDisp(l, int32(in.ImmI)))
 			} else {
 				e.a.MOVImm64(amd64.RCX, uint64(in.ImmI))
-				e.a.LEAQ(amd64.RAX, amd64.Indexed(l, amd64.RCX, 1, 0))
+				e.a.LEAQ(d, amd64.Indexed(l, amd64.RCX, 1, 0))
 			}
-			e.storeG(loc, amd64.RAX)
+			e.storeG(loc, d)
 		case ir.OpIDivI:
 			l := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
 			r := e.loadG(e.alloc.ValLoc[in.Args[1]], amd64.RCX)
@@ -3298,9 +3308,57 @@ func (e *x64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 			vR := e.loadG(e.alloc.ValLoc[in.Args[1]], amd64.RAX)
 			e.a.MOVQStore(amd64.BaseDisp(uvR, 0), vR)
 		case ir.OpSelectI:
-			cLoc := e.alloc.ValLoc[in.Args[0]]
 			tLoc := e.alloc.ValLoc[in.Args[1]]
 			fLoc := e.alloc.ValLoc[in.Args[2]]
+			if fi, ok := fusedSel[i]; ok {
+				if fi.invert {
+					tLoc, fLoc = fLoc, tLoc
+				}
+				cmp := &blk.Insts[fi.cmpIdx]
+				var posCond, negCond amd64.Cond
+				if cmp.Op == ir.OpCmpI {
+					e.emitCmpIImmOrReg(cmp.Args[0], cmp.Args[1], blk)
+					posCond = mapX64IntCond(cmp.AuxCond)
+					negCond = mapX64NegIntCond(cmp.AuxCond)
+				} else {
+					// OpCmpF (LT, LE, GT, GE): NaN sets CF=1,ZF=1,PF=1 so A/AE are false and B/BE are true.
+					l := e.loadF(e.alloc.ValLoc[cmp.Args[0]], amd64.XMM12)
+					r := e.loadF(e.alloc.ValLoc[cmp.Args[1]], amd64.XMM13)
+					switch cmp.AuxCond {
+					case ir.CmpGT:
+						e.a.UCOMISD(l, r)
+						posCond, negCond = amd64.A, amd64.BE
+					case ir.CmpGE:
+						e.a.UCOMISD(l, r)
+						posCond, negCond = amd64.AE, amd64.B
+					case ir.CmpLT:
+						e.a.UCOMISD(r, l)
+						posCond, negCond = amd64.A, amd64.BE
+					default: // CmpLE
+						e.a.UCOMISD(r, l)
+						posCond, negCond = amd64.AE, amd64.B
+					}
+				}
+				if loc.Phys >= 0 && loc == tLoc {
+					fR := e.loadG(fLoc, amd64.RDX)
+					e.a.CMOVQ(negCond, x64OptGPRs[loc.Phys], fR)
+					continue
+				}
+				if loc.Phys >= 0 && loc == fLoc {
+					tR := e.loadG(tLoc, amd64.RDX)
+					e.a.CMOVQ(posCond, x64OptGPRs[loc.Phys], tR)
+					continue
+				}
+				tR := e.loadG(tLoc, amd64.RAX)
+				fR := e.loadG(fLoc, amd64.RDX)
+				if tR != amd64.RAX {
+					e.a.MOVQ(amd64.RAX, tR)
+				}
+				e.a.CMOVQ(negCond, amd64.RAX, fR)
+				e.storeG(loc, amd64.RAX)
+				continue
+			}
+			cLoc := e.alloc.ValLoc[in.Args[0]]
 			cR := e.loadG(cLoc, amd64.RCX)
 			if loc.Phys >= 0 && loc == tLoc && loc != cLoc {
 				fR := e.loadG(fLoc, amd64.RDX)
@@ -3323,18 +3381,65 @@ func (e *x64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 			e.a.CMOVQ(amd64.E, amd64.RAX, fR)
 			e.storeG(loc, amd64.RAX)
 		case ir.OpSelectF:
-			cR := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
-			lFalse := e.a.NewLabel()
-			lDone := e.a.NewLabel()
-			e.a.TESTQ(cR, cR)
-			e.a.JCC(amd64.E, lFalse)
-			tF := e.loadF(e.alloc.ValLoc[in.Args[1]], amd64.XMM12)
-			e.storeF(loc, tF)
-			e.a.JMP(lDone)
-			e.a.Bind(lFalse)
-			fF := e.loadF(e.alloc.ValLoc[in.Args[2]], amd64.XMM12)
-			e.storeF(loc, fF)
-			e.a.Bind(lDone)
+			tLoc := e.alloc.ValLoc[in.Args[1]]
+			fLoc := e.alloc.ValLoc[in.Args[2]]
+			// Compute 64-bit all-1s/all-0s mask in XMM14 (100% branchless, IEEE-754 NaN & -0.0 exact).
+			if fi, ok := fusedSel[i]; ok {
+				if fi.invert {
+					tLoc, fLoc = fLoc, tLoc
+				}
+				cmp := &blk.Insts[fi.cmpIdx]
+				if cmp.Op == ir.OpCmpF {
+					l := e.loadF(e.alloc.ValLoc[cmp.Args[0]], amd64.XMM12)
+					r := e.loadF(e.alloc.ValLoc[cmp.Args[1]], amd64.XMM13)
+					switch cmp.AuxCond {
+					case ir.CmpEQ:
+						e.a.MOVAPD(amd64.XMM14, l)
+						e.a.CMPSD(amd64.XMM14, r, amd64.CmpSDEQ)
+					case ir.CmpNE:
+						e.a.MOVAPD(amd64.XMM14, l)
+						e.a.CMPSD(amd64.XMM14, r, amd64.CmpSDNEQ)
+					case ir.CmpLT:
+						e.a.MOVAPD(amd64.XMM14, l)
+						e.a.CMPSD(amd64.XMM14, r, amd64.CmpSDLT)
+					case ir.CmpLE:
+						e.a.MOVAPD(amd64.XMM14, l)
+						e.a.CMPSD(amd64.XMM14, r, amd64.CmpSDLE)
+					case ir.CmpGT:
+						e.a.MOVAPD(amd64.XMM14, r)
+						e.a.CMPSD(amd64.XMM14, l, amd64.CmpSDLT)
+					default: // CmpGE
+						e.a.MOVAPD(amd64.XMM14, r)
+						e.a.CMPSD(amd64.XMM14, l, amd64.CmpSDLE)
+					}
+				} else {
+					e.emitCmpIImmOrReg(cmp.Args[0], cmp.Args[1], blk)
+					e.a.SETCC(mapX64IntCond(cmp.AuxCond), amd64.RAX)
+					e.a.MOVZXBQReg(amd64.RAX, amd64.RAX)
+					e.a.NEGQ(amd64.RAX)
+					e.a.MOVQToX(amd64.XMM14, amd64.RAX)
+				}
+			} else {
+				cR := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RCX)
+				e.a.XORQ(amd64.RAX, amd64.RAX)
+				e.a.TESTQ(cR, cR)
+				e.a.SETCC(amd64.NE, amd64.RAX)
+				e.a.NEGQ(amd64.RAX)
+				e.a.MOVQToX(amd64.XMM14, amd64.RAX)
+			}
+			tF := e.loadF(tLoc, amd64.XMM12)
+			fF := e.loadF(fLoc, amd64.XMM13)
+			d := amd64.XMM12
+			if loc.Phys >= 0 && x64OptFPs[loc.Phys] != fF {
+				d = x64OptFPs[loc.Phys]
+			}
+			if tF != d {
+				e.a.MOVAPD(d, tF)
+			}
+			e.a.ANDPD(d, amd64.XMM14)
+			e.a.ANDNPD(amd64.XMM14, fF)
+			e.a.ORPD(d, amd64.XMM14)
+			e.storeF(loc, d)
 		case ir.OpGuardInnerPoll:
 			loR := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
 			hiR := e.loadG(e.alloc.ValLoc[in.Args[1]], amd64.RCX)
@@ -3679,14 +3784,18 @@ func (e *x64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 		case ir.OpLoadArrFloat:
 			baseR := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
 			idxR := e.loadG(e.alloc.ValLoc[in.Args[1]], amd64.RCX)
-			e.a.LEAQ(amd64.RCX, amd64.BaseDisp(idxR, -1))
-			if !in.BCE {
-				lenR := e.loadG(e.alloc.LenLoc[in.Args[0]], amd64.RDX)
-				e.a.CMPQ(amd64.RCX, lenR)
-				e.a.JCC(amd64.AE, e.deopt)
+			d := e.dstF(loc, amd64.XMM12)
+			if in.BCE {
+				e.a.MOVSDLoad(d, amd64.Indexed(baseR, idxR, 8, -8))
+				e.storeF(loc, d)
+				continue
 			}
-			e.a.MOVSDLoad(amd64.XMM12, amd64.Indexed(baseR, amd64.RCX, 8, 0))
-			e.storeF(loc, amd64.XMM12)
+			e.a.LEAQ(amd64.RCX, amd64.BaseDisp(idxR, -1))
+			lenR := e.loadG(e.alloc.LenLoc[in.Args[0]], amd64.RDX)
+			e.a.CMPQ(amd64.RCX, lenR)
+			e.a.JCC(amd64.AE, e.deopt)
+			e.a.MOVSDLoad(d, amd64.Indexed(baseR, amd64.RCX, 8, 0))
+			e.storeF(loc, d)
 
 		case ir.OpLoadArrGenericFloat:
 			baseR := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
@@ -3703,8 +3812,9 @@ func (e *x64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 				e.a.CMPQMemImm(amd64.BaseDisp(amd64.RCX, jitValTag), int32(tagFloat))
 				e.a.JCC(amd64.NE, e.deopt)
 			}
-			e.a.MOVSDLoad(amd64.XMM12, amd64.BaseDisp(amd64.RCX, jitValBits))
-			e.storeF(loc, amd64.XMM12)
+			d := e.dstF(loc, amd64.XMM12)
+			e.a.MOVSDLoad(d, amd64.BaseDisp(amd64.RCX, jitValBits))
+			e.storeF(loc, d)
 
 		case ir.OpLoadArrBool:
 			baseR := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
@@ -3906,12 +4016,15 @@ func (e *x64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 		case ir.OpStoreArrFlt:
 			baseR := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RAX)
 			idxR := e.loadG(e.alloc.ValLoc[in.Args[1]], amd64.RCX)
-			e.a.LEAQ(amd64.RCX, amd64.BaseDisp(idxR, -1))
-			if !in.BCE {
-				lenR := e.loadG(e.alloc.LenLoc[in.Args[0]], amd64.RDX)
-				e.a.CMPQ(amd64.RCX, lenR)
-				e.a.JCC(amd64.AE, e.deopt)
+			if in.BCE {
+				valF := e.loadF(e.alloc.ValLoc[in.Args[2]], amd64.XMM12)
+				e.a.MOVSDStore(amd64.Indexed(baseR, idxR, 8, -8), valF)
+				continue
 			}
+			e.a.LEAQ(amd64.RCX, amd64.BaseDisp(idxR, -1))
+			lenR := e.loadG(e.alloc.LenLoc[in.Args[0]], amd64.RDX)
+			e.a.CMPQ(amd64.RCX, lenR)
+			e.a.JCC(amd64.AE, e.deopt)
 			valF := e.loadF(e.alloc.ValLoc[in.Args[2]], amd64.XMM12)
 			e.a.MOVSDStore(amd64.Indexed(baseR, amd64.RCX, 8, 0), valF)
 

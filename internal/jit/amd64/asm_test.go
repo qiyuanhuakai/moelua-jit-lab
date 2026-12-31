@@ -81,6 +81,21 @@ func TestEncodeEdgeCasesAndModRMSIB(t *testing.T) {
 			emit: func(a *Assembler) { a.SHLQImm(RAX, 0) },
 			want: []byte{},
 		},
+		{
+			name: "ANDNPD XMM14, XMM13",
+			emit: func(a *Assembler) { a.ANDNPD(XMM14, XMM13) },
+			want: []byte{0x66, 0x45, 0x0F, 0x55, 0xF5},
+		},
+		{
+			name: "ORPD XMM12, XMM14",
+			emit: func(a *Assembler) { a.ORPD(XMM12, XMM14) },
+			want: []byte{0x66, 0x45, 0x0F, 0x56, 0xE6},
+		},
+		{
+			name: "CMPSD XMM14, XMM1, LT",
+			emit: func(a *Assembler) { a.CMPSD(XMM14, XMM1, CmpSDLT) },
+			want: []byte{0xF2, 0x44, 0x0F, 0xC2, 0xF1, 0x01},
+		},
 	}
 
 	for _, tc := range tests {

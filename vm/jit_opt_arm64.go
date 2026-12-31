@@ -2850,8 +2850,9 @@ func (e *a64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 		clear(e.fusedLoc)
 	}
 	skipConst := findUnusedFusedCmpConst(blk, skipCmp, 0, 4095)
+	fusedSel, skipSel := findFusedSelectCmps(blk, e.reg, e.alloc, skipCmp, skipNot, true)
 	for i := 0; i < len(blk.Insts); i++ {
-		if i == skipCmp || i == skipNot || i == skipConst {
+		if i == skipCmp || i == skipNot || i == skipConst || skipSel[i] {
 			continue
 		}
 		in := &blk.Insts[i]
@@ -3051,17 +3052,65 @@ func (e *a64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 			vR := e.loadG(e.alloc.ValLoc[in.Args[1]], arm64.X13)
 			e.a.STR(vR, uvR, 0)
 		case ir.OpSelectI:
+			tLoc := e.alloc.ValLoc[in.Args[1]]
+			fLoc := e.alloc.ValLoc[in.Args[2]]
+			if fi, ok := fusedSel[i]; ok {
+				if fi.invert {
+					tLoc, fLoc = fLoc, tLoc
+				}
+				cmp := &blk.Insts[fi.cmpIdx]
+				var cond arm64.Cond
+				if cmp.Op == ir.OpCmpI {
+					e.emitCmpIImmOrReg(cmp.Args[0], cmp.Args[1], blk)
+					cond = mapA64IntCond(cmp.AuxCond)
+				} else {
+					l := e.loadF(e.alloc.ValLoc[cmp.Args[0]], arm64.D24)
+					r := e.loadF(e.alloc.ValLoc[cmp.Args[1]], arm64.D25)
+					e.a.FCMP(l, r)
+					cond = mapA64FPCond(cmp.AuxCond)
+				}
+				tR := e.loadG(tLoc, arm64.X14)
+				fR := e.loadG(fLoc, arm64.X15)
+				d := e.dstG(loc, arm64.X12)
+				e.a.CSEL(d, tR, fR, cond)
+				e.storeG(loc, d)
+				continue
+			}
 			cR := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
-			tR := e.loadG(e.alloc.ValLoc[in.Args[1]], arm64.X13)
-			fR := e.loadG(e.alloc.ValLoc[in.Args[2]], arm64.X14)
+			tR := e.loadG(tLoc, arm64.X13)
+			fR := e.loadG(fLoc, arm64.X14)
 			d := e.dstG(loc, arm64.X15)
 			e.a.CMPImm(cR, 0)
 			e.a.CSEL(d, tR, fR, arm64.NE)
 			e.storeG(loc, d)
 		case ir.OpSelectF:
+			tLoc := e.alloc.ValLoc[in.Args[1]]
+			fLoc := e.alloc.ValLoc[in.Args[2]]
+			if fi, ok := fusedSel[i]; ok {
+				if fi.invert {
+					tLoc, fLoc = fLoc, tLoc
+				}
+				cmp := &blk.Insts[fi.cmpIdx]
+				var cond arm64.Cond
+				if cmp.Op == ir.OpCmpI {
+					e.emitCmpIImmOrReg(cmp.Args[0], cmp.Args[1], blk)
+					cond = mapA64IntCond(cmp.AuxCond)
+				} else {
+					l := e.loadF(e.alloc.ValLoc[cmp.Args[0]], arm64.D24)
+					r := e.loadF(e.alloc.ValLoc[cmp.Args[1]], arm64.D25)
+					e.a.FCMP(l, r)
+					cond = mapA64FPCond(cmp.AuxCond)
+				}
+				tF := e.loadF(tLoc, arm64.D24)
+				fF := e.loadF(fLoc, arm64.D25)
+				d := e.dstF(loc, arm64.D26)
+				e.a.FCSEL(d, tF, fF, cond)
+				e.storeF(loc, d)
+				continue
+			}
 			cR := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X12)
-			tF := e.loadF(e.alloc.ValLoc[in.Args[1]], arm64.D24)
-			fF := e.loadF(e.alloc.ValLoc[in.Args[2]], arm64.D25)
+			tF := e.loadF(tLoc, arm64.D24)
+			fF := e.loadF(fLoc, arm64.D25)
 			d := e.dstF(loc, arm64.D26)
 			e.a.CMPImm(cR, 0)
 			e.a.FCSEL(d, tF, fF, arm64.NE)
