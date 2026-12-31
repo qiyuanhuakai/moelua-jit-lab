@@ -1,3 +1,5 @@
+//go:build (arm64 || amd64) && !moeluanojit && !moeluafloatnil && !moeluafaithful && !moeluaregcheck
+
 package vm
 
 import "github.com/yuchanns/moelua/bytecode"
