@@ -393,6 +393,8 @@ func (e *a64OptEmit) emitForIntLoop() {
 		needSpills := 25
 		if ps.HasSeq2 {
 			needSpills = 19
+		} else if ps.HasLut || ps.SrcKind == ir.PeriodicSrcArrFloat {
+			needSpills = 24
 		}
 		lenOK := (ps.SrcKind == ir.PeriodicSrcStrByte || e.alloc.LenLoc[ps.SrcVal].Phys >= 0 || e.alloc.LenLoc[ps.SrcVal].Spill >= 0) &&
 			(!ps.HasLut || e.alloc.LenLoc[ps.LutVal].Phys >= 0 || e.alloc.LenLoc[ps.LutVal].Spill >= 0) &&

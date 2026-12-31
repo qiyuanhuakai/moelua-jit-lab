@@ -238,6 +238,7 @@ func matchPeriodicSeqSingleBlock(
 	blk := reg.Blocks[0]
 	defs := make(map[ValID]*Inst, len(blk.Insts))
 	var loads []*Inst
+	var unguardedMods []*Inst
 	var setAcc *Inst
 	for i := range blk.Insts {
 		in := &blk.Insts[i]
@@ -250,7 +251,11 @@ func matchPeriodicSeqSingleBlock(
 		switch in.Op {
 		case OpConstInt:
 			consts[in.ID] = in.ImmI
-		case OpGetVar, OpAddIImm, OpAddI, OpSubI, OpMulI, OpAndI, OpOrI, OpModI, OpXorI, OpIntToFloat, OpAddF, OpCmpI, OpCmpF, OpNotB, OpSelectI, OpSelectF:
+		case OpModI:
+			if !in.BCE {
+				unguardedMods = append(unguardedMods, in)
+			}
+		case OpGetVar, OpAddIImm, OpAddI, OpSubI, OpMulI, OpAndI, OpOrI, OpXorI, OpIntToFloat, OpAddF, OpCmpI, OpCmpF, OpNotB, OpSelectI, OpSelectF:
 		case OpLoadStrByte:
 			if !preStr[in.Args[0]] || len(loads) >= 2 {
 				return nil
@@ -280,7 +285,7 @@ func matchPeriodicSeqSingleBlock(
 	}
 	srcLoad, lutLoad, ok := splitPeriodicLoads(loads)
 	if !ok {
-		return matchPeriodicSeq2SingleBlock(reg, loads, setAcc, idxVar, accVar, accType, preDefs, defs, consts)
+		return matchPeriodicSeq2SingleBlock(reg, loads, setAcc, unguardedMods, idxVar, accVar, accType, preDefs, defs, consts)
 	}
 	valLoad := srcLoad
 	if lutLoad != nil {
@@ -297,8 +302,11 @@ func matchPeriodicSeqSingleBlock(
 	} else if srcLoad.Op == OpLoadArrFloat {
 		srcKind = PeriodicSrcArrFloat
 	}
-	ps := buildPeriodicSeqPlan(reg, srcKind, opKind, srcLoad.Args[0], srcLoad.Args[1], idxVar, accVar, preDefs, defs, consts)
-	if ps != nil && lutLoad != nil {
+	ps, usedMod := buildPeriodicSeqPlan(reg, srcKind, opKind, srcLoad.Args[0], srcLoad.Args[1], idxVar, accVar, preDefs, defs, consts)
+	if ps == nil || !allUnguardedModsMatched(unguardedMods, usedMod) {
+		return nil
+	}
+	if lutLoad != nil {
 		ps.HasLut = true
 		ps.LutIsFlt = lutLoad.Op == OpLoadArrFloat
 		ps.LutVal = lutLoad.Args[0]
@@ -393,6 +401,7 @@ func matchPeriodicSeqDiamondMinMax(
 	defs := make(map[ValID]*Inst, len(b0.Insts))
 	lastVarVal := make(map[int]ValID, 4)
 	var loads []*Inst
+	var unguardedMods []*Inst
 	for i := range b0.Insts {
 		in := &b0.Insts[i]
 		if in.Dead {
@@ -404,7 +413,11 @@ func matchPeriodicSeqDiamondMinMax(
 		switch in.Op {
 		case OpConstInt:
 			consts[in.ID] = in.ImmI
-		case OpGetVar, OpAddIImm, OpAddI, OpSubI, OpMulI, OpAndI, OpOrI, OpXorI, OpModI, OpCmpI, OpCmpF, OpNotB:
+		case OpModI:
+			if !in.BCE {
+				unguardedMods = append(unguardedMods, in)
+			}
+		case OpGetVar, OpAddIImm, OpAddI, OpSubI, OpMulI, OpAndI, OpOrI, OpXorI, OpCmpI, OpCmpF, OpNotB:
 		case OpSetVar:
 			vi := int(in.AuxIdx)
 			if vi == idxVar || vi == accVar {
@@ -435,7 +448,7 @@ func matchPeriodicSeqDiamondMinMax(
 	}
 	srcLoad, lutLoad, ok := splitPeriodicLoads(loads)
 	if !ok {
-		return matchPeriodicSeq2DiamondMinMax(reg, loads, b0, setAcc, thenGet, thenOnTrue, lastVarVal, idxVar, accVar, accType, preDefs, defs, consts)
+		return matchPeriodicSeq2DiamondMinMax(reg, loads, b0, setAcc, thenGet, thenOnTrue, lastVarVal, unguardedMods, idxVar, accVar, accType, preDefs, defs, consts)
 	}
 	valLoad := srcLoad
 	if lutLoad != nil {
@@ -476,8 +489,11 @@ func matchPeriodicSeqDiamondMinMax(
 	} else if srcLoad.Op == OpLoadArrFloat {
 		srcKind = PeriodicSrcArrFloat
 	}
-	ps := buildPeriodicSeqPlan(reg, srcKind, opKind, srcLoad.Args[0], srcLoad.Args[1], idxVar, accVar, preDefs, defs, consts)
-	if ps != nil && lutLoad != nil {
+	ps, usedMod := buildPeriodicSeqPlan(reg, srcKind, opKind, srcLoad.Args[0], srcLoad.Args[1], idxVar, accVar, preDefs, defs, consts)
+	if ps == nil || !allUnguardedModsMatched(unguardedMods, usedMod) {
+		return nil
+	}
+	if lutLoad != nil {
 		ps.HasLut = true
 		ps.LutIsFlt = lutLoad.Op == OpLoadArrFloat
 		ps.LutVal = lutLoad.Args[0]
@@ -655,6 +671,26 @@ func matchMinMaxCmp(cmp *Inst, loadID ValID, accVar int, negated bool, defs map[
 	}
 }
 
+// allUnguardedModsMatched verifies that every non-BCE (potentially div-by-zero)
+// OpModI in the loop body is one of the periodic index mod instructions whose
+// divisor is guaranteed >= 1 (either compile-time constant >= 1 or runtime-guarded
+// by emitPeriodicSeq/emitPeriodicSeq2 before skipping the scalar loop).
+func allUnguardedModsMatched(unguarded []*Inst, matched ...*Inst) bool {
+	for _, m := range unguarded {
+		found := false
+		for _, ok := range matched {
+			if ok != nil && m == ok {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
 func buildPeriodicSeqPlan(
 	reg *LoopRegion,
 	srcKind PeriodicSrcKind,
@@ -663,11 +699,11 @@ func buildPeriodicSeqPlan(
 	idxVar, accVar int,
 	preDefs, defs map[ValID]*Inst,
 	consts map[ValID]int64,
-) *PeriodicSeqPlan {
+) (*PeriodicSeqPlan, *Inst) {
 	// Recognize base + ((idx + off) % P) or ((idx + off) % P) + base, or & (P-1).
 	add := defs[idxExpr]
 	if add == nil || add.Dead {
-		return nil
+		return nil, nil
 	}
 	var base int64
 	var modID ValID
@@ -677,27 +713,28 @@ func buildPeriodicSeqPlan(
 		modID = add.Args[0]
 	case OpAddI:
 		if add.NumArgs != 2 {
-			return nil
+			return nil, nil
 		}
 		if c, ok := consts[add.Args[1]]; ok {
 			base, modID = c, add.Args[0]
 		} else if c, ok := consts[add.Args[0]]; ok {
 			base, modID = c, add.Args[1]
 		} else {
-			return nil
+			return nil, nil
 		}
 	default:
-		return nil
+		return nil, nil
 	}
 	if base < 1 || base > r7MaxBase {
-		return nil
+		return nil, nil
 	}
 
 	mod := defs[modID]
 	if mod == nil || mod.Dead || mod.NumArgs != 2 {
-		return nil
+		return nil, nil
 	}
 	var xID ValID
+	var usedMod *Inst
 	hasConstP := false
 	var period int64
 	periodVal := NoVal
@@ -709,7 +746,7 @@ func buildPeriodicSeqPlan(
 		pID := mod.Args[1]
 		if c, ok := consts[pID]; ok {
 			if c < 1 || c > r7MaxConstPeriod {
-				return nil
+				return nil, nil
 			}
 			hasConstP = true
 			period = c
@@ -718,8 +755,9 @@ func buildPeriodicSeqPlan(
 			hasConstP = false
 			periodVal = pID
 		} else {
-			return nil
+			return nil, nil
 		}
+		usedMod = mod
 	case OpAndI:
 		var m int64
 		var ok bool
@@ -728,22 +766,22 @@ func buildPeriodicSeqPlan(
 		} else if m, ok = consts[mod.Args[0]]; ok {
 			xID = mod.Args[1]
 		} else {
-			return nil
+			return nil, nil
 		}
 		if m < 0 || m >= r7MaxConstPeriod || (m&(m+1)) != 0 {
-			return nil
+			return nil, nil
 		}
 		hasConstP = true
 		period = m + 1
 		isMask = true
 		isPow2 = true
 	default:
-		return nil
+		return nil, nil
 	}
 
 	offDelta, ok := r7ExtractIdxOff(xID, idxVar, defs, consts)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	return &PeriodicSeqPlan{
 		SrcKind:   srcKind,
@@ -759,7 +797,7 @@ func buildPeriodicSeqPlan(
 		PeriodVal: periodVal,
 		IsPow2:    isPow2,
 		IsMask:    isMask,
-	}
+	}, usedMod
 }
 
 func periodicLCMUnderLimit(p1, p2 int64) (int64, bool) {
@@ -887,6 +925,7 @@ func buildPeriodicSeq2Plan(
 	opKind PeriodicOpKind,
 	combKind PeriodicCombKind,
 	src1, src2 *Inst,
+	unguardedMods []*Inst,
 	idxVar, accVar int,
 	preDefs, defs map[ValID]*Inst,
 	consts map[ValID]int64,
@@ -896,9 +935,9 @@ func buildPeriodicSeq2Plan(
 	if !ok1 || !ok2 {
 		return nil
 	}
-	ps1 := buildPeriodicSeqPlan(reg, k1, opKind, src1.Args[0], src1.Args[1], idxVar, accVar, preDefs, defs, consts)
-	ps2 := buildPeriodicSeqPlan(reg, k2, opKind, src2.Args[0], src2.Args[1], idxVar, accVar, preDefs, defs, consts)
-	if ps1 == nil || ps2 == nil {
+	ps1, mod1 := buildPeriodicSeqPlan(reg, k1, opKind, src1.Args[0], src1.Args[1], idxVar, accVar, preDefs, defs, consts)
+	ps2, mod2 := buildPeriodicSeqPlan(reg, k2, opKind, src2.Args[0], src2.Args[1], idxVar, accVar, preDefs, defs, consts)
+	if ps1 == nil || ps2 == nil || !allUnguardedModsMatched(unguardedMods, mod1, mod2) {
 		return nil
 	}
 	if ps1.HasConstP && ps2.HasConstP {
@@ -924,6 +963,7 @@ func matchPeriodicSeq2SingleBlock(
 	reg *LoopRegion,
 	loads []*Inst,
 	setAcc *Inst,
+	unguardedMods []*Inst,
 	idxVar, accVar int,
 	accType Type,
 	preDefs, defs map[ValID]*Inst,
@@ -941,7 +981,7 @@ func matchPeriodicSeq2SingleBlock(
 	if !ok {
 		return nil
 	}
-	return buildPeriodicSeq2Plan(reg, opKind, combKind, src1, src2, idxVar, accVar, preDefs, defs, consts)
+	return buildPeriodicSeq2Plan(reg, opKind, combKind, src1, src2, unguardedMods, idxVar, accVar, preDefs, defs, consts)
 }
 
 func matchPeriodicSeq2DiamondMinMax(
@@ -951,6 +991,7 @@ func matchPeriodicSeq2DiamondMinMax(
 	setAcc, thenGet *Inst,
 	thenOnTrue bool,
 	lastVarVal map[int]ValID,
+	unguardedMods []*Inst,
 	idxVar, accVar int,
 	accType Type,
 	preDefs, defs map[ValID]*Inst,
@@ -982,7 +1023,7 @@ func matchPeriodicSeq2DiamondMinMax(
 	if !ok {
 		return nil
 	}
-	return buildPeriodicSeq2Plan(reg, opKind, combKind, src1, src2, idxVar, accVar, preDefs, defs, consts)
+	return buildPeriodicSeq2Plan(reg, opKind, combKind, src1, src2, unguardedMods, idxVar, accVar, preDefs, defs, consts)
 }
 
 func r7ExtractIdxOff(xID ValID, idxVar int, defs map[ValID]*Inst, consts map[ValID]int64) (int64, bool) {

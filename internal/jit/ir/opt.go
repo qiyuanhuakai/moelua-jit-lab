@@ -4518,7 +4518,20 @@ func MatchPredPeriodicAdd(reg *LoopRegion) (PredPeriodicAdd, bool) {
 			switch in.Op {
 			case OpConstInt:
 				b0Consts[in.ID] = in.ImmI
-			case OpGetVar, OpAndI, OpModI, OpAddIImm, OpAddI, OpSubI, OpCmpI:
+			case OpModI:
+				if !in.BCE {
+					if in.NumArgs != 2 {
+						return zero, false
+					}
+					c, ok := b0Consts[in.Args[1]]
+					if !ok {
+						c, ok = preConstInt[in.Args[1]]
+					}
+					if !ok || c == 0 {
+						return zero, false
+					}
+				}
+			case OpGetVar, OpAndI, OpAddIImm, OpAddI, OpSubI, OpCmpI:
 			default:
 				return zero, false
 			}
@@ -4671,7 +4684,20 @@ func MatchPredPeriodicAdd(reg *LoopRegion) (PredPeriodicAdd, bool) {
 		switch in.Op {
 		case OpConstInt:
 			constInt[in.ID] = in.ImmI
-		case OpGetVar, OpAndI, OpModI, OpAddIImm, OpAddI, OpSubI, OpAddF, OpCmpI, OpSelectI, OpSelectF:
+		case OpModI:
+			if !in.BCE {
+				if in.NumArgs != 2 {
+					return zero, false
+				}
+				c, ok := constInt[in.Args[1]]
+				if !ok {
+					c, ok = preConstInt[in.Args[1]]
+				}
+				if !ok || c == 0 {
+					return zero, false
+				}
+			}
+		case OpGetVar, OpAndI, OpAddIImm, OpAddI, OpSubI, OpAddF, OpCmpI, OpSelectI, OpSelectF:
 		case OpSetVar:
 			if int(in.AuxIdx) != accVar || setInst != nil {
 				return zero, false

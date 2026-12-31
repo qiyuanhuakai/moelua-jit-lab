@@ -299,7 +299,22 @@ func matchPeriodicStrByte(reg *LoopRegion) *PeriodicStrBytePlan {
 		}
 		defs[in.ID] = in
 		switch in.Op {
-		case OpConstInt, OpGetVar, OpAddIImm, OpAddI, OpSubI, OpAndI, OpModI, OpIntToFloat, OpAddF:
+		case OpConstInt, OpGetVar, OpAddIImm, OpAddI, OpSubI, OpAndI, OpIntToFloat, OpAddF:
+		case OpModI:
+			if !in.BCE {
+				if in.NumArgs != 2 {
+					return nil
+				}
+				c, ok := consts[in.Args[1]]
+				if !ok {
+					if cd := defs[in.Args[1]]; cd != nil && !cd.Dead && cd.Op == OpConstInt {
+						c, ok = cd.ImmI, true
+					}
+				}
+				if !ok || c == 0 {
+					return nil
+				}
+			}
 		case OpLoadStrByte:
 			if loadByte != nil || !in.BCE || !preStr[in.Args[0]] {
 				return nil
