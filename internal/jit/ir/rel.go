@@ -1042,7 +1042,7 @@ func runRelOpt(reg *LoopRegion) RelStats {
 			transferInst(m, in)
 		}
 
-		if blk.Term.CondVal != NoVal {
+		if blk.Term.Kind == TermCondBr && blk.Term.CondVal != NoVal {
 			if r, ok := remap[blk.Term.CondVal]; ok {
 				blk.Term.CondVal = r
 			}

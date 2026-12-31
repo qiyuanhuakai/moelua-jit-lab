@@ -257,7 +257,7 @@ func runSuperopt(reg *LoopRegion) SuperoptStats {
 		if blk == nil {
 			continue
 		}
-		if blk.Term.CondVal != NoVal {
+		if blk.Term.Kind == TermCondBr && blk.Term.CondVal != NoVal {
 			useCount[blk.Term.CondVal]++
 		}
 		for i := range blk.Insts {
@@ -892,7 +892,7 @@ func runSuperopt(reg *LoopRegion) SuperoptStats {
 			}
 		}
 
-		if blk.Term.CondVal != NoVal {
+		if blk.Term.Kind == TermCondBr && blk.Term.CondVal != NoVal {
 			if r, ok := remap[blk.Term.CondVal]; ok {
 				blk.Term.CondVal = r
 			}

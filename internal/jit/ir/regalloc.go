@@ -138,7 +138,7 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 		} else if blk.Term.Kind == TermExit {
 			w = 0
 		}
-		if blk.Term.CondVal != NoVal {
+		if blk.Term.Kind == TermCondBr && blk.Term.CondVal != NoVal {
 			arrScore[blk.Term.CondVal] += w
 		}
 		for idx := range blk.Insts {
@@ -278,7 +278,7 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 		}
 	}
 	for _, blk := range reg.Blocks {
-		if blk.Term.CondVal != NoVal {
+		if blk.Term.Kind == TermCondBr && blk.Term.CondVal != NoVal {
 			usedInBody[blk.Term.CondVal] = true
 		}
 		for i := range blk.Insts {
@@ -635,7 +635,7 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 				}
 			}
 		}
-		if blk.Term.CondVal != NoVal {
+		if blk.Term.Kind == TermCondBr && blk.Term.CondVal != NoVal {
 			lastUse[blk.Term.CondVal] = len(blk.Insts)
 		}
 		if blk.Term.BatchPollPC > 0 {

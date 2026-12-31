@@ -479,7 +479,7 @@ func ifConvertPureDiamonds(reg *LoopRegion) bool {
 			if blk == nil || bi == armA || bi == armB {
 				continue
 			}
-			if defs[blk.Term.CondVal] {
+			if blk.Term.Kind == TermCondBr && defs[blk.Term.CondVal] {
 				return false
 			}
 			for i := range blk.Insts {
@@ -1525,7 +1525,7 @@ func hoistInnerWhileInvariantSlots(reg *LoopRegion) bool {
 			if blk == nil || bi == hbID {
 				continue
 			}
-			if blk.Term.CondVal == gs.ID {
+			if blk.Term.Kind == TermCondBr && blk.Term.CondVal == gs.ID {
 				usedOutsideHB = true
 				break
 			}
@@ -3044,7 +3044,7 @@ func elimDeadLoopVars(reg *LoopRegion) {
 					}
 				}
 			}
-			if blk.Term.CondVal != NoVal {
+			if blk.Term.Kind == TermCondBr && blk.Term.CondVal != NoVal {
 				uses[blk.Term.CondVal]++
 			}
 			// Walk backwards to tag values feeding only SetVar(v, ...) for one var v.
@@ -5127,7 +5127,7 @@ func runBlockCSE(reg *LoopRegion) {
 				}
 			}
 		}
-		if blk.Term.CondVal != NoVal {
+		if blk.Term.Kind == TermCondBr && blk.Term.CondVal != NoVal {
 			if r, ok := remap[blk.Term.CondVal]; ok {
 				blk.Term.CondVal = r
 			}
@@ -7407,8 +7407,10 @@ func runNewTableSmallSRA(reg *LoopRegion) bool {
 					}
 				}
 			}
-			if r := resolve(blk.Term.CondVal); r != blk.Term.CondVal {
-				blk.Term.CondVal = r
+			if blk.Term.Kind == TermCondBr && blk.Term.CondVal != NoVal {
+				if r := resolve(blk.Term.CondVal); r != blk.Term.CondVal {
+					blk.Term.CondVal = r
+				}
 			}
 			if r := resolve(blk.Term.BatchPollCnt); r != blk.Term.BatchPollCnt {
 				blk.Term.BatchPollCnt = r
@@ -7465,7 +7467,7 @@ func runDCE(reg *LoopRegion) {
 			}
 		}
 		for _, blk := range reg.Blocks {
-			if blk.Term.CondVal != NoVal {
+			if blk.Term.Kind == TermCondBr && blk.Term.CondVal != NoVal {
 				markCh(blk.Term.CondVal)
 			}
 			for i := len(blk.Insts) - 1; i >= 0; i-- {
@@ -7562,8 +7564,10 @@ func applyRemap(reg *LoopRegion, remap map[ValID]ValID) {
 		for i := range blk.Insts {
 			rewriteArgs(&blk.Insts[i], remap)
 		}
-		if r, ok := remap[blk.Term.CondVal]; ok {
-			blk.Term.CondVal = r
+		if blk.Term.Kind == TermCondBr {
+			if r, ok := remap[blk.Term.CondVal]; ok {
+				blk.Term.CondVal = r
+			}
 		}
 	}
 	// Also update Affine map BaseOff references.
