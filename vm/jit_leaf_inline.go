@@ -380,6 +380,13 @@ func matchSelfFieldSet(sc *ir.SelfCall) *baselineLeafPlan {
 			if !ok || ff.ShapeRef != sc.ShapeRef {
 				return nil
 			}
+			// Preflight reads the original slots. A previous store to this slot
+			// could have cleared it, making the next write invoke __newindex.
+			for _, prev := range ops {
+				if prev.slot == ff.Slot {
+					return nil
+				}
+			}
 			sop := leafFieldSetOp{
 				slot:       ff.Slot,
 				noMeta:     ff.NoMeta,

@@ -7319,7 +7319,6 @@ func (c *x64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, sc *ir.SelfCall
 		c.a.MOVZXBL(amd64.RCX, amd64.BaseDisp(amd64.RSI, jitTblFlags))
 		c.a.TESTQImm(amd64.RCX, 1<<jitTblFlagIsProtoBit)
 		c.a.JCC(amd64.NE, lRestore)
-		checkedBlack := false
 		for _, sop := range plan.setOps {
 			if !sop.noMeta {
 				lSlotOK := c.a.NewLabel()
@@ -7342,12 +7341,10 @@ func (c *x64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, sc *ir.SelfCall
 				c.a.LEAQ(amd64.R11, amd64.BaseDisp(amd64.R9, -int32(tagFirstGC)))
 				c.a.CMPQImm(amd64.R11, int32(tagLastGC-tagFirstGC))
 				c.a.JCC(amd64.A, lBarOK)
-				if !checkedBlack {
-					checkedBlack = true
-					c.a.MOVZXBL(amd64.R11, amd64.BaseDisp(amd64.RSI, jitTblMark))
-					c.a.TESTQImm(amd64.R11, 1<<jitMarkBlackBit)
-					c.a.JCC(amd64.NE, lRestore)
-				}
+				// Earlier non-GC arguments may have skipped their black-table check.
+				c.a.MOVZXBL(amd64.R11, amd64.BaseDisp(amd64.RSI, jitTblMark))
+				c.a.TESTQImm(amd64.R11, 1<<jitMarkBlackBit)
+				c.a.JCC(amd64.NE, lRestore)
 				c.a.Bind(lBarOK)
 			}
 		}

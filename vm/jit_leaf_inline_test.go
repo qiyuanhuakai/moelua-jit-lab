@@ -163,6 +163,29 @@ return sum
 `,
 		},
 		{
+			name: "self_field_set_same_slot_after_nil",
+			src: `
+local T = {}
+local hits = 0
+T.__index = T
+T.__newindex = function(t, k, v)
+    hits = hits + 1
+    rawset(t, k, v + 1)
+end
+function T:set(x, y)
+    self.a = x
+    self.a = y
+end
+local t = setmetatable({ a = 1 }, T)
+for i = 1, 80000 do
+    local x = i
+    if i > 70000 then x = nil end
+    t:set(x, i)
+end
+return hits .. ":" .. t.a
+`,
+		},
+		{
 			name: "self_field_set_newindex_on_nil_and_isproto",
 			src: `
 local ni = 0
@@ -200,5 +223,49 @@ return ni .. ":" .. tostring(o.a) .. ":" .. tostring(before) .. ":" .. tostring(
 				t.Fatalf("JIT mismatch:\ninterp=%s\njit   =%s", interp, jit)
 			}
 		})
+	}
+}
+
+func TestLeafSetterMixedArgumentBarrier(t *testing.T) {
+	for _, jit := range []bool{false, true} {
+		s := NewTestState()
+		s.SetJITEnabled(jit)
+		p, err := compiler.Compile("=setter", `
+local T = {}
+T.__index = T
+function T:set(x, y)
+    self.a = x
+    self.b = y
+end
+local t = setmetatable({ a = 1, b = 1 }, T)
+collectgarbage("generational")
+collectgarbage("collect")
+collectgarbage("stop")
+for i = 1, 80000 do
+    local y = i
+    if i == 80000 then y = { v = i } end
+    t:set(i, y)
+end
+return t, t.b
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cl, err := s.Load(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := s.Call(ClosureValue(cl))
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, b := s.asTable(r[0]), s.asTable(r[1])
+		if !a.hdr.IsOld() || !b.hdr.IsWhite() {
+			t.Fatal("expected old receiver and new white child")
+		}
+		if a.hdr.IsBlack() {
+			t.Errorf("missed write barrier with jit=%v", jit)
+		}
+		s.Close()
 	}
 }

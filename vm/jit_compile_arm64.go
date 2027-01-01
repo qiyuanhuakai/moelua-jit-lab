@@ -7051,7 +7051,6 @@ func (c *a64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, sc *ir.SelfCall
 	if plan.kind == leafPlanSelfFieldSet {
 		c.a.LDRB(arm64.X3, arm64.X2, jitTblFlags)
 		c.branchBitSet(arm64.X3, jitTblFlagIsProtoBit, lRestore)
-		checkedBlack := false
 		for _, sop := range plan.setOps {
 			if !sop.noMeta {
 				lSlotOK := c.a.NewLabel()
@@ -7076,11 +7075,9 @@ func (c *a64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, sc *ir.SelfCall
 				c.a.SUBImm(arm64.X8, arm64.X7, uint32(tagFirstGC))
 				c.a.CMPImm(arm64.X8, uint32(tagLastGC-tagFirstGC))
 				c.a.BCond(arm64.HI, lBarOK)
-				if !checkedBlack {
-					checkedBlack = true
-					c.a.LDRB(arm64.X8, arm64.X2, jitTblMark)
-					c.branchBitSet(arm64.X8, jitMarkBlackBit, lRestore)
-				}
+				// Earlier non-GC arguments may have skipped their black-table check.
+				c.a.LDRB(arm64.X8, arm64.X2, jitTblMark)
+				c.branchBitSet(arm64.X8, jitMarkBlackBit, lRestore)
 				c.a.Bind(lBarOK)
 			}
 		}
