@@ -3256,18 +3256,24 @@ func (e *a64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 			e.a.CMP(arm64.X14, a64Poll)
 			e.a.BCond(arm64.HS, e.pollLbl)
 			e.a.SUB(a64Poll, a64Poll, arm64.X14)
-		case ir.OpGuardDynamicRange:
-			lenR := e.loadG(e.alloc.LenLoc[in.Args[0]], arm64.X15)
-			loR := e.loadG(e.alloc.ValLoc[in.Args[1]], arm64.X12)
-			e.a.SUBImm(arm64.X14, loR, 1)
-			e.a.CMP(arm64.X14, lenR)
-			e.a.BCond(arm64.HS, e.deopt)
-			hiR := e.loadG(e.alloc.ValLoc[in.Args[2]], arm64.X13)
-			e.a.SUBImm(arm64.X14, hiR, 1)
-			e.a.CMP(arm64.X14, lenR)
-			e.a.BCond(arm64.HS, e.deopt)
-		case ir.OpGuardDynamicRangeLen:
-			lenR := e.loadG(e.alloc.ValLoc[in.Args[0]], arm64.X15)
+		case ir.OpGuardDynamicRange, ir.OpGuardDynamicRangeLen:
+			length := e.alloc.ValLoc[in.Args[0]]
+			if in.Op == ir.OpGuardDynamicRange {
+				length = e.alloc.LenLoc[in.Args[0]]
+			}
+
+			lenR := e.loadG(length, arm64.X15)
+			if in.ImmI == ir.RangeOrdered || in.ImmI == ir.RangePositive {
+				if in.ImmI == ir.RangeOrdered {
+					loR := e.loadG(e.alloc.ValLoc[in.Args[1]], arm64.X12)
+					e.a.CMPImm(loR, 1)
+					e.a.BCond(arm64.LT, e.deopt)
+				}
+				hiR := e.loadG(e.alloc.ValLoc[in.Args[2]], arm64.X13)
+				e.a.CMP(hiR, lenR)
+				e.a.BCond(arm64.HI, e.deopt)
+				continue
+			}
 			loR := e.loadG(e.alloc.ValLoc[in.Args[1]], arm64.X12)
 			e.a.SUBImm(arm64.X14, loR, 1)
 			e.a.CMP(arm64.X14, lenR)

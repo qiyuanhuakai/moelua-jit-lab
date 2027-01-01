@@ -3627,18 +3627,24 @@ func (e *x64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 			e.a.CMPQ(amd64.RCX, x64Poll)
 			e.a.JCC(amd64.AE, e.pollLbl)
 			e.a.SUBQ(x64Poll, amd64.RCX)
-		case ir.OpGuardDynamicRange:
-			lenR := e.loadG(e.alloc.LenLoc[in.Args[0]], amd64.RDX)
-			loR := e.loadG(e.alloc.ValLoc[in.Args[1]], amd64.RAX)
-			e.a.LEAQ(amd64.RAX, amd64.BaseDisp(loR, -1))
-			e.a.CMPQ(amd64.RAX, lenR)
-			e.a.JCC(amd64.AE, e.deopt)
-			hiR := e.loadG(e.alloc.ValLoc[in.Args[2]], amd64.RCX)
-			e.a.LEAQ(amd64.RCX, amd64.BaseDisp(hiR, -1))
-			e.a.CMPQ(amd64.RCX, lenR)
-			e.a.JCC(amd64.AE, e.deopt)
-		case ir.OpGuardDynamicRangeLen:
-			lenR := e.loadG(e.alloc.ValLoc[in.Args[0]], amd64.RDX)
+		case ir.OpGuardDynamicRange, ir.OpGuardDynamicRangeLen:
+			length := e.alloc.ValLoc[in.Args[0]]
+			if in.Op == ir.OpGuardDynamicRange {
+				length = e.alloc.LenLoc[in.Args[0]]
+			}
+
+			lenR := e.loadG(length, amd64.RDX)
+			if in.ImmI == ir.RangeOrdered || in.ImmI == ir.RangePositive {
+				if in.ImmI == ir.RangeOrdered {
+					loR := e.loadG(e.alloc.ValLoc[in.Args[1]], amd64.RAX)
+					e.a.CMPQImm(loR, 1)
+					e.a.JCC(amd64.L, e.deopt)
+				}
+				hiR := e.loadG(e.alloc.ValLoc[in.Args[2]], amd64.RCX)
+				e.a.CMPQ(hiR, lenR)
+				e.a.JCC(amd64.A, e.deopt)
+				continue
+			}
 			loR := e.loadG(e.alloc.ValLoc[in.Args[1]], amd64.RAX)
 			e.a.LEAQ(amd64.RAX, amd64.BaseDisp(loR, -1))
 			e.a.CMPQ(amd64.RAX, lenR)

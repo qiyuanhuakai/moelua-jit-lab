@@ -248,6 +248,13 @@ func (c CmpCond) Invert() CmpCond {
 	}
 }
 
+// OpGuardDynamicRange and OpGuardDynamicRangeLen carry these proofs in
+// ImmI. Zero retains the general two-endpoint check for shifted spans.
+const (
+	RangeOrdered  int64 = 1 // lo <= hi on entry
+	RangePositive int64 = 2 // 1 <= lo <= hi after a dominating guard
+)
+
 // Inst is one SSA instruction in the preheader or a loop body block.
 type Inst struct {
 	ID       ValID

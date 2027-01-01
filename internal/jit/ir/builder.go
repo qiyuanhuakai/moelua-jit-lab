@@ -6942,6 +6942,11 @@ func (b *loopBuilder) buildNestedFor() *LoopRegion {
 			}
 		}
 	}
+	// For the unshifted span, b0 skips empty ranges or GuardInnerPoll
+	// deopts on them. The first range guard proves lo >= 1 for every
+	// subsequent row, but each row still needs its own hi <= length test.
+	// Do not transfer this proof through potentially wrapping offsets.
+	rangeProof := RangeOrdered
 	guardedArr := make(map[ValID]bool, 4)
 	type deltaSpan struct{ lo, hi int64 }
 	varSpans := make(map[int]deltaSpan, 4)
@@ -6963,7 +6968,8 @@ func (b *loopBuilder) buildNestedFor() *LoopRegion {
 		if isInnerIdx[in.Args[1]] && inPre[arrV] {
 			if !guardedArr[arrV] {
 				guardedArr[arrV] = true
-				b.emitBody(b1, Inst{Op: OpGuardDynamicRange, Type: TUnknown, Args: [3]ValID{arrV, lo1, hi1}, NumArgs: 3, DeoptPC: inner.EntryPC})
+				b.emitBody(b1, Inst{Op: OpGuardDynamicRange, ImmI: rangeProof, Type: TUnknown, Args: [3]ValID{arrV, lo1, hi1}, NumArgs: 3, DeoptPC: inner.EntryPC})
+				rangeProof = RangePositive
 			}
 			in.BCE = true
 		} else if arrVar, ok := getVarOfVal[arrV]; ok {
@@ -7003,7 +7009,12 @@ func (b *loopBuilder) buildNestedFor() *LoopRegion {
 			hiChk = b.emitBody(b1, Inst{Op: OpAddIImm, Type: TInt, Args: [3]ValID{hi1, NoVal, NoVal}, NumArgs: 1, ImmI: sp.hi, DeoptPC: inner.EntryPC})
 		}
 		len1 := b.emitBody(b1, Inst{Op: OpGetVar, Type: TInt, AuxIdx: int32(lenVar), DeoptPC: inner.EntryPC})
-		b.emitBody(b1, Inst{Op: OpGuardDynamicRangeLen, Type: TUnknown, Args: [3]ValID{len1, loChk, hiChk}, NumArgs: 3, DeoptPC: inner.EntryPC})
+		var proof int64
+		if sp.lo == 0 && sp.hi == 0 {
+			proof = rangeProof
+			rangeProof = RangePositive
+		}
+		b.emitBody(b1, Inst{Op: OpGuardDynamicRangeLen, ImmI: proof, Type: TUnknown, Args: [3]ValID{len1, loChk, hiChk}, NumArgs: 3, DeoptPC: inner.EntryPC})
 	}
 	// If inner body stores to any synthetic row array, require non-aliasing vs every other array accessed in Block 2.
 	if hasInnerStore {
