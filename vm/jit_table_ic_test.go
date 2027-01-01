@@ -119,7 +119,10 @@ for iter = 1, 300 do
   local _ = ht[10000]
   local x = ht[10002] -- tombstone: MUST trigger __index
   local y = ht[10005] -- absent: MUST trigger __index
-  if iter == 100 then
+  if iter == 99 then
+    ht[10002] = iter -- tombstone -> integer: MUST trigger __newindex
+    ht[10002] = nil  -- restore the tombstone
+  elseif iter == 100 then
     ht[10002] = nil -- tombstone -> nil: MUST trigger __newindex
     ht[10007] = nil -- absent -> nil: MUST trigger __newindex
   end
