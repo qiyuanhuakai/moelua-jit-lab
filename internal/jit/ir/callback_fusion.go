@@ -10,12 +10,20 @@ func (b *loopBuilder) canFuseVoidCallback(tgt *InlineTarget, pc int) bool {
 	p := tgt.Proto
 	if !tgt.FromLocal || b.written[tgt.LocalSlot] || b.cand.Kind != LoopForInt ||
 		pc+1 != b.cand.EndPC || p == nil || p.IsVararg() ||
-		len(p.Upvalues) != 1 || len(tgt.UpvalKinds) != 1 || tgt.UpvalKinds[0] != CalleeUpvalClosedInt ||
+		len(p.Upvalues) == 0 || len(p.Upvalues) > 2 || len(tgt.UpvalKinds) != len(p.Upvalues) ||
 		len(p.Code) < 2 || len(p.Code) > maxCapturedLeafCode || p.Code[len(p.Code)-1].Op() != bytecode.OP_RETURN0 {
 		return false
 	}
+	// The captures may alias through debug.upvaluejoin. With two guarded
+	// pointers promoteClosedUpvals leaves loads and the final store in the
+	// loop, so both reads observe the preceding iteration's update.
+	for _, kind := range tgt.UpvalKinds {
+		if kind != CalleeUpvalClosedInt {
+			return false
+		}
+	}
 	store := len(p.Code) - 2
-	if p.Code[store].Op() != bytecode.OP_SETUPVAL || p.Code[store].B() != 0 {
+	if p.Code[store].Op() != bytecode.OP_SETUPVAL || p.Code[store].B() >= len(p.Upvalues) {
 		return false
 	}
 	use, ok := AnalyzeCallbackEscape(b.p, int(tgt.LocalSlot))
@@ -23,7 +31,7 @@ func (b *loopBuilder) canFuseVoidCallback(tgt *InlineTarget, pc int) bool {
 		return false
 	}
 	// Arithmetic may only enter the fused region if the existing leaf
-	// lowering proves a typed integer store. No nested calls or aliases.
+	// lowering proves a typed integer store. No nested calls or intermediate writes.
 	for i := 0; i < store; i++ {
 		w := p.Code[i]
 		switch w.Op() {
