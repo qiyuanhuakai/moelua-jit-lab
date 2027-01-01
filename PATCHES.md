@@ -1,6 +1,6 @@
-# MoeLua JIT Lab 补丁总览与技术说明（`v0.3.8`–`v0.3.26`）
+# MoeLua JIT Lab 补丁总览与技术说明（`v0.3.8`–`v0.3.30`）
 
-> 本文按**时间顺序**完整汇总本仓库从 `v0.3.8` 至 `v0.3.26`（`3ff8305`）的全部 **255 项有效补丁**（编号 `1`–`255`；另注 `a0b121f` `PredSearch` 经审计后由 `aa50a9e` 回滚），逐项说明其实现机制、意义与作用。  
+> 本文按时间顺序记录从 `v0.3.8` 到 `v0.3.30` 的 268 个条目，含诊断工具与正确性修复。历史回滚另注。编号不代表可独立开启的优化数量。
 > 上游基准：原基于 `yuchanns/moelua` `9dfa7c2`，自 **`v0.3.23`** 起合入 `9dfa7c2..4f8d5cd`（`v0.2.0-alpha.3`）并切换至新基线 **`4f8d5cd`**。
 
 ## 演进总览与里程碑
@@ -23,12 +23,14 @@
 | **`v0.3.24`** | `196–211` | `6f7c8eb`–`3aa52f9` | 16 | `v0.3.24` | 文档完善、冷启动/内存瘦身与精简/批处理 CLI、全面正确性审计修复（含 ARM64 跨平台蹦床自测） |
 | **`v0.3.25`** | `212–247` | `a38c358`–`6e99f45` | 36 | `v0.3.25` | 条件错误叶 `pcall` 内联、R7 二进浮点、懒编译蹦床助手、`__index` `OpLoadProtoField`、字典表 `icEnvSlot`、2 路多态可变 `OP_SELF`、2 参二元自递归、尾剥离 BCE、SSE2 `OpSelectF` 与 11 项审计加固（103 项中位数 `4.00× → 8.83×`） |
 | **`v0.3.26`** | `248–255` | `61e3d5a`–`3ff8305` | 8 | `v0.3.26` | `arena.sparePages` 动态页池与记账修复、`Upvalue.stackIdx` 32 位加载、`table.create` 空数组首写自动特化与生命周期收口、`elimDeadLoopVars` 全区域所有权分析修复（`ichor_grace` + `awfy/NBody`）、ARM64 `LDP`/`STP` 偏移越界修复（`OP_SETLIST` + 10 处 `call1Off`）；`a0b121f`/`aa50a9e` `PredSearch` 经审计后回滚 |
+| **`v0.3.27`** | `256–258` | `84873f4`–`f0c15ca` | 3 | — | Arena 回收上限、反馈签名、基线叶方法内联 |
+| **`v0.3.30`** | `259–268` | `e84f213`–`36ebed4` | 10 | `v0.3.30` | 安全写回、字段地址、回调融合与物化诊断、ARM64 纠错 |
 
-> 说明：本文中涉及 ARM64 的补丁均完成了 `GOOS=linux GOARCH=arm64` 交叉 `vet`/`build`、宿主端发射校验（`emit_check`）以及 `v0.3.24` 新增的跨平台 ARM64 蹦床与逻辑立即数/LR 守卫自测（`vm/jit_arm64_trampoline_test.go`，可直接在 AMD64 与 ARM64 宿主上运行），但**尚未在真实 ARM64 硬件上原生执行**。
+> [v0.3.30 验证记录](docs/v0.3.30.md)覆盖 Windows AMD64 原生和 Linux ARM64 QEMU 8.2.2 模拟运行。后者不代表 ARM64 实机吞吐。
 
 ---
 
-## 全部补丁时间线（`1`–`255`）
+## 全部补丁时间线（`1`–`268`）
 
 ### 1. `v0.3.8`：Arena 内联分配、表/Shape IC、Tier-1/Tier-2 框架与首批循环优化（`1`–`60`）
 
@@ -359,6 +361,23 @@
 | 257 | `a6c563b` | — | 性能/JIT | **零分配 `feedbackQuickSig` 记忆化无效果 Tier-2 检查并缓存 `protoHasLoop`**：签名涵盖 `algFlags`/IC/`polyRef`/前 8 个自身槽位类型与 `arrKind`/上值，避免重复反馈收集与 SSA 优化；`UP-32` `tier2_diag` 中 `sigSkips` `0 → 49`、`noEffect` `304 → 246`（全部 `35` 个 `optLoops` 零损失） |
 | 258 | `f0c15ca` | — | 性能/JIT | **扩展 AMD64/ARM64 基线叶方法内联（布尔 DAG、自身槽比较与事务性自身槽写回）**：新增 `leafPlanSelfFieldBool`、`leafPlanSelfFieldCmp`、`leafPlanSelfFieldSet`（Phase 1 守卫 `isProto == 0`/非 `nil` 或 `noMeta`/`epoch`/黑对象 GC 屏障后再提交；允许 `cArg==1/2` 语句调用与捕获 `nil`）；补全 `OP_SELF` 被调 `FieldFeedback` 的 `NoMeta`/`OwnNilSafe`/`ProtoEpoch` 并收集 `OP_SETFIELD` 反馈；附 5 项 4,000 次迭代双态一致性测试 |
 
+### `v0.3.30`（`259`–`268`）
+
+| # | 提交 | 标签 | 分类 | 机制、意义与作用 |
+|---:|---|---|---|---|
+| 259 | `e84f213` | — | 正确性 | 叶方法写回守卫覆盖重复字段、元方法和 GC 屏障。 |
+| 260 | `43317e9` | — | AMD64 | 合并两种表槽布局的最终偏移。 |
+| 261 | `92dd2c0` | — | ARM64 | 复用外置槽与内联槽的移位加法。 |
+| 262 | `0ec1524` | — | IR | 验证被调函数中回调形参的全部使用位置，拒绝逃逸或不明用途。 |
+| 263 | `51fea23` | — | Tier-2 | 融合数值遍历末尾的回调，保留原型、上值类型和栈别名守卫。 |
+| 264 | `73e2fa5` | — | 工具 | 独立闭包物化探针，仅诊断，不改变默认执行。 |
+| 265 | `8b2576e` | — | ARM64 | 整数哈希更新按 tagNil 判断删除。 |
+| 266 | `62f9567` | — | 正确性 | 已删除整数键的再次写入尊重 __newindex。 |
+| 267 | `86e26fe` | — | ARM64 | 嵌套调用预设表形状时读取当前函数的 IC。 |
+| 268 | `36ebed4` | — | ARM64 | Tier-2 字段名、形状和 pcall 守卫使用当前帧常量与 IC。 |
+
+#263 和 #264 依赖 #262 的分析。#264 仅在显式运行探针时生效。
+
 ---
 
 ## SSA 通用算法优化规则体系（`AlgR1`–`AlgR7`）
@@ -384,4 +403,4 @@
 - **冷退出上下文、源码位置与独立堆探针**：在独立诊断进程采集 `native_to_go_by_opcode`、细分 `exit_context`、Lua 行号/PC 级冷退出位置（`sites`）、Tier-2 编译/拒绝/去优化计数与进程级 Go 堆分配/GC 计数（`heap`）。
 - **仓库内置遥测与验证**：提供 `MOELUA_JIT_ALG`（`all`/`off`/`dry`/逐规则）与 `AlgStats`/`AlgDiag`、`vm/jit_feedback.go` 类型与 `preheader` 失败反馈、SHA-256 离线 PGO 缓存、`cmd/benchcmp` 子进程峰值 RSS 探针、454 项 PUC Lua 5.5.1 自动差分模糊器及跨平台 ARM64 蹦床自测；外部 Python/Go `-overlay` 工具与离线看板保留在仓库外以保持 Go 模块零额外依赖。
 
-**验证汇总（`v0.3.27` / `f0c15ca`，本地未推送）**：`go test -count=1 ./...` 全包 PASS（含 `LUA55_TESTES`、`TestARM64PairOffsetBounds`、**454+ 项 `R1..R7` 自动差分模糊 0 差异**、新增 `TestSparePagesTrimmedWhenSmallPagesDropActivePages`、`TestFeedbackQuickSigTransitionsAndZeroAlloc`、`TestTier2NoEffectMemoAndLoopFreeFlag`、`TestLeafInlineSelfFieldBoolCmpSetParity` 及 `cmd/moelua-slim`/`cmd/moelua-batch` `-race`）、4 个构建标签全通过、`GOOS=linux GOARCH=arm64` 交叉 `go vet`/`go build` 全通过、`build_check.py` **16/16**、`emit_check.py` **168/168 PASS**（0 错误）；锁核 `CPU 15` 上 `from26`（`UP-32` vs `v0.3.26` `40bf476`）批量总耗时 **`2822.96 → 2743.44 ms`（`1.0290×`）**，`trad-25` 对拍上游 **`2.1622×`**，`ichor_grace` 37 项 **`2.3651×`**，全 140 项 **`9.4736×`**（中位数 `3.6347×`，`135/140 ≥ 1×`）。
+**历史验证汇总（`v0.3.27` / `f0c15ca`）**：`go test -count=1 ./...` 全包 PASS（含 `LUA55_TESTES`、`TestARM64PairOffsetBounds`、**454+ 项 `R1..R7` 自动差分模糊 0 差异**、新增 `TestSparePagesTrimmedWhenSmallPagesDropActivePages`、`TestFeedbackQuickSigTransitionsAndZeroAlloc`、`TestTier2NoEffectMemoAndLoopFreeFlag`、`TestLeafInlineSelfFieldBoolCmpSetParity` 及 `cmd/moelua-slim`/`cmd/moelua-batch` `-race`）、4 个构建标签全通过、`GOOS=linux GOARCH=arm64` 交叉 `go vet`/`go build` 全通过、`build_check.py` **16/16**、`emit_check.py` **168/168 PASS**（0 错误）；锁核 `CPU 15` 上 `from26`（`UP-32` vs `v0.3.26` `40bf476`）批量总耗时 **`2822.96 → 2743.44 ms`（`1.0290×`）**，`trad-25` 对拍上游 **`2.1622×`**，`ichor_grace` 37 项 **`2.3651×`**，全 140 项 **`9.4736×`**（中位数 `3.6347×`，`135/140 ≥ 1×`）。

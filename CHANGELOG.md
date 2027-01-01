@@ -5,6 +5,14 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## JIT Lab v0.3.30
+
+- Fuse guarded, fixed-arity callbacks that update one integer capture at a numeric loop backedge.
+- Share table slot address generation and add an opt-in callback allocation profiler.
+- Fix setter barriers, integer hash tombstones, ARM64 integer updates and stale inline cache and constant references across calls.
+- Include the v0.3.27 Arena, feedback and leaf-method changes since the previous public tag.
+- [Results, limits and validation](docs/v0.3.30.md) cover Windows AMD64 and emulated Linux ARM64.
+
 ## 0.1.6 - 2026-12-01
 
 ## What's Changed

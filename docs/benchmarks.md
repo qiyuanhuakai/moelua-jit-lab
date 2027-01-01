@@ -1,5 +1,7 @@
 # MoeLua 5.5 — Verification & Benchmark Report
 
+> For JIT Lab measurements, see [v0.3.30](v0.3.30.md) and the [140-case chart](assets/bench-all-140.svg). The original upstream report below uses a different machine and methodology.
+
 - **Target Language**: Official PUC-Rio Lua **5.5.1** only
 - **Implementation**: Zero-CGo (`CGO_ENABLED=0`), zero third-party dependencies, per-`State` noscan `[]byte` Arena (`ptrdata == 0`) + true PUC-Rio Lua 5.5.1 incremental/generational GC + generational `GoRefs` host bridge
   - **`MoeLua 5.5 (noJIT)`** *(default)*: Plan 9 direct-threaded bytecode interpreter on ARM64/AMD64 (pure-Go fallback via `-tags purego` and on all other architectures)
