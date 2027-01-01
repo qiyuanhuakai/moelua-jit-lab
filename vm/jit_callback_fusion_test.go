@@ -16,6 +16,9 @@ func TestJITCallbackFusionIR(t *testing.T) {
 		fuse bool
 	}{
 		{"s = s - 3*x", true},
+		{"s = s + (x % 11) // -3", true},
+		{"s = s % 0", false},
+		{"s = s // x", false},
 		{"local y = scale*x; s = s+y", true},
 		{"s = s+x; scale = scale+1", false},
 		{"s = s + x; s = s + 1", false},

@@ -36,6 +36,13 @@ func (b *loopBuilder) canFuseVoidCallback(tgt *InlineTarget, pc int) bool {
 		w := p.Code[i]
 		switch w.Op() {
 		case bytecode.OP_GETUPVAL, bytecode.OP_MOVE, bytecode.OP_LOADI, bytecode.OP_LOADK, bytecode.OP_UNM:
+		case bytecode.OP_MODK, bytecode.OP_IDIVK:
+			// Existing leaf validation requires a nonzero integer constant,
+			// excluding division errors and any numeric coercion of the divisor.
+			if !isLeafSimpleOp(p, tgt.UpvalKinds, w) {
+				return false
+			}
+			fallthrough
 		case bytecode.OP_ADDI, bytecode.OP_ADD, bytecode.OP_SUB, bytecode.OP_MUL,
 			bytecode.OP_ADDK, bytecode.OP_SUBK, bytecode.OP_MULK:
 			i++
