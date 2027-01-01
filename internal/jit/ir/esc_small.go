@@ -74,7 +74,7 @@ func (b *loopBuilder) analyzeEscSmallRec() (*escSmallState, bool) {
 			return nil, false
 		}
 		tblSlot := uint8(w.A())
-		if b.liveOut != nil && b.liveOut[tblSlot] {
+		if b.liveOut[tblSlot] {
 			return nil, false
 		}
 		rec := &escSmallRec{

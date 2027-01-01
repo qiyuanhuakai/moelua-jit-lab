@@ -14,13 +14,9 @@ func BuildLoopRegion(p *bytecode.Proto, cand LoopCandidate, fb *Feedback) *LoopR
 		code:       p.Code,
 		cand:       cand,
 		fb:         fb,
-		slotType:   make(map[uint8]Type, 16),
 		upvalType:  make(map[int]Type, 8),
-		arrKindMap: make(map[uint8]Type, 8),
 		upvArrKind: make(map[int]Type, 4),
 		written:    make(map[uint8]bool, 16),
-		readInLoop: make(map[uint8]bool, 16),
-		liveOut:    make(map[uint8]bool, 16),
 		invarVal:    make(map[uint8]ValID, 16),
 		upvalVal:    make(map[int]ValID, 8),
 		calleeVal:   make(map[calleeKey]ValID, 4),
@@ -63,16 +59,17 @@ type loopBuilder struct {
 
 	reg *LoopRegion
 
-	// Static + feedback type inference maps
-	slotType   map[uint8]Type
+	// Bytecode register indices are bytes. Index them directly, including
+	// during rejected builds. Only the low 64 reads enter loopTouchedSlotMask.
+	slotType   [256]Type
 	upvalType  map[int]Type
-	arrKindMap map[uint8]Type // Lua reg holding table -> TArrInt/Float/Bool/Generic
+	arrKindMap [256]Type // Lua reg holding table -> TArrInt/Float/Bool/Generic
 	upvArrKind map[int]Type   // Upval holding table -> TArrInt/Float/Bool/Generic
 	protoFloat bool           // Heuristic hint: proto uses floating-point arithmetic
 
 	written      map[uint8]bool
-	readInLoop   map[uint8]bool
-	liveOut      map[uint8]bool
+	readMask     uint64
+	liveOut      [256]bool
 	exitLiveMask uint64
 	liveInEntry  uint64
 	liveInPC     []uint64
@@ -393,14 +390,11 @@ func (b *loopBuilder) build() *LoopRegion {
 }
 
 func (b *loopBuilder) loopTouchedSlotMask() uint64 {
-	var mask uint64
+	mask := b.readMask
 	mark := func(slot uint8) {
 		if slot < 64 {
 			mask |= 1 << slot
 		}
-	}
-	for s := range b.readInLoop {
-		mark(s)
 	}
 	for s := range b.written {
 		mark(s)
@@ -601,16 +595,16 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 				b.written[rec.tblSlot] = true
 				for j := 0; j < rec.nFields; j++ {
 					if !rec.valIsK[j] {
-						b.readInLoop[uint8(rec.valIdx[j])] = true
+						b.readMask |= uint64(1) << (uint8(rec.valIdx[j]))
 					}
 				}
 				continue
 			}
 			if rec, ok := b.escSmall.storeRec[pc]; ok {
 				w := b.code[pc]
-				b.readInLoop[rec.arrSlot] = true
-				b.readInLoop[uint8(w.B())] = true
-				b.readInLoop[rec.tblSlot] = true
+				b.readMask |= uint64(1) << (rec.arrSlot)
+				b.readMask |= uint64(1) << (uint8(w.B()))
+				b.readMask |= uint64(1) << (rec.tblSlot)
 				continue
 			}
 		}
@@ -625,16 +619,16 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 				switch w.Op() {
 				case bytecode.OP_SETFIELD, bytecode.OP_SETI:
 					if !w.K() {
-						b.readInLoop[uint8(w.C())] = true
+						b.readMask |= uint64(1) << (uint8(w.C()))
 					}
 				case bytecode.OP_SETLIST:
 					for j := 1; j <= w.VB(); j++ {
-						b.readInLoop[a+uint8(j)] = true
+						b.readMask |= uint64(1) << (a+uint8(j))
 					}
 				}
 			} else if _, ok := b.virt.pcCtor[pc]; ok {
 				for k := 0; k < w.B(); k++ {
-					b.readInLoop[a+uint8(k)] = true
+					b.readMask |= uint64(1) << (a+uint8(k))
 				}
 			}
 			continue
@@ -642,18 +636,18 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 		if b.cand.Inner != nil && (pc == b.cand.Inner.EntryPC || pc == b.cand.Inner.EndPC) {
 			if pc == b.cand.Inner.EntryPC {
 				ib := b.cand.Inner.ForBase
-				b.readInLoop[ib] = true
-				b.readInLoop[ib+1] = true
-				b.readInLoop[ib+2] = true
+				b.readMask |= uint64(1) << ib
+				b.readMask |= uint64(1) << (ib+1)
+				b.readMask |= uint64(1) << (ib+2)
 				b.written[ib+2] = true
 			}
 			continue
 		}
 		if b.cand.InnerWhile != nil && b.cand.InnerWhile.IsFor && (pc == b.cand.InnerWhile.EntryPC || pc == b.cand.InnerWhile.EndPC) {
 			ib := b.cand.InnerWhile.ForBase
-			b.readInLoop[ib] = true
-			b.readInLoop[ib+1] = true
-			b.readInLoop[ib+2] = true
+			b.readMask |= uint64(1) << ib
+			b.readMask |= uint64(1) << (ib+1)
+			b.readMask |= uint64(1) << (ib+2)
 			b.written[ib] = true
 			b.written[ib+1] = true
 			b.written[ib+2] = true
@@ -661,9 +655,9 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 		}
 		if iw := b.innerForAt(pc); iw != nil {
 			ib := iw.ForBase
-			b.readInLoop[ib] = true
-			b.readInLoop[ib+1] = true
-			b.readInLoop[ib+2] = true
+			b.readMask |= uint64(1) << ib
+			b.readMask |= uint64(1) << (ib+1)
+			b.readMask |= uint64(1) << (ib+2)
 			b.written[ib] = true
 			b.written[ib+1] = true
 			b.written[ib+2] = true
@@ -684,7 +678,7 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 		a := uint8(w.A())
 		switch op {
 		case bytecode.OP_MOVE:
-			b.readInLoop[uint8(w.B())] = true
+			b.readMask |= uint64(1) << (uint8(w.B()))
 			b.written[a] = true
 		case bytecode.OP_LOADI, bytecode.OP_LOADF, bytecode.OP_LOADK,
 			bytecode.OP_LOADFALSE, bytecode.OP_LOADTRUE, bytecode.OP_LFALSESKIP:
@@ -697,7 +691,7 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 			if !ok || sc == nil || !canInlineLeafProtoWithICs(sc.MethodProto, sc.CalleeFieldICs, sc.HasAbsUpval, int(sc.AbsUpvalIdx)) {
 				return false
 			}
-			b.readInLoop[uint8(w.B())] = true
+			b.readMask |= uint64(1) << (uint8(w.B()))
 			b.written[a] = true
 			b.written[a+1] = true
 		case bytecode.OP_GETUPVAL:
@@ -711,23 +705,23 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 			bytecode.OP_DIVK, bytecode.OP_IDIVK, bytecode.OP_MODK,
 			bytecode.OP_BANDK, bytecode.OP_BORK, bytecode.OP_BXORK,
 			bytecode.OP_SHLI, bytecode.OP_SHRI, bytecode.OP_UNM, bytecode.OP_BNOT, bytecode.OP_NOT, bytecode.OP_LEN:
-			b.readInLoop[uint8(w.B())] = true
+			b.readMask |= uint64(1) << (uint8(w.B()))
 			b.written[a] = true
 		case bytecode.OP_ADD, bytecode.OP_SUB, bytecode.OP_MUL, bytecode.OP_DIV,
 			bytecode.OP_IDIV, bytecode.OP_MOD, bytecode.OP_BAND, bytecode.OP_BOR,
 			bytecode.OP_BXOR, bytecode.OP_SHL, bytecode.OP_SHR:
-			b.readInLoop[uint8(w.B())] = true
-			b.readInLoop[uint8(w.C())] = true
+			b.readMask |= uint64(1) << (uint8(w.B()))
+			b.readMask |= uint64(1) << (uint8(w.C()))
 			b.written[a] = true
 		case bytecode.OP_GETI:
 			if w.C() == 0 {
 				return false
 			}
-			b.readInLoop[uint8(w.B())] = true
+			b.readMask |= uint64(1) << (uint8(w.B()))
 			b.written[a] = true
 		case bytecode.OP_GETTABLE:
-			b.readInLoop[uint8(w.B())] = true
-			b.readInLoop[uint8(w.C())] = true
+			b.readMask |= uint64(1) << (uint8(w.B()))
+			b.readMask |= uint64(1) << (uint8(w.C()))
 			b.written[a] = true
 		case bytecode.OP_SETI:
 			if w.B() == 0 {
@@ -736,18 +730,18 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 			if b.fb != nil && b.fb.EmptyArrSlots[a] {
 				return false
 			}
-			b.readInLoop[a] = true
+			b.readMask |= uint64(1) << a
 			if !w.K() {
-				b.readInLoop[uint8(w.C())] = true
+				b.readMask |= uint64(1) << (uint8(w.C()))
 			}
 		case bytecode.OP_SETTABLE:
 			if b.fb != nil && b.fb.EmptyArrSlots[a] {
 				return false
 			}
-			b.readInLoop[a] = true
-			b.readInLoop[uint8(w.B())] = true
+			b.readMask |= uint64(1) << a
+			b.readMask |= uint64(1) << (uint8(w.B()))
 			if !w.K() {
-				b.readInLoop[uint8(w.C())] = true
+				b.readMask |= uint64(1) << (uint8(w.C()))
 			}
 		case bytecode.OP_GETFIELD:
 			if b.fb == nil {
@@ -756,7 +750,7 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 			if _, ok := b.fb.FieldICs[pc]; !ok {
 				return false
 			}
-			b.readInLoop[uint8(w.B())] = true
+			b.readMask |= uint64(1) << (uint8(w.B()))
 			b.written[a] = true
 		case bytecode.OP_SETFIELD:
 			if b.fb == nil {
@@ -765,9 +759,9 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 			if _, ok := b.fb.FieldICs[pc]; !ok {
 				return false
 			}
-			b.readInLoop[a] = true
+			b.readMask |= uint64(1) << a
 			if !w.K() {
-				b.readInLoop[uint8(w.C())] = true
+				b.readMask |= uint64(1) << (uint8(w.C()))
 			}
 		case bytecode.OP_CALL:
 			// Allow recognized math.sqrt/math.abs, string.byte/fused string.sub,
@@ -778,7 +772,7 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 					return false
 				}
 				for k := 0; k < bArg; k++ {
-					b.readInLoop[a+uint8(k)] = true
+					b.readMask |= uint64(1) << (a+uint8(k))
 				}
 				b.written[a] = true
 				break
@@ -803,7 +797,7 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 					return false
 				}
 				for k := 0; k < bArg; k++ {
-					b.readInLoop[a+uint8(k)] = true
+					b.readMask |= uint64(1) << (a+uint8(k))
 				}
 				b.written[a] = true
 				b.written[a+1] = true
@@ -819,25 +813,25 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 				if pc == b.cand.BodyPC || !b.isFusedStrSub(pc-1, a+1, b.code[pc-1].B()) {
 					return false
 				}
-				b.readInLoop[a] = true
-				b.readInLoop[a+1] = true
+				b.readMask |= uint64(1) << a
+				b.readMask |= uint64(1) << (a+1)
 			} else {
 				for k := 0; k < bArg; k++ {
-					b.readInLoop[a+uint8(k)] = true
+					b.readMask |= uint64(1) << (a+uint8(k))
 				}
 			}
 			if cArg == 2 {
 				b.written[a] = true
 			}
 		case bytecode.OP_EQ, bytecode.OP_LT, bytecode.OP_LE:
-			b.readInLoop[a] = true
-			b.readInLoop[uint8(w.B())] = true
+			b.readMask |= uint64(1) << a
+			b.readMask |= uint64(1) << (uint8(w.B()))
 			if (pc+1 >= b.cand.EndPC && !(b.cand.CondBackedge && pc+1 == b.cand.EndPC)) || b.code[pc+1].Op() != bytecode.OP_JMP {
 				return false
 			}
 		case bytecode.OP_EQK, bytecode.OP_EQI, bytecode.OP_LTI, bytecode.OP_LEI,
 			bytecode.OP_GTI, bytecode.OP_GEI, bytecode.OP_TEST:
-			b.readInLoop[a] = true
+			b.readMask |= uint64(1) << a
 			if (pc+1 >= b.cand.EndPC && !(b.cand.CondBackedge && pc+1 == b.cand.EndPC)) || b.code[pc+1].Op() != bytecode.OP_JMP {
 				return false
 			}
@@ -867,7 +861,7 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 		case bytecode.OP_RETURN0:
 			// Zero return values; TermExit hands off to baseline OP_RETURN0.
 		case bytecode.OP_RETURN1:
-			b.readInLoop[a] = true
+			b.readMask |= uint64(1) << a
 			b.liveOut[a] = true
 		case bytecode.OP_RETURN:
 			bArg := w.B()
@@ -876,7 +870,7 @@ func (b *loopBuilder) scanAndInferTypes() bool {
 				return false
 			}
 			for r := uint8(0); r < uint8(bArg-1); r++ {
-				b.readInLoop[a+r] = true
+				b.readMask |= uint64(1) << (a+r)
 				b.liveOut[a+r] = true
 			}
 		default:
