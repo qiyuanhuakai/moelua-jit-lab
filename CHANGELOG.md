@@ -5,6 +5,13 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## JIT Lab v0.3.33
+
+- Pack three- and four-field records into a single arena allocation. Reuse resolved GC headers and cached weak-mode misses.
+- Keep AMD64 field hits contiguous and share nested range proofs across independently guarded arrays on AMD64 and ARM64.
+- Keep the empty traversal experiment in the probes archive. Nonempty ranges paid an extra guard cost.
+- [Validation and raw measurements](docs/v0.3.33.md) include paired Havlak and CD repeats, four-State runs and ARM64 QEMU measurements.
+
 ## JIT Lab v0.3.32
 
 - Propagate guarded scalar types at joins, hoist bounds for positively biased masks and remainders, and rebalance FP register pressure.
