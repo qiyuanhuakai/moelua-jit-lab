@@ -114,6 +114,11 @@ func (s *State) setClosureUpval(cl *Closure, idx int, uv *Upvalue) {
 	if uv != nil {
 		uvRef = uv.self
 	}
+	// Never overwrite the shared Upvalue.self. On the first join the
+	// already-reserved tail becomes the private vector, without allocating.
+	if cl.nUpvals == 1 {
+		cl.upvalsRef = cl.self + arena.ObjRef(closureHeaderSize/arena.Align)
+	}
 	cl.upvalsSlice(s.arena)[idx] = uvRef
 	if cl.hdr.IsBlack() && uvRef != arena.NullRef {
 		s.collector.Barrier(&cl.hdr.GCHeader, uvRef)
@@ -162,7 +167,11 @@ func (s *State) newSubClosure(th *Thread, bp *boundProto, curCl *Closure, base, 
 		} else {
 			uvRef = curUpvals[ud.Idx]
 		}
-		upvals[i] = uvRef
+		if len(sub.Upvalues) == 1 {
+			cl.upvalsRef = uvRef + arena.ObjRef(borrowedUpvalWords)
+		} else {
+			upvals[i] = uvRef
+		}
 		if cl.hdr.IsBlack() && uvRef != arena.NullRef {
 			s.collector.Barrier(&cl.hdr.GCHeader, uvRef)
 		}

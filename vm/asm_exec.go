@@ -82,7 +82,8 @@ reloadFrame:
 		}
 	}
 
-	var cachedUpvalCl *Closure
+	// A join may detach the current closure without changing its identity.
+	var cachedUpvalRef arena.ObjRef
 	var cachedUpvalPages uintptr
 	for {
 		// Refresh pointer-free asm execution context from live rooted slices.
@@ -97,8 +98,8 @@ reloadFrame:
 		ctx.protos = uintptr(unsafe.Pointer(unsafe.SliceData(s.protos)))
 		ctx.ic = uintptr(unsafe.Pointer(unsafe.SliceData(ev.bp.ic)))
 		ctx.icSlots = uintptr(unsafe.Pointer(unsafe.SliceData(ev.bp.icSlots)))
-		if ev.cl != cachedUpvalCl || pagesPtr != cachedUpvalPages {
-			cachedUpvalCl = ev.cl
+		if ev.cl.upvalsRef != cachedUpvalRef || pagesPtr != cachedUpvalPages {
+			cachedUpvalRef = ev.cl.upvalsRef
 			cachedUpvalPages = pagesPtr
 			if ev.cl.upvalsRef != arena.NullRef {
 				ctx.clUpvals = uintptr(s.arena.PtrSmall(ev.cl.upvalsRef))

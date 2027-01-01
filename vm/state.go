@@ -214,12 +214,16 @@ type boundProto struct {
 }
 
 // Closure is the 32-byte pointer-free header of a Lua closure. Small
-// upvalue reference vectors occupy the tail of the same slab slot.
+// upvalue reference vectors have private space in the same slab slot.
+// A one-cell child may borrow the immutable, aligned Upvalue.self as its
+// one-element vector until upvaluejoin needs to redirect this closure.
+// The collector traces the same ObjRef either way and still charges the
+// entire slot. The upvalue is nonmoving for as long as this edge is live.
 type Closure struct {
 	hdr       arena.WorkHeader // 12B: Kind=gcKindClosure
 	self      arena.ObjRef     // 4B: own ObjRef in State.arena
 	protoRef  arena.ObjRef     // 4B: ArenaProto ObjRef in State.arena
-	upvalsRef arena.ObjRef     // data address only, may point inside this slot
+	upvalsRef arena.ObjRef     // data address only, inline, borrowed, or external
 	protoIdx  uint32           // 4B: cached ArenaProto.protoIdx for 1-load OP_CALL dispatch
 	nUpvals   uint16           // 2B
 	_         uint16
@@ -234,10 +238,12 @@ const (
 // auxiliary allocation. Keep larger vectors separate: rounding the
 // combined size up to the next class can then cost more than two slots.
 const (
-	closureHeaderSize = int(unsafe.Sizeof(Closure{}))
-	closureRefSize    = int(unsafe.Sizeof(arena.ObjRef(0)))
-	closureInlineRefs = (48 - closureHeaderSize) / closureRefSize
-	_                 = uint(0 - closureHeaderSize%arena.Align)
+	borrowedUpvalWords = unsafe.Offsetof(Upvalue{}.self) / arena.Align
+	_                  = uint(0 - unsafe.Offsetof(Upvalue{}.self)%arena.Align)
+	closureHeaderSize  = int(unsafe.Sizeof(Closure{}))
+	closureRefSize     = int(unsafe.Sizeof(arena.ObjRef(0)))
+	closureInlineRefs  = (48 - closureHeaderSize) / closureRefSize
+	_                  = uint(0 - closureHeaderSize%arena.Align)
 )
 
 // Use one layout decision for loading, reservation and allocation.

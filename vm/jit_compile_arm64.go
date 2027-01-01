@@ -3215,6 +3215,10 @@ func (c *a64Baseline) emitClosure(ipc int, w bytecode.Instruction) {
 
 	for i, ud := range sub.Upvalues {
 		if ud.InStack == 0 {
+			if nUpvals == 1 {
+				// Read after the non-collecting slab allocation, avoiding a spill.
+				continue
+			}
 			c.a.LDRW(arm64.X0, a64ClUpvals, int32(ud.Idx)*4)
 			c.a.STRW(arm64.X0, a64Ctx, jitCtxOptSpill+int32(i*8))
 			continue
@@ -3299,6 +3303,17 @@ func (c *a64Baseline) emitClosure(ipc int, w bytecode.Instruction) {
 	if nUpvals == 0 {
 		c.a.STRW(arm64.XZR, arm64.X7, jitClUpvalsRef)
 		c.a.STRW(arm64.XZR, arm64.X7, jitClNUpvals)
+	} else if nUpvals == 1 {
+		// Borrow the immutable self field, reserving the tail for upvaluejoin.
+		if ud := sub.Upvalues[0]; ud.InStack == 0 {
+			c.a.LDRW(arm64.X9, a64ClUpvals, int32(ud.Idx)*4)
+		} else {
+			c.a.LDRW(arm64.X9, a64Ctx, jitCtxOptSpill)
+		}
+		c.a.ADDImm(arm64.X9, arm64.X9, uint32(borrowedUpvalWords))
+		c.a.STRW(arm64.X9, arm64.X7, jitClUpvalsRef)
+		c.a.MOVZ(arm64.X9, 1, 0)
+		c.a.STRW(arm64.X9, arm64.X7, jitClNUpvals)
 	} else {
 		c.a.ADDImm(arm64.X9, arm64.X0, jitClInlineUpvalsWordDelta)
 		c.a.STRW(arm64.X9, arm64.X7, jitClUpvalsRef)

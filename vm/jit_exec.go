@@ -505,7 +505,8 @@ reloadFrame:
 		}
 	}
 
-	var cachedUpvalCl *Closure
+	// A join may detach the current closure without changing its identity.
+	var cachedUpvalRef arena.ObjRef
 	var cachedUpvalPages uintptr
 	for {
 		if jf == nil {
@@ -570,8 +571,8 @@ reloadFrame:
 		}
 		ctx.protos = uintptr(unsafe.Pointer(unsafe.SliceData(s.protos)))
 		ctx.ic = uintptr(unsafe.Pointer(unsafe.SliceData(ev.bp.ic)))
-		if ev.cl != cachedUpvalCl || pagesPtr != cachedUpvalPages {
-			cachedUpvalCl = ev.cl
+		if ev.cl.upvalsRef != cachedUpvalRef || pagesPtr != cachedUpvalPages {
+			cachedUpvalRef = ev.cl.upvalsRef
 			cachedUpvalPages = pagesPtr
 			if ev.cl.upvalsRef != arena.NullRef {
 				ctx.clUpvals = uintptr(s.arena.PtrSmall(ev.cl.upvalsRef))
@@ -792,7 +793,7 @@ reloadFrame:
 				ctx.pageMeta = s.arena.PageMetaPtr()
 				if pagesPtr != cachedUpvalPages {
 					cachedUpvalPages = pagesPtr
-					cachedUpvalCl = ev.cl
+					cachedUpvalRef = ev.cl.upvalsRef
 					if ev.cl.upvalsRef != arena.NullRef {
 						ctx.clUpvals = uintptr(s.arena.PtrSmall(ev.cl.upvalsRef))
 					} else {
@@ -829,7 +830,7 @@ reloadFrame:
 					ctx.pageMeta = s.arena.PageMetaPtr()
 					if pagesPtr != cachedUpvalPages {
 						cachedUpvalPages = pagesPtr
-						cachedUpvalCl = ev.cl
+						cachedUpvalRef = ev.cl.upvalsRef
 						if ev.cl.upvalsRef != arena.NullRef {
 							ctx.clUpvals = uintptr(s.arena.PtrSmall(ev.cl.upvalsRef))
 						} else {
@@ -867,7 +868,7 @@ reloadFrame:
 				ctx.pageMeta = s.arena.PageMetaPtr()
 				if pagesPtr != cachedUpvalPages {
 					cachedUpvalPages = pagesPtr
-					cachedUpvalCl = ev.cl
+					cachedUpvalRef = ev.cl.upvalsRef
 					if ev.cl.upvalsRef != arena.NullRef {
 						ctx.clUpvals = uintptr(s.arena.PtrSmall(ev.cl.upvalsRef))
 					} else {
@@ -899,7 +900,7 @@ reloadFrame:
 				ctx.pageMeta = s.arena.PageMetaPtr()
 				if pagesPtr != cachedUpvalPages {
 					cachedUpvalPages = pagesPtr
-					cachedUpvalCl = ev.cl
+					cachedUpvalRef = ev.cl.upvalsRef
 					if ev.cl.upvalsRef != arena.NullRef {
 						ctx.clUpvals = uintptr(s.arena.PtrSmall(ev.cl.upvalsRef))
 					} else {
@@ -946,7 +947,7 @@ reloadFrame:
 			s.intrFlag == nil && !s.closeSelfPending && !s.needsHookedRun(th) {
 			if ref := s.collector.TryAllocActive(int(unsafe.Sizeof(Table{})), gcKindTable); ref != arena.NullRef {
 				regs[w.A()] = TableValue(s.initSmallRecord(ref))
-				cachedUpvalCl = ev.cl
+				cachedUpvalRef = ev.cl.upvalsRef
 				ctx.pc = int64(ipc + 2)
 				ctx.entryPC = jf.pcEntries[ipc+2]
 				goto reenter
@@ -992,7 +993,7 @@ reloadFrame:
 				th.top = ev.base + w.A() + 1
 				regs[w.A()] = TableValue(t)
 				s.gcCheckArmed = false
-				cachedUpvalCl = ev.cl
+				cachedUpvalRef = ev.cl.upvalsRef
 				ctx.pc = int64(ipc + 2)
 				ctx.entryPC = jf.pcEntries[ipc+2]
 				goto reenter
@@ -1559,7 +1560,10 @@ func (s *State) callSortCompJIT(th *Thread, c *sortJITCache, fn, a, b Value) (bo
 
 	pagesPtr := uintptr(unsafe.Pointer(unsafe.SliceData(s.arena.PagePtrs())))
 	pagesChanged := pagesPtr != c.lastPages
-	if pagesChanged {
+	// A comparator may call debug.upvaluejoin between invocations.
+	// Refresh the detached vector and epoch even if page roots did not move.
+	if pagesChanged || c.ctx.protoEpoch != s.protoEpoch {
+		c.dirty = true
 		c.lastPages = pagesPtr
 		c.ctx.pagePtrs = pagesPtr
 		c.ctx.largeSpans = uintptr(unsafe.Pointer(unsafe.SliceData(s.arena.LargeSpans())))

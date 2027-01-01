@@ -3321,6 +3321,10 @@ func (c *x64Baseline) emitClosure(ipc int, w bytecode.Instruction) {
 	// Resolve/allocate upvalues BEFORE allocating Closure so Closure is brand-new white (no barrier!).
 	for i, ud := range sub.Upvalues {
 		if ud.InStack == 0 {
+			if nUpvals == 1 {
+				// Read after the non-collecting slab allocation, avoiding a spill.
+				continue
+			}
 			c.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxClUpvals))
 			c.a.MOVLLoad(amd64.RAX, amd64.BaseDisp(amd64.RCX, int32(ud.Idx)*4))
 			c.a.MOVLStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+int32(i*8)), amd64.RAX)
@@ -3413,6 +3417,17 @@ func (c *x64Baseline) emitClosure(ipc int, w bytecode.Instruction) {
 	if nUpvals == 0 {
 		c.a.MOVLStoreImm32(amd64.BaseDisp(amd64.R10, jitClUpvalsRef), 0)
 		c.a.MOVLStoreImm32(amd64.BaseDisp(amd64.R10, jitClNUpvals), 0)
+	} else if nUpvals == 1 {
+		// Borrow the immutable self field, reserving the tail for upvaluejoin.
+		if ud := sub.Upvalues[0]; ud.InStack == 0 {
+			c.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxClUpvals))
+			c.a.MOVLLoad(amd64.RDX, amd64.BaseDisp(amd64.RCX, int32(ud.Idx)*4))
+		} else {
+			c.a.MOVLLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill))
+		}
+		c.a.ADDLImm(amd64.RDX, int32(borrowedUpvalWords))
+		c.a.MOVLStore(amd64.BaseDisp(amd64.R10, jitClUpvalsRef), amd64.RDX)
+		c.a.MOVLStoreImm32(amd64.BaseDisp(amd64.R10, jitClNUpvals), 1)
 	} else {
 		c.a.LEAQ(amd64.RDX, amd64.BaseDisp(amd64.RAX, int32(jitClInlineUpvalsWordDelta)))
 		c.a.MOVLStore(amd64.BaseDisp(amd64.R10, jitClUpvalsRef), amd64.RDX)
