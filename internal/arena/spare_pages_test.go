@@ -117,8 +117,8 @@ func TestSparePagesCappedWhenSharedSlabEmpties(t *testing.T) {
 		freeAll(a, p)
 		checkSpareAccounting(t, a)
 	}
-	if a.ActivePages() != 2 || a.sparePageN < 2 {
-		t.Fatalf("precondition: want 2 shared pages + >= 2 spares, got pages=%d spares=%d", a.ActivePages(), a.sparePageN)
+	if a.ActivePages() != 2 || a.sparePageN > 1 {
+		t.Fatalf("precondition: want 2 shared pages + <= 1 spare, got pages=%d spares=%d", a.ActivePages(), a.sparePageN)
 	}
 
 	a.Free(s1)
@@ -228,4 +228,80 @@ func TestSparePagesDynamicCap(t *testing.T) {
 		}
 		checkSpareAccounting(t, a)
 	})
+}
+
+// Reproduces the v0.3.26 audit bug: when full 64 KiB pages are freed while enough
+// non-PageSize small pages keep activePages >= 16, sparePageN fills to 8. Subsequently
+// freeing those small pages down to activePages == 1 must still trim sparePageN to 1.
+func TestSparePagesTrimmedWhenSmallPagesDropActivePages(t *testing.T) {
+	a := New()
+	defer a.Close()
+	anchor, err := a.AllocZeroed(16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Open 16+ active non-PageSize small pages (class for 128B..512B initial pages is < PageSize).
+	var smallRefs []ObjRef
+	var smallByPage [][]ObjRef
+	seen := map[uint32]int{}
+	for sz := 32; len(smallByPage) < 16 && sz <= MaxSmallSize/2; sz += 16 {
+		for range 128 {
+			r, err := a.AllocZeroed(sz)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pid, _ := splitPageRef(r)
+			if len(a.pages[pid]) == PageSize {
+				a.Free(r)
+				continue
+			}
+			if idx, ok := seen[pid]; ok {
+				smallByPage[idx] = append(smallByPage[idx], r)
+			} else {
+				seen[pid] = len(smallByPage)
+				smallByPage = append(smallByPage, []ObjRef{r})
+			}
+			smallRefs = append(smallRefs, r)
+			break
+		}
+	}
+	_ = smallRefs
+	if len(smallByPage) < 16 {
+		// Fall back to allocating distinct small-page classes (one page per class).
+		t.Fatalf("expected >= 16 small pages, got %d", len(smallByPage))
+	}
+	f := allocSpareFixture(t, a, 24)
+	for _, p := range f.small {
+		freeAll(a, p)
+	}
+	if len(f.full) < 8 {
+		t.Fatalf("expected >= 8 full pages, got %d", len(f.full))
+	}
+	for i := len(f.full) - 1; i >= 0; i-- {
+		freeAll(a, f.full[i])
+		checkSpareAccounting(t, a)
+	}
+	if a.sparePageN != len(a.sparePages) {
+		t.Fatalf("expected 8 cached spares while %d small pages active, got %d", a.ActivePages(), a.sparePageN)
+	}
+	// Now free the non-PageSize small pages down to activePages == 1 (anchor only).
+	for _, refs := range smallByPage {
+		freeAll(a, refs)
+		wantCap := min(len(a.sparePages), max(1, a.ActivePages()/2))
+		if a.sparePageN > wantCap {
+			t.Fatalf("after freeing small page (activePages=%d): sparePageN=%d, want <= %d", a.ActivePages(), a.sparePageN, wantCap)
+		}
+		checkSpareAccounting(t, a)
+	}
+	if a.ActivePages() != 1 || a.sparePageN != 1 {
+		t.Fatalf("activePages=%d sparePageN=%d, want 1/1", a.ActivePages(), a.sparePageN)
+	}
+	if got := a.BackingBytes(); got > PageSize+16384 {
+		t.Fatalf("BackingBytes=%d too large after shrinking to 1 active small page + 1 spare", got)
+	}
+	a.Free(anchor)
+	if a.ActivePages() != 0 || a.sparePageN > 1 {
+		t.Fatalf("empty arena: activePages=%d sparePageN=%d", a.ActivePages(), a.sparePageN)
+	}
+	checkSpareAccounting(t, a)
 }

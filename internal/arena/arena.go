@@ -2139,10 +2139,12 @@ func (a *Arena) reclaimEmptyPage(pid uint32, meta *pageMeta) (metaFreed int64) {
 			}
 		}
 	}
-	if a.activePages == 0 {
-		// Invariant: an empty Arena retains at most one spare 64 KiB page, regardless of
-		// whether the last page was a shared-slab sub-page or a resource-owned page.
-		a.trimSparePages(1)
+	// Invariant: every reclaim enforces the dynamic hysteresis cap
+	// min(len(sparePages), max(1, activePages/2)) regardless of which branch freed the page
+	// (including non-PageSize small pages, shared-slab sub-pages, or resource-owned pages).
+	spareCap := min(len(a.sparePages), max(1, int(a.activePages)/2))
+	if a.sparePageN > spareCap {
+		a.trimSparePages(spareCap)
 	}
 	return metaFreed
 }
