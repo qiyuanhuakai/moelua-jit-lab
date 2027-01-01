@@ -8222,7 +8222,7 @@ func (c *x64Baseline) emitReturn0() {
 	c.a.JMPReg(amd64.RCX)
 }
 
-func (c *x64Baseline) guardSelfClosure(selfUpIdx int, lFallback amd64.Label) {
+func (c *x64Baseline) guardSelfClosure(selfUpIdx int, lFallback amd64.Label, tail bool) {
 	// The upvalue[selfUpIdx] must be (tagClosure, curClRef).
 	c.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxClUpvals))
 	c.a.TESTQ(amd64.RCX, amd64.RCX)
@@ -8242,8 +8242,12 @@ func (c *x64Baseline) guardSelfClosure(selfUpIdx int, lFallback amd64.Label) {
 	c.a.CMPL(amd64.RSI, amd64.RAX)
 	c.a.JCC(amd64.NE, lFallback)
 	c.a.MOVSLQ(amd64.RSI, amd64.BaseDisp(amd64.RCX, jitUvStackIdx))
-	c.a.CMPQMem(amd64.RSI, amd64.BaseDisp(x64Ctx, jitCtxBase))
-	c.a.JCC(amd64.GE, lFallback)
+	// Tail batches write into the live frame. The binary recurrence uses
+	// its own explicit work stack and keeps its original entry sequence.
+	if tail {
+		c.a.CMPQMem(amd64.RSI, amd64.BaseDisp(x64Ctx, jitCtxBase))
+		c.a.JCC(amd64.GE, lFallback)
+	}
 	c.a.SHLQImm(amd64.RSI, 4)
 	c.a.ADDQMem(amd64.RSI, amd64.BaseDisp(x64Ctx, jitCtxStack))
 	c.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(amd64.RSI, 0))
@@ -8274,7 +8278,7 @@ func (c *x64Baseline) emitTailAffine(p *tailAffine) {
 	c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxTh))
 	c.a.CMPQMem(amd64.RCX, amd64.BaseDisp(amd64.RDX, jitThStackLen))
 	c.a.JCC(amd64.G, done)
-	c.guardSelfClosure(0, done)
+	c.guardSelfClosure(0, done, true)
 	c.a.MOVQLoad(amd64.RAX, c.regBits(0))
 	c.a.MOVQLoad(amd64.RDX, c.regBits(1))
 	for _, k := range tailBatches() {
@@ -8327,7 +8331,7 @@ func (c *x64Baseline) emitPureBinRecEntry(plan *pureBinRecPlan) {
 	c.a.TESTQ(amd64.RAX, amd64.RAX)
 	c.a.JCC(amd64.NE, lFallback)
 
-	c.guardSelfClosure(plan.selfUpIdx, lFallback)
+	c.guardSelfClosure(plan.selfUpIdx, lFallback, false)
 
 	// Setup explicit software stack machine inside th.stack.
 	// RAX = n / ret, RCX = depth (0-based), RDX = maxFrames, RSI = sp, RDI = spLimit.
@@ -8628,7 +8632,7 @@ func (c *x64Baseline) emitPureBinRec2Entry(plan *pureBinRec2Plan) {
 	c.a.ORQ(amd64.RAX, amd64.RDX)
 	c.a.JCC(amd64.NE, lFallback)
 
-	c.guardSelfClosure(plan.selfUpIdx, lFallback)
+	c.guardSelfClosure(plan.selfUpIdx, lFallback, false)
 
 	// Explicit software stack machine inside th.stack:
 	// RAX = a / ret, R11 = b, RCX = depth (0-based), RDX = maxFrames, RSI = sp, RDI = spLimit.
