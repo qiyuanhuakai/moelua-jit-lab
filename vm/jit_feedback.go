@@ -1826,10 +1826,152 @@ func hasUnwarmedEligibleLoopIC(bp *boundProto) bool {
 // or recompile (~180 us compile vs ~80 ns fast intrinsic reenter).
 const jitNativeHintThreshold = 64
 
+// feedbackQuickSig computes a zero-allocation FNV-1a signature over the live feedback
+// inputs consumed by collectJITFeedback and tier2HasEffect. When a prior Tier-2 check
+// yielded no effect and the signature is unchanged, maybeUpgradeTier2 skips feedback
+// collection and SSA optimization entirely.
+func feedbackQuickSig(s *State, cl *Closure, bp *boundProto, regs *[256]Value, algFlags ir.AlgFlags) uint64 {
+	const (
+		fnvOffset = uint64(14695981039346656037)
+		fnvPrime  = uint64(1099511628211)
+	)
+	h := fnvOffset
+	mix := func(v uint64) {
+		h ^= v
+		h *= fnvPrime
+	}
+	mix(uint64(algFlags))
+	if bp == nil {
+		return h
+	}
+	mix(uint64(bp.observedNatives))
+	if bp.nativeCallHits >= jitNativeHintThreshold {
+		mix(1)
+	} else {
+		mix(0)
+	}
+	mix(uint64(len(bp.ic)))
+	for i := range bp.ic {
+		ic := &bp.ic[i]
+		mix(uint64(ic.kind) | (uint64(ic.polyCount) << 8) | (uint64(uint32(ic.shapeRef)) << 16))
+		if ic.kind != icEmpty {
+			mix(uint64(uint32(ic.slot)) | (uint64(ic.val.tag) << 32))
+			if ic.noMeta {
+				mix(1 << 40)
+			}
+			if ic.protoAbsent {
+				mix(1 << 41)
+			}
+			if ic.epoch == s.protoEpoch {
+				mix(1 << 42)
+			}
+			if ic.polyRef != arena.NullRef {
+				mix(1 << 43)
+			}
+			mix(ic.val.bits)
+		}
+	}
+	if regs != nil {
+		n := min(int(bp.maxStack), len(regs))
+		for r := range n {
+			v := regs[r]
+			switch {
+			case v.IsTable():
+				t := s.asTable(v)
+				if t == nil {
+					continue
+				}
+				var flags uint64
+				if t.arrLen > 0 {
+					flags |= 1
+				}
+				if t.arrLen <= 256 {
+					flags |= 2
+				}
+				if t.metaRef != arena.NullRef {
+					flags |= 4
+				}
+				mix(uint64(r) | (1 << 16) | (uint64(t.arrKind) << 20) | (flags << 24) | (uint64(t.shapeRef) << 32))
+				if t.shapeRef != arena.NullRef && t.slotsLen > 0 {
+					sn := min(int(t.slotsLen), 8)
+					mix(uint64(t.slotsLen))
+					for si := range sn {
+						sv := *t.slotPtr(s.arena, si)
+						mix(uint64(si) | (sv.tag << 8))
+						if sv.IsTable() {
+							if ft := s.asTable(sv); ft != nil {
+								mix(uint64(ft.arrKind) | (uint64(ft.shapeRef) << 32))
+							}
+						}
+					}
+				}
+				if t.arrKind == arrGeneric && t.arrLen > 0 && t.arrLen <= 256 && t.arrRef != arena.NullRef {
+					elems := arena.SliceFast[Value](s.arena, t.arrRef, 0, int(t.arrLen))
+					mix(elems[0].tag)
+					if elems[0].IsTable() {
+						if et := s.asTable(elems[0]); et != nil {
+							mix(uint64(et.shapeRef))
+						}
+					}
+					last := elems[len(elems)-1]
+					mix(last.tag)
+					if last.IsTable() {
+						if et := s.asTable(last); et != nil {
+							mix(uint64(et.shapeRef))
+						}
+					}
+				}
+			case v.IsClosure():
+				if ccl := s.asClosure(v); ccl != nil {
+					var nu uint64
+					if ccl.nUpvals == 0 {
+						nu = 1
+					}
+					mix(uint64(r) | (2 << 16) | (nu << 20) | (uint64(ccl.protoIdx) << 32))
+				}
+			}
+		}
+	}
+	if cl != nil {
+		mix(uint64(cl.nUpvals))
+		for i := range int(cl.nUpvals) {
+			uv := s.closureUpval(cl, i)
+			if uv == nil {
+				continue
+			}
+			v := uv.get(s)
+			if v.IsTable() {
+				if t := s.asTable(v); t != nil {
+					var flags uint64
+					if t.arrLen > 0 {
+						flags |= 1
+					}
+					if t.arrLen <= 256 {
+						flags |= 2
+					}
+					if t.metaRef != arena.NullRef {
+						flags |= 4
+					}
+					mix(uint64(i) | (3 << 16) | (uint64(t.arrKind) << 20) | (flags << 24) | (uint64(t.shapeRef) << 32))
+				}
+			}
+		}
+	}
+	return h
+}
+
 // tier2HasEffect reports whether compiling bp with feedback fb produces any Tier-2
 // optimization (optimized loop region, inlined baseline leaf self-call, assert fast path,
 // or hot runtime-resolved static-native call hint) and whether any SSA loop region was optimized.
 func tier2HasEffect(bp *boundProto, fb *ir.Feedback, algFlags ir.AlgFlags) (hasEffect, hasOptLoops, hasR6 bool) {
+	hasLoop := true
+	if bp != nil && bp.proto != nil {
+		hasLoop = protoHasLoop(bp.proto)
+	}
+	return tier2HasEffectWithLoop(bp, fb, algFlags, hasLoop)
+}
+
+func tier2HasEffectWithLoop(bp *boundProto, fb *ir.Feedback, algFlags ir.AlgFlags, hasLoop bool) (hasEffect, hasOptLoops, hasR6 bool) {
 	if fb == nil || bp == nil || bp.proto == nil {
 		return false, false, false
 	}
@@ -1844,8 +1986,8 @@ func tier2HasEffect(bp *boundProto, fb *ir.Feedback, algFlags ir.AlgFlags) (hasE
 			}
 		}
 	}
-	if hasEffect && len(fb.ArrKinds) == 0 && len(fb.UpvalArrs) == 0 {
-		return true, false, false
+	if !hasLoop || (hasEffect && len(fb.ArrKinds) == 0 && len(fb.UpvalArrs) == 0) {
+		return hasEffect, false, false
 	}
 	numGPR, numFP := 6, 12
 	if runtime.GOARCH == "arm64" {

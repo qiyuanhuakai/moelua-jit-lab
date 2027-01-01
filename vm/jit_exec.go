@@ -102,7 +102,14 @@ func (s *State) maybeUpgradeTier2(cl *Closure, bp *boundProto, regs *[256]Value)
 		// (e.g. poll fired during a setup loop before the method-call loop ran once).
 		// Do not block a loop-free proto that already hit jitNativeHintThreshold for a hot
 		// runtime-resolved static builtin (e.g. an untaken branch holding an empty OP_SELF IC).
-		hasHotLoopFreeNative := bp.proto != nil && !protoHasLoop(bp.proto) &&
+		if old.hasLoopFlag == 0 && bp.proto != nil {
+			if protoHasLoop(bp.proto) {
+				old.hasLoopFlag = 2
+			} else {
+				old.hasLoopFlag = 1
+			}
+		}
+		hasHotLoopFreeNative := old.hasLoopFlag == 1 &&
 			bp.nativeCallHits >= jitNativeHintThreshold && bp.observedNatives != 0
 		if old.tier2Recompiles < 16 && bp.proto != nil && !hasHotLoopFreeNative {
 			for pc, slot := range bp.icSlots {
@@ -136,18 +143,36 @@ func (s *State) maybeUpgradeTier2(cl *Closure, bp *boundProto, regs *[256]Value)
 			return old
 		}
 	}
+	algFlags := j.effectiveAlgFlags()
+	var sig uint64
+	if !isRecompile {
+		sig = feedbackQuickSig(s, cl, bp, regs, algFlags)
+		if old.hasNoEffectSig && sig == old.lastNoEffectSig {
+			if old.tier2Recompiles < 16 {
+				old.tier2Recompiles++
+			} else {
+				old.hasFeedbackQ = false
+			}
+			return old
+		}
+	}
 	fb := collectJITFeedback(s, cl, bp, regs, !j.disableSIMD)
-	hasEffect, hasOptLoops, hasR6 := tier2HasEffect(bp, fb, j.effectiveAlgFlags())
+	hasEffect, hasOptLoops, hasR6 := tier2HasEffectWithLoop(bp, fb, algFlags, old.hasLoopFlag != 1)
 	if !hasEffect {
 		if isRecompile {
 			old.tier2Recompiles = 2
-		} else if (len(fb.EmptyArrSlots) > 0 || hasUnwarmedEligibleLoopIC(bp)) && old.tier2Recompiles < 16 {
-			old.tier2Recompiles++
 		} else {
-			old.hasFeedbackQ = false
+			old.lastNoEffectSig = sig
+			old.hasNoEffectSig = true
+			if (len(fb.EmptyArrSlots) > 0 || hasUnwarmedEligibleLoopIC(bp)) && old.tier2Recompiles < 16 {
+				old.tier2Recompiles++
+			} else {
+				old.hasFeedbackQ = false
+			}
 		}
 		return old
 	}
+	old.hasNoEffectSig = false
 	// Defer initial Tier-2 finalization while another non-allocating loop in this proto still
 	// has an unwarmed GETFIELD/SETFIELD/SELF IC, so an early-optimizable loop does not lock
 	// subsequent loops out of Tier-2 shape feedback (bounded by tier2Recompiles < 16).
