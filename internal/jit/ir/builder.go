@@ -114,6 +114,7 @@ type loopBuilder struct {
 	condErrIn       map[int]map[uint8]condErrSlotState
 	condErrSeen     map[int]bool
 	closureGetTable map[int]*InlineTarget
+	voidCallback    *InlineTarget // traversal callback with a single terminal integer update
 	failed          bool
 }
 
@@ -1605,6 +1606,10 @@ func (b *loopBuilder) isSupportedCall(pc int, a uint8, bArg int) bool {
 					}
 					ic, ok := b.fb.IntrinsicCalls[pc]
 					return ok && ic.Kind == IntrinsicPCall && (!ic.FromLocal || !b.written[uint8(ic.SrcIdx)])
+				}
+				if b.canFuseVoidCallback(tgt, pc) {
+					b.voidCallback = tgt
+					return true
 				}
 				if canInlineEmptyLeafProto(tgt.Proto) || canInlineLeafProtoTarget(tgt) {
 					if tgt.FromArrTable {
@@ -4826,7 +4831,7 @@ func (b *loopBuilder) lowerCall(blk *Block, a uint8, bArg, pc int) bool {
 			return false
 		}
 		tgt, ok := b.fb.InlineCalls[pc]
-		if !ok || tgt == nil || (!canInlineEmptyLeafProto(tgt.Proto) && !canInlineLeafProtoTarget(tgt)) {
+		if !ok || tgt == nil || (tgt != b.voidCallback && !canInlineEmptyLeafProto(tgt.Proto) && !canInlineLeafProtoTarget(tgt)) {
 			return false
 		}
 		var calleeV ValID = NoVal
@@ -5224,6 +5229,8 @@ func canInlineEmptyLeafProto(p *bytecode.Proto) bool {
 	return w.Op() == bytecode.OP_RETURN0 || (w.Op() == bytecode.OP_RETURN && w.B() == 1)
 }
 
+const maxCapturedLeafCode = 36
+
 // canInlineLeafProtoTarget reports whether tgt is a small pure leaf OR a small leaf with
 // 1-2 closed upvalues (tagInt / arrInt / arrFloat) and optional branchless int select diamonds.
 func canInlineLeafProtoTarget(tgt *InlineTarget) bool {
@@ -5234,7 +5241,7 @@ func canInlineLeafProtoTarget(tgt *InlineTarget) bool {
 		return canInlineLeafProto(tgt.Proto)
 	}
 	p := tgt.Proto
-	if len(p.Upvalues) > 2 || len(tgt.UpvalKinds) != len(p.Upvalues) || len(p.Code) > 36 {
+	if len(p.Upvalues) > 2 || len(tgt.UpvalKinds) != len(p.Upvalues) || len(p.Code) > maxCapturedLeafCode {
 		return false
 	}
 	for _, uk := range tgt.UpvalKinds {
@@ -5506,6 +5513,9 @@ func (b *loopBuilder) inlineLeafProtoTarget(blk *Block, tgt *InlineTarget, calle
 	}
 	lp := tgt.Proto
 	retIdx := leafReturnIndex(lp)
+	if b.voidCallback == tgt {
+		retIdx = len(lp.Code) - 1
+	}
 	if retIdx < 1 {
 		return NoVal, false
 	}
@@ -5939,6 +5949,9 @@ func (b *loopBuilder) inlineLeafProtoTarget(blk *Block, tgt *InlineTarget, calle
 			return NoVal, false
 		}
 		i++
+	}
+	if b.voidCallback == tgt {
+		return NoVal, true
 	}
 	retW := lp.Code[retIdx]
 	res, ok := slots[uint8(retW.A())]
