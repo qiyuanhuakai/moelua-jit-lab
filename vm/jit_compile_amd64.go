@@ -4002,21 +4002,17 @@ func (c *x64Baseline) emitNewTblBufHelper() {
 // emitTableSlotAddr computes &t.slot(slotReg) into dstReg (clobbering tmpReg).
 // Matches Table.slotPtr: inlineSlots when slotsRef == 0, else PtrSmall(slotsRef) + slot*16.
 func (c *x64Baseline) emitTableSlotAddr(tblReg, slotReg, dstReg, tmpReg amd64.Reg) {
-	lExt := c.a.NewLabel()
-	lDone := c.a.NewLabel()
+	lBase := c.a.NewLabel()
 	c.a.MOVLLoad(dstReg, amd64.BaseDisp(tblReg, jitTblStorageRef))
 	c.a.TESTL(dstReg, dstReg)
-	c.a.JCC(amd64.NE, lExt)
-	c.a.MOVQ(tmpReg, slotReg)
-	c.a.SHLQImm(tmpReg, 4)
-	c.a.LEAQ(dstReg, amd64.Indexed(tblReg, tmpReg, 1, jitTblInlineSlots))
-	c.a.JMP(lDone)
-	c.a.Bind(lExt)
+	c.a.LEAQ(tmpReg, amd64.BaseDisp(tblReg, jitTblInlineSlots))
+	c.a.JCC(amd64.E, lBase)
 	c.emitResolveSmall(dstReg, dstReg, tmpReg)
-	c.a.MOVQ(tmpReg, slotReg)
-	c.a.SHLQImm(tmpReg, 4)
+	c.a.MOVQ(tmpReg, dstReg)
+	c.a.Bind(lBase)
+	c.a.MOVQ(dstReg, slotReg)
+	c.a.SHLQImm(dstReg, 4)
 	c.a.ADDQ(dstReg, tmpReg)
-	c.a.Bind(lDone)
 }
 
 func (c *x64Baseline) loadICPtr(ipc int, dst amd64.Reg) bool {
