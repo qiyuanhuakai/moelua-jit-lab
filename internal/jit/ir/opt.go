@@ -6011,6 +6011,8 @@ type cseKey struct {
 func runBlockCSE(reg *LoopRegion) {
 	remap := make(map[ValID]ValID, 16)
 	for _, blk := range reg.Blocks {
+		var divmods map[[2]ValID]divModPair
+		pairs := 0
 		pureSeen := make(map[cseKey]ValID, len(blk.Insts))
 		memSeen := make(map[cseKey]ValID, 8)
 		closedIntVal := make(map[ValID]ValID, 4)
@@ -6021,6 +6023,34 @@ func runBlockCSE(reg *LoopRegion) {
 			}
 			rewriteArgs(in, remap)
 			switch in.Op {
+			case OpIDivI, OpModI:
+				// runStrengthReduce proved a nonzero divisor. Keep dynamic
+				// divisors untouched, including their distinct zero errors.
+				if !in.BCE {
+					continue
+				}
+				if divmods == nil {
+					divmods = make(map[[2]ValID]divModPair)
+				}
+				key := [2]ValID{in.Args[0], in.Args[1]}
+				p, found := divmods[key]
+				if !found {
+					p = divModPair{-1, -1}
+				}
+				at := &p.div
+				if in.Op == OpModI {
+					at = &p.mod
+				}
+				if *at >= 0 {
+					remap[in.ID] = blk.Insts[*at].ID
+					in.Dead = true
+					continue
+				}
+				*at = i
+				divmods[key] = p
+				if found {
+					pairs++
+				}
 			case OpLoadClosedInt:
 				if prev, ok := closedIntVal[in.Args[0]]; ok {
 					remap[in.ID] = prev
@@ -6078,6 +6108,9 @@ func runBlockCSE(reg *LoopRegion) {
 				}
 			}
 		}
+		if pairs != 0 {
+			shareDivMod(reg, blk, divmods, pairs)
+		}
 		if blk.Term.Kind == TermCondBr && blk.Term.CondVal != NoVal {
 			if r, ok := remap[blk.Term.CondVal]; ok {
 				blk.Term.CondVal = r
@@ -6087,6 +6120,33 @@ func runBlockCSE(reg *LoopRegion) {
 	if len(remap) > 0 {
 		applyRemap(reg, remap)
 	}
+}
+
+type divModPair struct{ div, mod int }
+
+// Lua floor remainder is x - (x // d) * d, including negative d. Both
+// intermediate operations wrap at 64 bits, preserving the final remainder.
+// Emit the pair at its first use: the operands already dominate it and neither
+// operation can exit. Preserve the original result IDs for all consumers.
+func shareDivMod(reg *LoopRegion, blk *Block, divmods map[[2]ValID]divModPair, pairs int) {
+	out := make([]Inst, 0, len(blk.Insts)+pairs)
+	for i, in := range blk.Insts {
+		if !in.Dead && in.BCE && (in.Op == OpIDivI || in.Op == OpModI) {
+			p := divmods[[2]ValID{in.Args[0], in.Args[1]}]
+			if p.div >= 0 && p.mod >= 0 {
+				if i == min(p.div, p.mod) {
+					q, r := blk.Insts[p.div], blk.Insts[p.mod]
+					prod := Inst{ID: reg.newVal(), Op: OpMulI, Type: TInt, NumArgs: 2,
+						Args: [3]ValID{q.ID, q.Args[1], NoVal}, UpvalIdx: -1}
+					r.Op, r.Args[1], r.BCE = OpSubI, prod.ID, false
+					out = append(out, q, prod, r)
+				}
+				continue
+			}
+		}
+		out = append(out, in)
+	}
+	blk.Insts = out
 }
 
 // runStrengthReduce converts Lua 5.5 floor modulo and floor division by positive
