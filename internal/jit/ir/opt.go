@@ -7825,8 +7825,8 @@ func runBCE(reg *LoopRegion) {
 		}
 	}
 
-	// Mask BCE: recognize `(x & mask) + 1` where `0 <= mask < (1<<20)`.
-	// Proven in [1, mask+1] for every int64 x -> one preheader OpGuardMaskBound(arr, mask).
+	// Mask and floor-remainder indexes with positive bias share one
+	// preheader length check per array, using their maximum zero-based index.
 	constInt := make(map[ValID]int64, 16)
 	defs := make(map[ValID]*Inst, 32)
 	for i := range reg.Preheader {
@@ -7865,29 +7865,43 @@ func runBCE(reg *LoopRegion) {
 			if addIn == nil {
 				continue
 			}
-			var maskCandidate *Inst
-			if addIn.Op == OpAddIImm && addIn.ImmI == 1 {
-				maskCandidate = defs[addIn.Args[0]]
-			} else if addIn.Op == OpAddI && addIn.NumArgs == 2 {
-				if c1, ok := constInt[addIn.Args[1]]; ok && c1 == 1 {
-					maskCandidate = defs[addIn.Args[0]]
-				} else if c0, ok := constInt[addIn.Args[0]]; ok && c0 == 1 {
-					maskCandidate = defs[addIn.Args[1]]
+			var base *Inst
+			var bias int64
+			if addIn.Op == OpAddIImm {
+				base, bias = defs[addIn.Args[0]], addIn.ImmI
+			} else if addIn.Op == OpAddI {
+				if c, ok := constInt[addIn.Args[1]]; ok {
+					base, bias = defs[addIn.Args[0]], c
+				} else if c, ok := constInt[addIn.Args[0]]; ok {
+					base, bias = defs[addIn.Args[1]], c
 				}
 			}
-			if maskCandidate == nil || maskCandidate.Op != OpAndI || maskCandidate.NumArgs != 2 {
+			arrV := in.Args[0]
+			// A row selected inside the body has no preheader length.
+			if base == nil || bias <= 0 || defs[arrV] != nil {
 				continue
 			}
 			var mask int64 = -1
-			if m1, ok := constInt[maskCandidate.Args[1]]; ok && m1 >= 0 && m1 < (1<<20) {
-				mask = m1
-			} else if m0, ok := constInt[maskCandidate.Args[0]]; ok && m0 >= 0 && m0 < (1<<20) {
-				mask = m0
+			switch base.Op {
+			case OpAndI:
+				if c, ok := constInt[base.Args[1]]; ok && c >= 0 {
+					mask = c
+				} else if c, ok := constInt[base.Args[0]]; ok && c >= 0 {
+					mask = c
+				}
+			case OpModI:
+				// Lua floor remainder lies in [0,d-1] even for negative
+				// dividends. Never infer this for a dynamic or negative d.
+				if d, ok := constInt[base.Args[1]]; ok && d > 0 {
+					mask = d - 1
+				}
 			}
-			if mask < 0 {
+			// arrLen is uint32. Reject impossible spans before adding
+			// the bias, including signed overflow near MaxInt64.
+			if mask < 0 || mask > math.MaxUint32-bias {
 				continue
 			}
-			arrV := in.Args[0]
+			mask += bias - 1
 			if prev, exists := maskMax[arrV]; !exists {
 				maskMax[arrV] = mask
 				maskOrder = append(maskOrder, arrV)
