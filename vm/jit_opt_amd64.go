@@ -3824,6 +3824,12 @@ func (e *x64OptEmit) emitBlockInsts(blk *ir.Block, skipCmp, skipNot int) {
 		case ir.OpSqrtF:
 			l := e.loadF(e.alloc.ValLoc[in.Args[0]], amd64.XMM12)
 			d := e.dstF(loc, amd64.XMM12)
+			// Legacy SQRTSD preserves the destination's upper lane. Break
+			// its dependency on the previous iteration when the source is
+			// distinct. Scalar values only use the low lane.
+			if d != l {
+				e.a.XORPD(d, d)
+			}
 			e.a.SQRTSD(d, l)
 			e.storeF(loc, d)
 		case ir.OpAbsF:
