@@ -3225,7 +3225,8 @@ func (c *a64Baseline) emitClosure(ipc int, w bytecode.Instruction) {
 		c.a.B(c.cold(ipc))
 		return
 	}
-	clCls, clNeed, clWords, clWordsInv := arena.ClassInfo(int(jitClSize) + nUpvals*4)
+	clSize, _ := closureStorage(nUpvals)
+	clCls, clNeed, clWords, clWordsInv := arena.ClassInfo(clSize)
 	uvCls, uvNeed, uvWords, uvWordsInv := arena.ClassInfo(int(jitUvSize))
 
 	c.a.LDR(arm64.X2, a64Ctx, jitCtxArenaPtr)
@@ -3327,7 +3328,7 @@ func (c *a64Baseline) emitClosure(ipc int, w bytecode.Instruction) {
 		c.a.STRW(arm64.XZR, arm64.X7, jitClUpvalsRef)
 		c.a.STRW(arm64.XZR, arm64.X7, jitClNUpvals)
 	} else if nUpvals == 1 {
-		// Borrow the immutable self field, reserving the tail for upvaluejoin.
+		// A single reference borrows Upvalue.self, including after a join.
 		if ud := sub.Upvalues[0]; ud.InStack == 0 {
 			c.a.LDRW(arm64.X9, a64ClUpvals, int32(ud.Idx)*4)
 		} else {

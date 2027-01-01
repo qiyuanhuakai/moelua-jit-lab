@@ -213,12 +213,10 @@ type boundProto struct {
 	sharedStrs      *protoSharedList // non-nil only for State-owned multi-proto trees sharing Go strings
 }
 
-// Closure is the 32-byte pointer-free header of a Lua closure. Small
-// upvalue reference vectors have private space in the same slab slot.
-// A one-cell child may borrow the immutable, aligned Upvalue.self as its
-// one-element vector until upvaluejoin needs to redirect this closure.
-// The collector traces the same ObjRef either way and still charges the
-// entire slot. The upvalue is nonmoving for as long as this edge is live.
+// Closure is the 32-byte pointer-free header of a Lua closure.
+// A single capture borrows the immutable, aligned Upvalue.self as its
+// one-element vector. The collector traces that ObjRef, keeping the
+// nonmoving upvalue alive. Joining redirects the vector itself.
 type Closure struct {
 	hdr       arena.WorkHeader // 12B: Kind=gcKindClosure
 	self      arena.ObjRef     // 4B: own ObjRef in State.arena
@@ -248,6 +246,9 @@ const (
 
 // Use one layout decision for loading, reservation and allocation.
 func closureStorage(n int) (objectBytes, auxBytes int) {
+	if n == 1 {
+		return closureHeaderSize, 0
+	}
 	if n <= closureInlineRefs {
 		return closureHeaderSize + n*closureRefSize, 0
 	}
@@ -3236,7 +3237,7 @@ func (s *State) allocClosureInTx(tx *arena.ReserveTx, ap *ArenaProto, bp *boundP
 			return nil, s.memError()
 		}
 		cl.upvalsRef = uref
-	} else if nUpvals > 0 {
+	} else if nUpvals > 1 {
 		// Slab addresses count aligned words. The full vector fits this
 		// zeroed slot, so the addition cannot carry into the page ID.
 		cl.upvalsRef = ref + arena.ObjRef(closureHeaderSize/arena.Align)
@@ -3567,7 +3568,11 @@ func (s *State) loadProtoOnce(p *bytecode.Proto, owned bool, env Value, hasEnv b
 		if uerr != nil {
 			return nil, gcTried, s.memError()
 		}
-		ups[0] = u0.self
+		if cl.nUpvals == 1 {
+			cl.upvalsRef = u0.self + arena.ObjRef(borrowedUpvalWords)
+		} else {
+			ups[0] = u0.self
+		}
 		for i := 1; i < len(ups); i++ {
 			ui, uerr := s.allocClosedUpvalInTx(txPtr, NilValue())
 			if uerr != nil {

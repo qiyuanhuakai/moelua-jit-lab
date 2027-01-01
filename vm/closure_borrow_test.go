@@ -6,7 +6,7 @@ import (
 	"github.com/yuchanns/moelua/internal/arena"
 )
 
-func TestSingleCaptureDetach(t *testing.T) {
+func TestSingleCaptureRedirect(t *testing.T) {
 	for _, jit := range []bool{false, true} {
 		s, err := NewStateWithLibs(LibAll, true, 0, nil)
 		if err != nil {
@@ -35,6 +35,10 @@ assert(debug.upvalueid(a,1)~=debug.upvalueid(sibling,1))
 debug.setupvalue(a,1,33)
 collectgarbage("collect")
 assert(a()==33 and b()==33 and sibling()==11)
+debug.upvaluejoin(a,1,sibling,1)
+assert(a()==11 and b()==33)
+debug.upvaluejoin(a,1,b,1)
+assert(a()==33 and sibling()==11)
 return a, sibling, b
 `)
 		if err != nil {
@@ -44,10 +48,7 @@ return a, sibling, b
 			cl := s.asClosure(v)
 			uv := s.closureUpval(cl, 0)
 			want := uv.self + arena.ObjRef(borrowedUpvalWords)
-			if i == 0 {
-				want = cl.self + arena.ObjRef(closureHeaderSize/arena.Align)
-			}
-			if cl.nUpvals != 1 || cl.upvalsRef != want || s.arena.SlotSize(cl.self) != 48 {
+			if cl.nUpvals != 1 || cl.upvalsRef != want || s.arena.SlotSize(cl.self) != 32 {
 				t.Fatalf("jit=%v closure %d vector=%d want=%d", jit, i, cl.upvalsRef, want)
 			}
 		}

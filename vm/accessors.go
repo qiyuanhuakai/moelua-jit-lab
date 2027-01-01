@@ -114,12 +114,15 @@ func (s *State) setClosureUpval(cl *Closure, idx int, uv *Upvalue) {
 	if uv != nil {
 		uvRef = uv.self
 	}
-	// Never overwrite the shared Upvalue.self. On the first join the
-	// already-reserved tail becomes the private vector, without allocating.
+	// Redirect just this closure. Never write through a borrowed vector.
 	if cl.nUpvals == 1 {
-		cl.upvalsRef = cl.self + arena.ObjRef(closureHeaderSize/arena.Align)
+		cl.upvalsRef = arena.NullRef
+		if uvRef != arena.NullRef {
+			cl.upvalsRef = uvRef + arena.ObjRef(borrowedUpvalWords)
+		}
+	} else {
+		cl.upvalsSlice(s.arena)[idx] = uvRef
 	}
-	cl.upvalsSlice(s.arena)[idx] = uvRef
 	if cl.hdr.IsBlack() && uvRef != arena.NullRef {
 		s.collector.Barrier(&cl.hdr.GCHeader, uvRef)
 	}

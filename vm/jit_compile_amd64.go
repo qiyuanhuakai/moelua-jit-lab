@@ -3328,7 +3328,8 @@ func (c *x64Baseline) emitClosure(ipc int, w bytecode.Instruction) {
 		c.a.JMP(c.cold(ipc))
 		return
 	}
-	clCls, clNeed, clWords, clWordsInv := arena.ClassInfo(int(jitClSize) + nUpvals*4)
+	clSize, _ := closureStorage(nUpvals)
+	clCls, clNeed, clWords, clWordsInv := arena.ClassInfo(clSize)
 	uvCls, uvNeed, uvWords, uvWordsInv := arena.ClassInfo(int(jitUvSize))
 
 	// Guard fast JIT alloc enabled and GC debt headroom.
@@ -3440,7 +3441,7 @@ func (c *x64Baseline) emitClosure(ipc int, w bytecode.Instruction) {
 		c.a.MOVLStoreImm32(amd64.BaseDisp(amd64.R10, jitClUpvalsRef), 0)
 		c.a.MOVLStoreImm32(amd64.BaseDisp(amd64.R10, jitClNUpvals), 0)
 	} else if nUpvals == 1 {
-		// Borrow the immutable self field, reserving the tail for upvaluejoin.
+		// A single reference borrows Upvalue.self, including after a join.
 		if ud := sub.Upvalues[0]; ud.InStack == 0 {
 			c.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxClUpvals))
 			c.a.MOVLLoad(amd64.RDX, amd64.BaseDisp(amd64.RCX, int32(ud.Idx)*4))
