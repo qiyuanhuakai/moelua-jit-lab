@@ -6948,6 +6948,7 @@ func (b *loopBuilder) buildNestedFor() *LoopRegion {
 	// Do not transfer this proof through potentially wrapping offsets.
 	rangeProof := RangeOrdered
 	guardedArr := make(map[ValID]bool, 4)
+	var guardOrder []ValID
 	type deltaSpan struct{ lo, hi int64 }
 	varSpans := make(map[int]deltaSpan, 4)
 	varOrder := make([]int, 0, 4)
@@ -6968,8 +6969,7 @@ func (b *loopBuilder) buildNestedFor() *LoopRegion {
 		if isInnerIdx[in.Args[1]] && inPre[arrV] {
 			if !guardedArr[arrV] {
 				guardedArr[arrV] = true
-				b.emitBody(b1, Inst{Op: OpGuardDynamicRange, ImmI: rangeProof, Type: TUnknown, Args: [3]ValID{arrV, lo1, hi1}, NumArgs: 3, DeoptPC: inner.EntryPC})
-				rangeProof = RangePositive
+				guardOrder = append(guardOrder, arrV)
 			}
 			in.BCE = true
 		} else if arrVar, ok := getVarOfVal[arrV]; ok {
@@ -6996,6 +6996,26 @@ func (b *loopBuilder) buildNestedFor() *LoopRegion {
 				}
 			}
 		}
+	}
+	// Invariant arrays with a constant nonempty interval can version the
+	// whole outer loop with one length check per array. Leave single-array
+	// reductions intact for the algebraic optimizer. Row arrays selected
+	// by the outer index still require their own dynamic guards below.
+	var minLength int64
+	if len(guardOrder) > 1 {
+		lo, loOK := b.constIntOfInBlock(b0, loV)
+		hi, hiOK := b.constIntOfInBlock(b0, hiV)
+		if loOK && hiOK && lo >= 1 && lo <= hi && hi <= math.MaxUint32 {
+			minLength = hi
+		}
+	}
+	for _, arrV := range guardOrder {
+		if minLength != 0 {
+			b.emitPre(Inst{Op: OpGuardArrMinLen, Type: TUnknown, Args: [3]ValID{arrV, NoVal, NoVal}, NumArgs: 1, ImmI: minLength})
+			continue
+		}
+		b.emitBody(b1, Inst{Op: OpGuardDynamicRange, ImmI: rangeProof, Type: TUnknown, Args: [3]ValID{arrV, lo1, hi1}, NumArgs: 3, DeoptPC: inner.EntryPC})
+		rangeProof = RangePositive
 	}
 	for _, arrVar := range varOrder {
 		sp := varSpans[arrVar]
