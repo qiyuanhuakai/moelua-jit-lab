@@ -315,6 +315,8 @@ func compileBaselineNativeWithBudget(bp *boundProto, fb *ir.Feedback, canPublish
 				c.emitPureBinRecEntry(plan)
 			} else if plan2 := analyzePureBinRec2(bp); plan2 != nil {
 				c.emitPureBinRec2Entry(plan2)
+			} else if tail := analyzeTailAffine(bp.proto, c.algFlags); tail != nil {
+				c.emitTailAffine(tail)
 			}
 		}
 		if ref, ok := c.optByEntry[ipc]; ok {
@@ -7910,6 +7912,90 @@ func (c *a64Baseline) emitReturn0() {
 	c.a.BR(arm64.X16)
 }
 
+func (c *a64Baseline) guardSelfClosure(selfUpIdx int, lFallback arm64.Label) {
+	// The upvalue[selfUpIdx] must be (tagClosure, curClRef).
+	c.a.CBZ(a64ClUpvals, lFallback)
+	c.a.LDRW(arm64.X2, a64ClUpvals, int32(selfUpIdx*4))
+	c.emitResolveSmall(arm64.X2, arm64.X2, arm64.X3)
+	c.a.LDRW(arm64.X3, arm64.X2, jitUvOwnerRef)
+	lUvOpen := c.a.NewLabel()
+	lUvCheck := c.a.NewLabel()
+	c.a.CBNZ(arm64.X3, lUvOpen)
+	c.a.LDP(arm64.X0, arm64.X1, arm64.X2, jitUvClosed)
+	c.a.B(lUvCheck)
+	c.a.Bind(lUvOpen)
+	c.a.LDRW(arm64.X0, a64Ctx, jitCtxThSelf)
+	c.a.CMPW(arm64.X3, arm64.X0)
+	c.a.BCond(arm64.NE, lFallback)
+	c.a.LDRSW(arm64.X3, arm64.X2, jitUvStackIdx)
+	c.a.LDR(arm64.X0, a64Ctx, jitCtxBase)
+	c.a.CMP(arm64.X3, arm64.X0)
+	c.a.BCond(arm64.GE, lFallback)
+	c.a.ADDShift(arm64.X3, a64Stack, arm64.X3, arm64.ShiftLSL, 4)
+	c.a.LDP(arm64.X0, arm64.X1, arm64.X3, 0)
+	c.a.Bind(lUvCheck)
+	c.a.CMPImm(arm64.X1, uint32(tagClosure))
+	c.a.BCond(arm64.NE, lFallback)
+	c.a.LDRW(arm64.X1, a64Ctx, jitCtxCurClRef)
+	c.a.CMPW(arm64.X0, arm64.X1)
+	c.a.BCond(arm64.NE, lFallback)
+
+}
+
+func (c *a64Baseline) emitTailAffine(p *tailAffine) {
+	done := c.a.NewLabel()
+	c.loadReg(0, arm64.X0, arm64.X1)
+	c.a.CMPImm(arm64.X0, 4)
+	c.a.BCond(arm64.LT, done)
+	c.a.CBNZ(arm64.X1, done)
+	c.a.LDR(arm64.X2, a64Regs, 24)
+	c.a.CBNZ(arm64.X2, done)
+	c.a.LDR(arm64.X0, a64Ctx, jitCtxCurCF)
+	c.a.LDRB(arm64.X1, arm64.X0, jitCFIsTailCall)
+	c.a.CBZ(arm64.X1, done)
+	c.a.LDR(arm64.X1, a64Ctx, jitCtxBase)
+	c.a.ADDImm(arm64.X1, arm64.X1, uint32(p.stackNeed))
+	c.a.LDR(arm64.X2, a64Ctx, jitCtxTh)
+	c.a.LDR(arm64.X2, arm64.X2, jitThStackLen)
+	c.a.CMP(arm64.X1, arm64.X2)
+	c.a.BCond(arm64.GT, done)
+	c.guardSelfClosure(0, done)
+	c.a.LDR(arm64.X0, a64Regs, 0)
+	c.a.LDR(arm64.X1, a64Regs, 16)
+	for _, k := range tailBatches() {
+		x := p.batch(k)
+		loop, next := c.a.NewLabel(), c.a.NewLabel()
+		c.a.Bind(loop)
+		c.a.CMPImm(arm64.X0, uint32(k))
+		c.a.BCond(arm64.LT, next)
+		c.a.CMPImm(a64Poll, uint32(k))
+		c.a.BCond(arm64.LE, next)
+		if x.a != 1 {
+			c.a.MOVImm64(arm64.X2, x.a)
+			c.a.MUL(arm64.X1, arm64.X1, arm64.X2)
+		}
+		if x.b != 0 {
+			c.a.MOVImm64(arm64.X2, x.b)
+			c.a.MADD(arm64.X1, arm64.X0, arm64.X2, arm64.X1)
+		}
+		if x.c != 0 {
+			c.a.MOVImm64(arm64.X2, x.c)
+			c.a.ADD(arm64.X1, arm64.X1, arm64.X2)
+		}
+		if x.mask != ^uint64(0) {
+			c.a.MOVImm64(arm64.X2, x.mask)
+			c.a.AND(arm64.X1, arm64.X1, arm64.X2)
+		}
+		c.a.SUBImm(arm64.X0, arm64.X0, uint32(k))
+		c.a.SUBImm(a64Poll, a64Poll, uint32(k))
+		c.a.B(loop)
+		c.a.Bind(next)
+	}
+	c.a.STR(arm64.X0, a64Regs, 0)
+	c.a.STR(arm64.X1, a64Regs, 16)
+	c.a.Bind(done)
+}
+
 // emitPureBinRecEntry emits a fast explicit-stack native loop for verified
 // 1-parameter pure-integer binary self-recursive functions (plan != nil).
 // On guard miss (non-int arg or rebound self upvalue) it falls through cleanly
@@ -7924,29 +8010,7 @@ func (c *a64Baseline) emitPureBinRecEntry(plan *pureBinRecPlan) {
 	c.a.LDR(arm64.X1, a64Regs, 8)
 	c.a.CBNZ(arm64.X1, lFallback)
 
-	// Guard 2: upvalue[selfUpIdx] must be (tagClosure, curClRef).
-	c.a.CBZ(a64ClUpvals, lFallback)
-	c.a.LDRW(arm64.X2, a64ClUpvals, int32(plan.selfUpIdx*4))
-	c.emitResolveSmall(arm64.X2, arm64.X2, arm64.X3)
-	c.a.LDRW(arm64.X3, arm64.X2, jitUvOwnerRef)
-	lUvOpen := c.a.NewLabel()
-	lUvCheck := c.a.NewLabel()
-	c.a.CBNZ(arm64.X3, lUvOpen)
-	c.a.LDP(arm64.X0, arm64.X1, arm64.X2, jitUvClosed)
-	c.a.B(lUvCheck)
-	c.a.Bind(lUvOpen)
-	c.a.LDRW(arm64.X0, a64Ctx, jitCtxThSelf)
-	c.a.CMPW(arm64.X3, arm64.X0)
-	c.a.BCond(arm64.NE, lFallback)
-	c.a.LDRSW(arm64.X3, arm64.X2, jitUvStackIdx)
-	c.a.ADDShift(arm64.X3, a64Stack, arm64.X3, arm64.ShiftLSL, 4)
-	c.a.LDP(arm64.X0, arm64.X1, arm64.X3, 0)
-	c.a.Bind(lUvCheck)
-	c.a.CMPImm(arm64.X1, uint32(tagClosure))
-	c.a.BCond(arm64.NE, lFallback)
-	c.a.LDRW(arm64.X1, a64Ctx, jitCtxCurClRef)
-	c.a.CMPW(arm64.X0, arm64.X1)
-	c.a.BCond(arm64.NE, lFallback)
+	c.guardSelfClosure(plan.selfUpIdx, lFallback)
 
 	// Setup explicit software stack machine inside th.stack.
 	// X0 = n / ret, X1 = depth, X2 = sp, X3 = spLimit, X4 = maxFrames, X5 = baseImm.
@@ -8236,29 +8300,7 @@ func (c *a64Baseline) emitPureBinRec2Entry(plan *pureBinRec2Plan) {
 	c.a.ORR(arm64.X1, arm64.X1, arm64.X2)
 	c.a.CBNZ(arm64.X1, lFallback)
 
-	// Guard 2: upvalue[selfUpIdx] must be (tagClosure, curClRef).
-	c.a.CBZ(a64ClUpvals, lFallback)
-	c.a.LDRW(arm64.X2, a64ClUpvals, int32(plan.selfUpIdx*4))
-	c.emitResolveSmall(arm64.X2, arm64.X2, arm64.X3)
-	c.a.LDRW(arm64.X3, arm64.X2, jitUvOwnerRef)
-	lUvOpen := c.a.NewLabel()
-	lUvCheck := c.a.NewLabel()
-	c.a.CBNZ(arm64.X3, lUvOpen)
-	c.a.LDP(arm64.X0, arm64.X1, arm64.X2, jitUvClosed)
-	c.a.B(lUvCheck)
-	c.a.Bind(lUvOpen)
-	c.a.LDRW(arm64.X0, a64Ctx, jitCtxThSelf)
-	c.a.CMPW(arm64.X3, arm64.X0)
-	c.a.BCond(arm64.NE, lFallback)
-	c.a.LDRSW(arm64.X3, arm64.X2, jitUvStackIdx)
-	c.a.ADDShift(arm64.X3, a64Stack, arm64.X3, arm64.ShiftLSL, 4)
-	c.a.LDP(arm64.X0, arm64.X1, arm64.X3, 0)
-	c.a.Bind(lUvCheck)
-	c.a.CMPImm(arm64.X1, uint32(tagClosure))
-	c.a.BCond(arm64.NE, lFallback)
-	c.a.LDRW(arm64.X1, a64Ctx, jitCtxCurClRef)
-	c.a.CMPW(arm64.X0, arm64.X1)
-	c.a.BCond(arm64.NE, lFallback)
+	c.guardSelfClosure(plan.selfUpIdx, lFallback)
 
 	// Explicit software stack machine inside th.stack:
 	// X0 = a / ret, X1 = b, X2 = depth, X3 = sp, X4 = spLimit, X5 = maxFrames.

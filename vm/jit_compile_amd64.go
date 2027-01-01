@@ -298,6 +298,8 @@ func compileBaselineNativeWithBudget(bp *boundProto, fb *ir.Feedback, canPublish
 				c.emitPureBinRecEntry(plan)
 			} else if plan2 := analyzePureBinRec2(bp); plan2 != nil {
 				c.emitPureBinRec2Entry(plan2)
+			} else if tail := analyzeTailAffine(bp.proto, c.algFlags); tail != nil {
+				c.emitTailAffine(tail)
 			}
 		}
 		if ref, ok := c.optByEntry[ipc]; ok {
@@ -8205,6 +8207,96 @@ func (c *x64Baseline) emitReturn0() {
 	c.a.JMPReg(amd64.RCX)
 }
 
+func (c *x64Baseline) guardSelfClosure(selfUpIdx int, lFallback amd64.Label) {
+	// The upvalue[selfUpIdx] must be (tagClosure, curClRef).
+	c.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxClUpvals))
+	c.a.TESTQ(amd64.RCX, amd64.RCX)
+	c.a.JCC(amd64.E, lFallback)
+	c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.RCX, int32(selfUpIdx*4)))
+	c.emitResolveSmall(amd64.RCX, amd64.RCX, amd64.RSI)
+	c.a.MOVLLoad(amd64.RSI, amd64.BaseDisp(amd64.RCX, jitUvOwnerRef))
+	lUvOpen := c.a.NewLabel()
+	lUvCheck := c.a.NewLabel()
+	c.a.TESTL(amd64.RSI, amd64.RSI)
+	c.a.JCC(amd64.NE, lUvOpen)
+	c.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(amd64.RCX, jitUvClosed))
+	c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(amd64.RCX, jitUvClosed+8))
+	c.a.JMP(lUvCheck)
+	c.a.Bind(lUvOpen)
+	c.a.MOVLLoad(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxThSelf))
+	c.a.CMPL(amd64.RSI, amd64.RAX)
+	c.a.JCC(amd64.NE, lFallback)
+	c.a.MOVSLQ(amd64.RSI, amd64.BaseDisp(amd64.RCX, jitUvStackIdx))
+	c.a.CMPQMem(amd64.RSI, amd64.BaseDisp(x64Ctx, jitCtxBase))
+	c.a.JCC(amd64.GE, lFallback)
+	c.a.SHLQImm(amd64.RSI, 4)
+	c.a.ADDQMem(amd64.RSI, amd64.BaseDisp(x64Ctx, jitCtxStack))
+	c.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(amd64.RSI, 0))
+	c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(amd64.RSI, 8))
+	c.a.Bind(lUvCheck)
+	c.a.CMPQImm(amd64.RDX, int32(tagClosure))
+	c.a.JCC(amd64.NE, lFallback)
+	c.a.MOVLLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxCurClRef))
+	c.a.CMPL(amd64.RAX, amd64.RDX)
+	c.a.JCC(amd64.NE, lFallback)
+
+}
+
+func (c *x64Baseline) emitTailAffine(p *tailAffine) {
+	done := c.a.NewLabel()
+	c.a.CMPQMemImm(c.regBits(0), 4)
+	c.a.JCC(amd64.L, done)
+	c.a.MOVQLoad(amd64.RAX, c.regTag(0))
+	c.a.MOVQLoad(amd64.RDX, c.regTag(1))
+	c.a.ORQ(amd64.RAX, amd64.RDX)
+	c.a.JCC(amd64.NE, done)
+	// A real tail transition must have already reset frame state and slots.
+	c.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxCurCF))
+	c.a.CMPBMemImm(amd64.BaseDisp(amd64.RAX, jitCFIsTailCall), 0)
+	c.a.JCC(amd64.E, done)
+	c.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxBase))
+	c.a.ADDQImm(amd64.RCX, int32(p.stackNeed))
+	c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxTh))
+	c.a.CMPQMem(amd64.RCX, amd64.BaseDisp(amd64.RDX, jitThStackLen))
+	c.a.JCC(amd64.G, done)
+	c.guardSelfClosure(0, done)
+	c.a.MOVQLoad(amd64.RAX, c.regBits(0))
+	c.a.MOVQLoad(amd64.RDX, c.regBits(1))
+	for _, k := range tailBatches() {
+		x := p.batch(k)
+		loop, next := c.a.NewLabel(), c.a.NewLabel()
+		c.a.Bind(loop)
+		c.a.CMPQImm(amd64.RAX, int32(k))
+		c.a.JCC(amd64.L, next)
+		c.a.CMPQImm(x64Poll, int32(k))
+		c.a.JCC(amd64.LE, next)
+		if x.a != 1 {
+			c.a.MOVImm64(amd64.RCX, x.a)
+			c.a.IMULQ(amd64.RDX, amd64.RCX)
+		}
+		if x.b != 0 {
+			c.a.MOVImm64(amd64.RCX, x.b)
+			c.a.IMULQ(amd64.RCX, amd64.RAX)
+			c.a.ADDQ(amd64.RDX, amd64.RCX)
+		}
+		if x.c != 0 {
+			c.a.MOVImm64(amd64.RCX, x.c)
+			c.a.ADDQ(amd64.RDX, amd64.RCX)
+		}
+		if x.mask != ^uint64(0) {
+			c.a.MOVImm64(amd64.RCX, x.mask)
+			c.a.ANDQ(amd64.RDX, amd64.RCX)
+		}
+		c.a.SUBQImm(amd64.RAX, int32(k))
+		c.a.SUBQImm(x64Poll, int32(k))
+		c.a.JMP(loop)
+		c.a.Bind(next)
+	}
+	c.a.MOVQStore(c.regBits(0), amd64.RAX)
+	c.a.MOVQStore(c.regBits(1), amd64.RDX)
+	c.a.Bind(done)
+}
+
 // emitPureBinRecEntry emits a fast explicit-stack native loop for verified
 // 1-parameter pure-integer binary self-recursive functions (plan != nil).
 // On guard miss (non-int arg or rebound self upvalue) it falls through cleanly
@@ -8220,35 +8312,7 @@ func (c *x64Baseline) emitPureBinRecEntry(plan *pureBinRecPlan) {
 	c.a.TESTQ(amd64.RAX, amd64.RAX)
 	c.a.JCC(amd64.NE, lFallback)
 
-	// Guard 2: upvalue[selfUpIdx] must be (tagClosure, curClRef).
-	c.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxClUpvals))
-	c.a.TESTQ(amd64.RCX, amd64.RCX)
-	c.a.JCC(amd64.E, lFallback)
-	c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.RCX, int32(plan.selfUpIdx*4)))
-	c.emitResolveSmall(amd64.RCX, amd64.RCX, amd64.RSI)
-	c.a.MOVLLoad(amd64.RSI, amd64.BaseDisp(amd64.RCX, jitUvOwnerRef))
-	lUvOpen := c.a.NewLabel()
-	lUvCheck := c.a.NewLabel()
-	c.a.TESTL(amd64.RSI, amd64.RSI)
-	c.a.JCC(amd64.NE, lUvOpen)
-	c.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(amd64.RCX, jitUvClosed))
-	c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(amd64.RCX, jitUvClosed+8))
-	c.a.JMP(lUvCheck)
-	c.a.Bind(lUvOpen)
-	c.a.MOVLLoad(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxThSelf))
-	c.a.CMPL(amd64.RSI, amd64.RAX)
-	c.a.JCC(amd64.NE, lFallback)
-	c.a.MOVSLQ(amd64.RSI, amd64.BaseDisp(amd64.RCX, jitUvStackIdx))
-	c.a.SHLQImm(amd64.RSI, 4)
-	c.a.ADDQMem(amd64.RSI, amd64.BaseDisp(x64Ctx, jitCtxStack))
-	c.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(amd64.RSI, 0))
-	c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(amd64.RSI, 8))
-	c.a.Bind(lUvCheck)
-	c.a.CMPQImm(amd64.RDX, int32(tagClosure))
-	c.a.JCC(amd64.NE, lFallback)
-	c.a.MOVLLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxCurClRef))
-	c.a.CMPL(amd64.RAX, amd64.RDX)
-	c.a.JCC(amd64.NE, lFallback)
+	c.guardSelfClosure(plan.selfUpIdx, lFallback)
 
 	// Setup explicit software stack machine inside th.stack.
 	// RAX = n / ret, RCX = depth (0-based), RDX = maxFrames, RSI = sp, RDI = spLimit.
@@ -8549,35 +8613,7 @@ func (c *x64Baseline) emitPureBinRec2Entry(plan *pureBinRec2Plan) {
 	c.a.ORQ(amd64.RAX, amd64.RDX)
 	c.a.JCC(amd64.NE, lFallback)
 
-	// Guard 2: upvalue[selfUpIdx] must be (tagClosure, curClRef).
-	c.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxClUpvals))
-	c.a.TESTQ(amd64.RCX, amd64.RCX)
-	c.a.JCC(amd64.E, lFallback)
-	c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.RCX, int32(plan.selfUpIdx*4)))
-	c.emitResolveSmall(amd64.RCX, amd64.RCX, amd64.RSI)
-	c.a.MOVLLoad(amd64.RSI, amd64.BaseDisp(amd64.RCX, jitUvOwnerRef))
-	lUvOpen := c.a.NewLabel()
-	lUvCheck := c.a.NewLabel()
-	c.a.TESTL(amd64.RSI, amd64.RSI)
-	c.a.JCC(amd64.NE, lUvOpen)
-	c.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(amd64.RCX, jitUvClosed))
-	c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(amd64.RCX, jitUvClosed+8))
-	c.a.JMP(lUvCheck)
-	c.a.Bind(lUvOpen)
-	c.a.MOVLLoad(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxThSelf))
-	c.a.CMPL(amd64.RSI, amd64.RAX)
-	c.a.JCC(amd64.NE, lFallback)
-	c.a.MOVSLQ(amd64.RSI, amd64.BaseDisp(amd64.RCX, jitUvStackIdx))
-	c.a.SHLQImm(amd64.RSI, 4)
-	c.a.ADDQMem(amd64.RSI, amd64.BaseDisp(x64Ctx, jitCtxStack))
-	c.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(amd64.RSI, 0))
-	c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(amd64.RSI, 8))
-	c.a.Bind(lUvCheck)
-	c.a.CMPQImm(amd64.RDX, int32(tagClosure))
-	c.a.JCC(amd64.NE, lFallback)
-	c.a.MOVLLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxCurClRef))
-	c.a.CMPL(amd64.RAX, amd64.RDX)
-	c.a.JCC(amd64.NE, lFallback)
+	c.guardSelfClosure(plan.selfUpIdx, lFallback)
 
 	// Explicit software stack machine inside th.stack:
 	// RAX = a / ret, R11 = b, RCX = depth (0-based), RDX = maxFrames, RSI = sp, RDI = spLimit.
