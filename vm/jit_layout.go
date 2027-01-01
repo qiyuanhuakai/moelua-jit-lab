@@ -18,6 +18,7 @@ type jitTrampHelpers struct {
 	metaIdx     uintptr
 	metaNew     uintptr
 	newTblSmall uintptr
+	newTblFour  uintptr
 	newTblBuf   uintptr
 	callSetMeta uintptr
 	getFieldDict uintptr
@@ -119,6 +120,7 @@ type jitExecCtx struct {
 	// until FORPREP. A different frame may overwrite this hint or share the
 	// same bytecode offset: only the choice of baseline vs guarded code changes.
 	blockedFor int64 // EndPC + 1, zero when no failed loop is remembered
+	helperNewTblFour uintptr
 }
 
 // Compile-time struct field offset constants consumed directly by the ARM64 and AMD64
@@ -145,6 +147,7 @@ const (
 	jitCtxHelperTblSetOOB   = int32(unsafe.Offsetof(jitExecCtx{}.helperTblSetOOB))
 	jitCtxHelperMetaIdx     = int32(unsafe.Offsetof(jitExecCtx{}.helperMetaIdx))
 	jitCtxHelperMetaNew     = int32(unsafe.Offsetof(jitExecCtx{}.helperMetaNew))
+	jitCtxHelperNewTblFour  = int32(unsafe.Offsetof(jitExecCtx{}.helperNewTblFour))
 	jitCtxHelperNewTblSmall = int32(unsafe.Offsetof(jitExecCtx{}.helperNewTblSmall))
 	jitCtxHelperNewTblBuf   = int32(unsafe.Offsetof(jitExecCtx{}.helperNewTblBuf))
 	jitCtxHelperCallSetMeta = int32(unsafe.Offsetof(jitExecCtx{}.helperCallSetMeta))

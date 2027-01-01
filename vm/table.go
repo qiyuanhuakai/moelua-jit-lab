@@ -183,26 +183,41 @@ func (t *Table) arrValPtr(a *arena.Arena, idx uint64) *Value {
 	return (*Value)(unsafe.Add(a.PtrFast(t.arrRef), uintptr(idx)*unsafe.Sizeof(Value{})))
 }
 
+// Pure record constructors can extend the last field of Table to four
+// values. storageRef stays null, so neither GC nor growth can free the tail
+// separately. Larger records keep their independently resizable storage.
+const maxInlineRecord = 4
+
+func inlineRecordBytes(n int) int {
+	return int(unsafe.Offsetof(Table{}.inlineSlots)) + n*int(unsafe.Sizeof(Value{}))
+}
+
+// Only call for inline records. slotsCap is published after allocating
+// the complete slab and before any slot is addressed.
+func (t *Table) inlineValues() []Value {
+	return unsafe.Slice(&t.inlineSlots[0], int(t.slotsCap))
+}
+
 func (t *Table) slotsSlice(a *arena.Arena) []Value {
 	if t.slotsLen == 0 {
 		return nil
 	}
 	if t.storageRef == arena.NullRef {
-		return t.inlineSlots[:t.slotsLen]
+		return t.inlineValues()[:t.slotsLen]
 	}
 	return unsafe.Slice((*Value)(a.PtrSmall(t.storageRef)), int(t.slotsLen))
 }
 
 func (t *Table) slotAt(a *arena.Arena, idx int) Value {
 	if t.storageRef == arena.NullRef {
-		return t.inlineSlots[idx]
+		return t.inlineValues()[idx]
 	}
 	return *(*Value)(unsafe.Add(a.PtrSmall(t.storageRef), uintptr(idx)*unsafe.Sizeof(Value{})))
 }
 
 func (t *Table) slotPtr(a *arena.Arena, idx int) *Value {
 	if t.storageRef == arena.NullRef {
-		return &t.inlineSlots[idx]
+		return &t.inlineValues()[idx]
 	}
 	return (*Value)(unsafe.Add(a.PtrSmall(t.storageRef), uintptr(idx)*unsafe.Sizeof(Value{})))
 }
@@ -283,6 +298,18 @@ func (s *State) NewTable(nseq, nrec int) (*Table, error) {
 		if t == nil {
 			return nil, s.memError()
 		}
+		s.armGCCheck()
+		return t, nil
+	}
+	// Keep the existing transaction plan for custom resources and limits.
+	if OptimizeEnabled && nseq == 0 && nrec > len(Table{}.inlineSlots) && nrec <= maxInlineRecord && !s.allocCanFail() {
+		ref, err := s.collector.Alloc(inlineRecordBytes(nrec), gcKindTable)
+		if err != nil {
+			return nil, s.memError()
+		}
+		t := s.initSmallRecord(ref)
+		t.slotsCap = uint8(nrec)
+		fillNil(t.inlineValues()[len(t.inlineSlots):])
 		s.armGCCheck()
 		return t, nil
 	}
@@ -1521,9 +1548,11 @@ func (t *Table) hashSetChecked(s *State, key, val Value) error {
 func (t *Table) moveSlotsToHash(s *State, oldSlots arena.ObjRef) {
 	a := s.arena
 	sh := arena.AsSmall[Shape](a, t.shapeRef)
-	slots := t.inlineSlots[:]
+	var slots []Value
 	if oldSlots != arena.NullRef {
 		slots = unsafe.Slice((*Value)(a.PtrSmall(oldSlots)), int(t.slotsLen))
+	} else {
+		slots = t.inlineValues()
 	}
 	h := arena.AsSmall[tableHash](a, t.storageRef)
 	for cur := sh; cur != nil && !cur.keyVal.IsNil(); {
@@ -1540,7 +1569,7 @@ func (t *Table) moveSlotsToHash(s *State, oldSlots arena.ObjRef) {
 	if oldSlots != arena.NullRef {
 		a.Free(oldSlots)
 	} else {
-		t.inlineSlots = [2]Value{NilValue(), NilValue()}
+		fillNil(slots)
 	}
 	t.shapeRef = arena.NullRef
 	t.slotsLen, t.slotsCap = 0, 0
@@ -1943,10 +1972,9 @@ func (t *Table) growShapeSlots(s *State, nextRef arena.ObjRef, val Value, tx *ar
 	dst := arena.SliceFast[Value](s.arena, newRef, 0, newCap)
 	if t.storageRef == arena.NullRef {
 		if t.slotsLen > 0 {
-			copy(dst, t.inlineSlots[:t.slotsLen])
+			copy(dst, t.inlineValues()[:t.slotsLen])
 		}
-		t.inlineSlots[0] = NilValue()
-		t.inlineSlots[1] = NilValue()
+		fillNil(t.inlineValues())
 	}
 	fillNil(dst[idx+1:])
 	dst[idx] = val

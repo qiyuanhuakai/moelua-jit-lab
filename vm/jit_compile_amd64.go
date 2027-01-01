@@ -137,7 +137,10 @@ func getJITExtraHelpers() (jitTrampHelpers, bool) {
 		tc.emitMetaFieldHelper(true)
 
 		extraNewTblSmallOff := a.Len()
-		tc.emitNewTblSmallHelper()
+		tc.emitNewTblSmallHelper(2)
+
+		extraNewTblFourOff := a.Len()
+		tc.emitNewTblSmallHelper(maxInlineRecord)
 
 		extraNewTblBufOff := a.Len()
 		tc.emitNewTblBufHelper()
@@ -163,6 +166,7 @@ func getJITExtraHelpers() (jitTrampHelpers, bool) {
 			metaIdx:      base + uintptr(extraMetaIdxOff),
 			metaNew:      base + uintptr(extraMetaNewOff),
 			newTblSmall:  base + uintptr(extraNewTblSmallOff),
+			newTblFour:   base + uintptr(extraNewTblFourOff),
 			newTblBuf:    base + uintptr(extraNewTblBufOff),
 			callSetMeta:  base + uintptr(extraCallSetMetaOff),
 			getFieldDict: base + uintptr(extraGetFieldDictOff),
@@ -3488,17 +3492,27 @@ func (c *x64Baseline) emitNewTable(ipc int, w bytecode.Instruction) {
 		return
 	}
 
-	if bufElems == 0 {
-		if nFields, icSlots, ops, ok := matchPreShapedNewTable(c.bp, c.jumpTargets, ipc, 0); ok {
+	if bufElems == 0 || (isArr == 0 && bufElems == maxInlineRecord) {
+		if nFields, icSlots, ops, ok := matchPreShapedNewTable(c.bp, c.jumpTargets, ipc, bufElems); ok {
 			lNormal := c.a.NewLabel()
-			c.emitPreShapedNewTable(ipc, w.A(), 0, nFields, icSlots, ops, lNormal)
+			c.emitPreShapedNewTable(ipc, w.A(), bufElems, nFields, icSlots, ops, lNormal)
 			c.a.Bind(lNormal)
 		}
-		c.loadExtraHelper(amd64.RCX, jitCtxHelperNewTblSmall)
+		if bufElems == maxInlineRecord {
+			c.loadExtraHelper(amd64.RCX, jitCtxHelperNewTblFour)
+		} else {
+			c.loadExtraHelper(amd64.RCX, jitCtxHelperNewTblSmall)
+		}
 		c.a.CALLReg(amd64.RCX)
 		c.a.TESTL(amd64.RAX, amd64.RAX)
 		c.a.JCC(amd64.E, c.cold(ipc))
 		c.storeRegTagImm(w.A(), amd64.RAX, int32(tagTable))
+		if bufElems == maxInlineRecord {
+			c.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxTh))
+			c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxBase))
+			c.a.ADDQImm(amd64.RDX, int32(w.A()+1))
+			c.a.MOVQStore(amd64.BaseDisp(amd64.RCX, jitThTop), amd64.RDX)
+		}
 		c.a.JMP(c.pcLabels[ipc+2])
 		return
 	}
@@ -3564,8 +3578,12 @@ func (c *x64Baseline) emitPreShapedNewTable(ipc, dstReg, bufElems, nFields int, 
 	}
 	// Save finalShapeRef across the allocator helper call (helper uses optSpill+0..16).
 	c.a.MOVLStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+40), amd64.R9)
-	if bufElems == 0 {
-		c.loadExtraHelper(amd64.RCX, jitCtxHelperNewTblSmall)
+	if bufElems == 0 || bufElems == maxInlineRecord {
+		if bufElems == maxInlineRecord {
+			c.loadExtraHelper(amd64.RCX, jitCtxHelperNewTblFour)
+		} else {
+			c.loadExtraHelper(amd64.RCX, jitCtxHelperNewTblSmall)
+		}
 		c.a.CALLReg(amd64.RCX)
 		c.a.TESTL(amd64.RAX, amd64.RAX)
 		c.a.JCC(amd64.E, c.cold(ipc))
@@ -3591,11 +3609,13 @@ func (c *x64Baseline) emitPreShapedNewTable(ipc, dstReg, bufElems, nFields int, 
 		c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxBase))
 		c.a.ADDQImm(amd64.RDX, int32(dstReg+1))
 		c.a.MOVQStore(amd64.BaseDisp(amd64.RCX, jitThTop), amd64.RDX)
+	}
+	if bufElems > maxInlineRecord {
 		c.a.MOVLLoad(amd64.R9, amd64.BaseDisp(amd64.RSI, jitTblStorageRef))
 		c.emitResolveSmall(amd64.R9, amd64.RSI, amd64.RCX) // RSI = *slots[0]
 	}
 	baseOff := int32(jitTblInlineSlots)
-	if bufElems > 0 {
+	if bufElems > maxInlineRecord {
 		baseOff = 0
 	}
 	for j := 0; j < nFields; j++ {
@@ -3607,10 +3627,10 @@ func (c *x64Baseline) emitPreShapedNewTable(ipc, dstReg, bufElems, nFields int, 
 	c.a.JMP(c.pcLabels[ipc+2+nFields])
 }
 
-// emitNewTblSmallHelper allocates a small inline-slot Table (bufElems == 0).
+// emitNewTblSmallHelper allocates a two- or four-slot inline record.
 // Returns RAX = tblRef (0 on failure). Pure leaf helper (ends with RET).
-func (c *x64Baseline) emitNewTblSmallHelper() {
-	tblCls, tblNeed, tblWords, tblWordsInv := arena.ClassInfo(int(jitTblSize))
+func (c *x64Baseline) emitNewTblSmallHelper(slots int) {
+	tblCls, tblNeed, tblWords, tblWordsInv := arena.ClassInfo(inlineRecordBytes(slots))
 	lFail := c.a.NewLabel()
 	lBump := c.a.NewLabel()
 	lGotSlot := c.a.NewLabel()
@@ -3724,13 +3744,14 @@ func (c *x64Baseline) emitNewTblSmallHelper() {
 	c.a.MOVQStoreImm32(amd64.BaseDisp(amd64.R10, jitTblArrLen), 0)
 	c.a.MOVQStoreImm32(amd64.BaseDisp(amd64.R10, jitTblArrCap+4), 0)
 	c.a.MOVBStoreImm8(amd64.BaseDisp(amd64.R10, jitTblSlotsLen), 0)
-	c.a.MOVBStoreImm8(amd64.BaseDisp(amd64.R10, jitTblSlotsCap), 2)
+	c.a.MOVBStoreImm8(amd64.BaseDisp(amd64.R10, jitTblSlotsCap), uint8(slots))
 	c.a.MOVBStoreImm8(amd64.BaseDisp(amd64.R10, jitTblArrKind), 0)
 	c.a.MOVBStoreImm8(amd64.BaseDisp(amd64.R10, jitTblTMFlags), 0)
-	c.a.MOVQStoreImm32(amd64.BaseDisp(amd64.R10, jitTblInlineSlots), 0)
-	c.a.MOVQStoreImm32(amd64.BaseDisp(amd64.R10, jitTblInlineSlots+8), int32(tagNil))
-	c.a.MOVQStoreImm32(amd64.BaseDisp(amd64.R10, jitTblInlineSlots+16), 0)
-	c.a.MOVQStoreImm32(amd64.BaseDisp(amd64.R10, jitTblInlineSlots+24), int32(tagNil))
+	for i := 0; i < slots; i++ {
+		off := jitTblInlineSlots + int32(i)*16
+		c.a.MOVQStoreImm32(amd64.BaseDisp(amd64.R10, off), 0)
+		c.a.MOVQStoreImm32(amd64.BaseDisp(amd64.R10, off+8), int32(tagNil))
+	}
 	c.a.RET()
 
 	c.a.Bind(lFail)
@@ -4069,7 +4090,7 @@ func (c *x64Baseline) emitFixedTableSlot(tbl amd64.Reg, slot int, dst, tmp amd64
 		}
 	}
 	c.a.MOVLLoad(dst, amd64.BaseDisp(tbl, jitTblStorageRef))
-	if slot >= len(Table{}.inlineSlots) {
+	if slot >= maxInlineRecord {
 		resolve()
 		return
 	}

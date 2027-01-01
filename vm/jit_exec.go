@@ -399,6 +399,7 @@ func (j *jitState) syncExtraHelpers(ctx *jitExecCtx) {
 		ctx.helperMetaIdx = eh.metaIdx
 		ctx.helperMetaNew = eh.metaNew
 		ctx.helperNewTblSmall = eh.newTblSmall
+		ctx.helperNewTblFour = eh.newTblFour
 		ctx.helperNewTblBuf = eh.newTblBuf
 		ctx.helperCallSetMeta = eh.callSetMeta
 		ctx.helperGetFieldDict = eh.getFieldDict
@@ -1397,7 +1398,7 @@ func (s *State) tryNewBufferedTable(w bytecode.Instruction) *Table {
 	n := w.VC()
 	if n == 0 {
 		n = 1 << (w.VB() - 1)
-		if n > maxShapeProps {
+		if n <= maxInlineRecord || n > maxShapeProps {
 			return nil
 		}
 	} else if w.VB() > 2 {
