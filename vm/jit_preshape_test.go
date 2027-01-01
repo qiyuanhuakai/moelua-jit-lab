@@ -57,6 +57,19 @@ func TestJITPreShapedNewTableParityAndGC(t *testing.T) {
 		name string
 		src  string
 	}{
+		{"nested_call_distinct_shapes", `
+			local function alloc(n) return {n = n} end
+			local function outer(i)
+				local t = {value = i}
+				local a = alloc(i)
+				return a.n, t.value
+			end
+			for i = 1, 1000 do
+				local a, b = outer(i)
+				assert(a == i and b == i)
+			end
+			return "ok"
+		`},
 		{"inline_1_and_2_fields", `
 			local s = 0
 			local acc = {}

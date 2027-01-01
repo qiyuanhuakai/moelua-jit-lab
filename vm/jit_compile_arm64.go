@@ -3385,13 +3385,14 @@ func (c *a64Baseline) emitNewTable(ipc int, w bytecode.Instruction) {
 // stamps finalShapeRef + slotsLen, writes all field slots inline (no write barrier needed
 // because the fresh Table is white), and skips straight to ipc+2+nFields.
 func (c *a64Baseline) emitPreShapedNewTable(ipc, dstReg, bufElems, nFields int, icSlots [8]int32, ops [8]bytecode.Instruction, lNormal arm64.Label) {
-	c.a.LDR(arm64.X8, a64Ctx, jitCtxIC)
-	c.a.CBZ(arm64.X8, lNormal)
+	// Native calls update a64IC immediately. jitCtxIC is synchronized only
+	// on a trampoline exit and may still describe a different function.
+	c.a.CBZ(a64IC, lNormal)
 	c.a.LDRW(arm64.X9, a64Ctx, jitCtxRootShapeRef)
 	for j := 0; j < nFields; j++ {
 		off := icSlots[j] * jitICSize
 		c.a.MOVImm32(arm64.X11, uint32(off))
-		c.a.ADD(arm64.X11, arm64.X8, arm64.X11)
+		c.a.ADD(arm64.X11, a64IC, arm64.X11)
 		c.a.LDRB(arm64.X10, arm64.X11, jitICKind)
 		c.a.CMPImm(arm64.X10, uint32(icAddSlot))
 		c.a.BCond(arm64.NE, lNormal)
