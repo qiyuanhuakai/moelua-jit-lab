@@ -3,7 +3,7 @@
 [中文](#中文) | [English](#english)
 
 <p align="center">
-  <img src="docs/assets/bench-v0330.svg" alt="MoeLua v0.3.30 · AMD64 native and ARM64 QEMU simulator" width="100%" />
+  <img src="docs/assets/bench-v0331.svg" alt="MoeLua v0.3.31 · AMD64 native and ARM64 QEMU simulator" width="100%" />
 </p>
 
 ---
@@ -14,8 +14,8 @@
 
 `moelua-jit-lab` 是基于 [`yuchanns/moelua`](https://github.com/yuchanns/moelua) 的 JIT 编译器与运行时优化研究分支。上游提供纯 Go（`CGO_ENABLED=0`）Lua 5.5.1 实现、Plan 9 直接线索解释器、可选原生 ARM64/AMD64 JIT，以及基于每 `State` 无扫描 Arena 与 Lua 5.5.1 GC 的运行时。
 
-- **当前版本 [v0.3.30](https://github.com/qiyuanhuakai/moelua-jit-lab/releases/tag/v0.3.30)**，基于上游 `4f8d5cd`。见[验证报告](docs/v0.3.30.md)和[逐轮数据](docs/data/v0.3.30.json)。
-- [补丁记录](PATCHES.md)共 268 个条目，含工具和正确性修复。本版加入带守卫的整数回调融合，修复整数哈希键和 ARM64 跨帧字段缓存错误。
+- **当前版本 [v0.3.31](https://github.com/qiyuanhuakai/moelua-jit-lab/releases/tag/v0.3.31)**，基于上游 `4f8d5cd`。见[验证报告](docs/v0.3.31.md)和[逐轮数据](docs/data/v0.3.31.json)。
+- [补丁记录](PATCHES.md)共 279 个条目，含工具和正确性修复。本版扩展回调融合、识别整数尾递推、改进浮点数组初始化并缩小字典头。
 - **优化原则**：严格从 SSA 数据依赖、控制流、类型、数学不变量与副作用证明推导优化，禁止依赖基准名称、变量名称、脚本哈希或特定测试常量；无法证明等价时安全回退至原有执行路径。
 - **热点探针与诊断**：以 **140 项 Lua 基准**（含 8 组成对特征探针 `pair/*` 与 13 项边界专项 `extra/*` 和 37 项 Ichor / Grace 移植脚本）结合 Go `-overlay` 零指令原生 CPU 采样、冷退出/源码行号/堆分配诊断与引擎内置 `AlgStats`/`AlgDiag` 遥测构成优化闭环，详见下文 [JIT 性能热点探针与诊断体系](#jit-性能热点探针与诊断体系)。
 
@@ -66,26 +66,24 @@
    - 仓库内置 `MOELUA_JIT_ALG`（`all` / `off` / `dry` / 逐规则）与 `AlgStats` / `AlgDiag`（识别 / 发射 / 执行 / 拒绝 / 回退遥测）、`vm/jit_feedback.go` 类型与 `preheader` 失败反馈、SHA-256 离线 PGO 缓存、`cmd/benchcmp` 独立子进程峰值 RSS 探针、454 项 PUC Lua 5.5.1 自动差分模糊测试，以及跨平台 ARM64 蹦床自测。
    - 外部 Python / Go `-overlay` 热点探针与离线看板工具保留在仓库之外，以维持 Go 模块零额外依赖。
 
-### 基准测试 · v0.3.30
+### 基准测试 · v0.3.31
 
-各项速度比为上游 `4f8d5cd` JIT 耗时中位数除以本版中位数。Windows UP-32 相对 v0.3.27 的几何均值变化为 **+0.2%**。单独开关整数回调融合，范围和数组遍历分别获得 **15.24×** 和 **13.30×**，这两项独立于 140 项主表。
+相对 v0.3.30，Windows AMD64 上 140 项几何平均速度变化为 **+7.4%**。去掉两项尾递推后为 **+0.5%**，UP-32 为 **-0.7%**。具体工作负载请查逐项计时。
 
-| 分组 | 数量 | x64 几何均值 | x64 中位数 | ARM64 QEMU 几何均值 | ARM64 QEMU 中位数 |
-|---|---:|---:|---:|---:|---:|
-| UP-32 | 32 | 2.768× | 2.045× | 1.235× | 0.988× |
-| Pair + Extra | 29 | 235.261× | 196.052× | 144.165× | 134.854× |
-| Audit + Mixed | 24 | 4.629× | 3.119× | 6.126× | 6.039× |
-| Held-out | 18 | 5.483× | 5.963× | 2.855× | 2.406× |
-| Ichor / Grace | 37 | 2.175× | 1.388× | 2.093× | 1.502× |
-| All 140 | 140 | 7.774× | 3.490× | 5.577× | 2.729× |
+| Lua 脚本组 | 项数 | x64 对上游 | x64 对 v0.3.30 | ARM64 模拟对上游 |
+|---|---:|---:|---:|---:|
+| UP-32 | 32 | 2.726× | -0.7% | 1.264× |
+| Pair + Extra | 29 | 199.780× | -2.3% | 132.250× |
+| Audit + Mixed | 24 | 4.805× | -0.5% | 6.534× |
+| Held-out | 18 | 5.512× | +0.8% | 2.617× |
+| Ichor / Grace | 37 | 2.936× | +34.3% | 2.792× |
+| All 140 | 140 | 8.164× | +7.4% | 5.944× |
 
-Windows AMD64 在 Core Ultra 9 275HX 上原生运行。ARM64 通过 QEMU 8.2.2 模拟器运行 Linux 二进制，包含翻译开销，未测 ARM64 实机。两个环境各自对比上游。37 项移植脚本仅比较 MoeLua 版本。部分微基准触发算法替换，综合表现建议优先看 UP-32。
+Windows AMD64 实机交错测量 4 轮，Linux ARM64 用 QEMU 8.2.2 模拟器测量 3 轮。各自在同一环境按耗时中位数计算速度比，基线为上游 4f8d5cd。Ichor / Grace 栏仅比较 MoeLua 上的 Lua 移植版。部分微秒级脚本命中了算法替换。
 
-两个环境的 140 项均对齐 PUC Lua 5.5.1 返回值。Windows 保留 5 个跳过项。另一个历史 FFT 探针的位级散列在解释器和 JIT 下均与 PUC 不同。本版只诊断可推迟的闭包分配，未省略创建。
+[交互看板](https://github.com/qiyuanhuakai/moelua-jit-lab/releases/download/v0.3.31/MoeLua-JIT-Dashboard-v0.3.31.html) · [验证和局限](docs/v0.3.31.md) · [闭包探针](tools/callback-profile/README.md)
 
-[下载交互看板](https://github.com/qiyuanhuakai/moelua-jit-lab/releases/download/v0.3.30/MoeLua-JIT-Dashboard-v0.3.30.html) · [验证报告](docs/v0.3.30.md) · [闭包探针](tools/callback-profile/README.md)
-
-![140 项逐项结果，ARM64 为 QEMU 模拟](docs/assets/bench-all-140.svg)
+![140 项实机与模拟器分项结果](docs/assets/bench-all-140.svg)
 
 ### 快速开始
 
@@ -129,8 +127,8 @@ GOOS=linux GOARCH=arm64 go vet ./... && GOOS=linux GOARCH=arm64 go build ./...
 
 `moelua-jit-lab` is a JIT compiler and runtime optimization research fork of [`yuchanns/moelua`](https://github.com/yuchanns/moelua), a pure-Go (`CGO_ENABLED=0`) Lua 5.5.1 implementation featuring a Plan 9 direct-threaded interpreter, an optional native ARM64/AMD64 JIT, and per-`State` noscan Arenas with a Lua 5.5.1 GC.
 
-- **Current release [v0.3.30](https://github.com/qiyuanhuakai/moelua-jit-lab/releases/tag/v0.3.30)**, based on upstream `4f8d5cd`. [Report](docs/v0.3.30.md) · [Raw trials](docs/data/v0.3.30.json).
-- [Patch history](PATCHES.md) lists 268 entries including fixes and tools. This release adds guarded integer callback fusion and fixes integer hash stores and ARM64 frame-local field caches.
+- **Current release [v0.3.31](https://github.com/qiyuanhuakai/moelua-jit-lab/releases/tag/v0.3.31)**, based on upstream `4f8d5cd`. [Report](docs/v0.3.31.md) · [Raw trials](docs/data/v0.3.31.json).
+- [Patch history](PATCHES.md) lists 279 entries including fixes and tools. This release extends callback fusion, batches affine tail calls, specializes floating-point table initialization and shrinks dictionary headers.
 - **Design principle**: derive optimizations strictly from SSA data dependencies, control flow, types, mathematical invariants, and side-effect proofs — never from benchmark names, variable names, script hashes, or hard-coded test constants. When equivalence cannot be proved, fall back safely to the original execution path.
 - **Hotspot probes & diagnostics**: guided by **140 Lua workloads** (including 8 paired feature probes `pair/*` and 13 targeted edge probes `extra/*` and 37 Lua ports), Go `-overlay` zero-instruction native CPU profiling, cold-exit / source-line / Go-heap diagnostic runs, and in-repo `AlgStats` / `AlgDiag` telemetry — see [JIT Performance Hotspot Probes & Diagnostics](#jit-performance-hotspot-probes--diagnostics).
 
@@ -181,24 +179,22 @@ Every patch is driven by a strict "isolate via probe → pinpoint native hotspot
    - Built into the repo: `MOELUA_JIT_ALG` (`all` / `off` / `dry` / per-rule) with `AlgStats` / `AlgDiag` (recognized / emitted / executed / rejected / fallback counters), `vm/jit_feedback.go` type and `preheader` failure feedback, SHA-256 offline PGO cache, `cmd/benchcmp` isolated subprocess peak-RSS probe, the 454-case PUC Lua 5.5.1 differential fuzzer, and cross-platform ARM64 trampoline self-tests.
    - External Python / Go `-overlay` probe scripts and offline HTML dashboards remain outside the repo to keep the Go module dependency-free.
 
-### Benchmarks · v0.3.30
+### Benchmarks · v0.3.31
 
-Median upstream JIT time divided by the release median for each workload. Higher is faster. The Windows UP-32 geometric mean changed **+0.2%** from v0.3.27. Isolating callback fusion produced **15.24×** on range iteration and **13.30×** on array iteration. These two microbenchmarks are outside the 140.
+Against v0.3.30 on Windows AMD64, the geometric mean change is **+7.4%** across 140 workloads, **+0.5%** after excluding two affine tail calls, and **-0.7%** on UP-32.
 
-| Group | Cases | x64 geo | x64 median | ARM64 QEMU geo | ARM64 QEMU median |
-|---|---:|---:|---:|---:|---:|
-| UP-32 | 32 | 2.768× | 2.045× | 1.235× | 0.988× |
-| Pair + Extra | 29 | 235.261× | 196.052× | 144.165× | 134.854× |
-| Audit + Mixed | 24 | 4.629× | 3.119× | 6.126× | 6.039× |
-| Held-out | 18 | 5.483× | 5.963× | 2.855× | 2.406× |
-| Ichor / Grace | 37 | 2.175× | 1.388× | 2.093× | 1.502× |
-| All 140 | 140 | 7.774× | 3.490× | 5.577× | 2.729× |
+| Lua suite | Count | x64 vs upstream | x64 vs v0.3.30 | ARM64 QEMU vs upstream |
+|---|---:|---:|---:|---:|
+| UP-32 | 32 | 2.726× | -0.7% | 1.264× |
+| Pair + Extra | 29 | 199.780× | -2.3% | 132.250× |
+| Audit + Mixed | 24 | 4.805× | -0.5% | 6.534× |
+| Held-out | 18 | 5.512× | +0.8% | 2.617× |
+| Ichor / Grace | 37 | 2.936× | +34.3% | 2.792× |
+| All 140 | 140 | 8.164× | +7.4% | 5.944× |
 
-Windows x64 ran natively on an Intel Core Ultra 9 275HX. QEMU 8.2.2 ran Linux ARM64 binaries on x64. Results include translation overhead. No physical ARM64 hardware was measured. Each environment uses its own upstream baseline. The 37 ports compare two MoeLua builds. Algorithmic shortcuts dominate several microbenchmarks, so UP-32 is the better general indicator.
+Ratios use median times within each environment against upstream 4f8d5cd. Windows AMD64 ran natively for four interleaved trials. Linux ARM64 ran under the QEMU 8.2.2 simulator for three trials. The Ichor / Grace group covers Lua ports running on MoeLua only. Some microsecond-scale workloads benefit from algorithm substitution.
 
-Both environments passed all 140 output checks against PUC Lua 5.5.1. Windows retained five test skips. A separate historical FFT probe differs from PUC in both interpreter and JIT. Deferred closure construction is diagnostic only.
-
-[Full chart](docs/assets/bench-all-140.svg) · [Raw trials](docs/data/v0.3.30.json) · [Release downloads](https://github.com/qiyuanhuakai/moelua-jit-lab/releases/tag/v0.3.30)
+[Dashboard](https://github.com/qiyuanhuakai/moelua-jit-lab/releases/download/v0.3.31/MoeLua-JIT-Dashboard-v0.3.31.html) · [Methods and limitations](docs/v0.3.31.md) · [140 workloads](docs/assets/bench-all-140.svg) · [Callback diagnostics](tools/callback-profile/README.md)
 
 ### Quick Start
 
@@ -238,7 +234,7 @@ GOOS=linux GOARCH=arm64 go vet ./... && GOOS=linux GOARCH=arm64 go build ./...
 
 ## Documentation / 文档
 
-- [Patch history / 补丁历史](PATCHES.md) · [Release report / 验证记录](docs/v0.3.30.md) · [Callback profiler / 闭包诊断](tools/callback-profile/README.md)
+- [Patch history / 补丁历史](PATCHES.md) · [Release report / 验证记录](docs/v0.3.31.md) · [Callback profiler / 闭包诊断](tools/callback-profile/README.md)
 - [`docs/benchmarks.md`](docs/benchmarks.md): upstream cross-engine benchmark reference (`Apple M1 Max`, `darwin/arm64`) / 上游跨引擎基准参考数据。
 
 ## Acknowledgements / 致谢

@@ -5,6 +5,14 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## JIT Lab v0.3.31
+
+- Extend callback confinement proofs and integer fusion, specialize known field offsets, and defer private capture vector writes for single-upvalue child closures.
+- Batch affine integer self-tail calls within the poll budget. Keep the extra frame check on the tail path.
+- Share constant-divisor integer quotient and remainder work. Break scalar sqrt dependencies and specialize dense float constructors on AMD64.
+- Reduce dictionary header allocation from 32 to 24 bytes.
+- [Measurements and caveats](docs/v0.3.31.md) include Windows AMD64 and Linux ARM64 under QEMU.
+
 ## JIT Lab v0.3.30
 
 - Fuse guarded, fixed-arity callbacks that update one integer capture at a numeric loop backedge.

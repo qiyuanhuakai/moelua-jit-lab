@@ -1,44 +1,44 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1500" height="2524" viewBox="0 0 1500 2524" font-family="Segoe UI,Microsoft YaHei,Arial,sans-serif"><rect width="100%" height="100%" fill="#f6f8fb"/>
 <rect x="0" y="0" width="1500" height="172" rx="0" fill="#102942"/>
-<text x="44" y="43" text-anchor="start" font-weight="650" font-size="20" fill="#76e0c6" style="font-variant-numeric:tabular-nums">MOELUA   /   JIT LAB     •     v0.3.30</text>
+<text x="44" y="43" text-anchor="start" font-weight="650" font-size="20" fill="#76e0c6" style="font-variant-numeric:tabular-nums">MOELUA   /   JIT LAB     •     v0.3.31</text>
 <text x="44" y="102" text-anchor="start" font-weight="650" font-size="44" fill="white" style="font-variant-numeric:tabular-nums">140 workloads   /   two execution environments</text>
 <text x="44" y="144" text-anchor="start" font-weight="400" font-size="22" fill="#c8d8e5" style="font-variant-numeric:tabular-nums">Upstream 4f8d5cd JIT time ÷ Lab JIT time   •   higher is faster   •   medians per case   •   amber below 1×</text>
 <rect x="42" y="192" width="228" height="117" rx="9" fill="#ffffff"/>
 <text x="56" y="223" text-anchor="start" font-weight="650" font-size="19" fill="#102942" style="font-variant-numeric:tabular-nums">UP-32  ·  32</text>
 <text x="56" y="257" text-anchor="start" font-weight="600" font-size="17" fill="#1e60be" style="font-variant-numeric:tabular-nums">x64</text>
-<text x="253" y="257" text-anchor="end" font-weight="650" font-size="22" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.77×</text>
+<text x="253" y="257" text-anchor="end" font-weight="650" font-size="22" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.73×</text>
 <text x="56" y="290" text-anchor="start" font-weight="600" font-size="17" fill="#047662" style="font-variant-numeric:tabular-nums">QEMU</text>
-<text x="253" y="290" text-anchor="end" font-weight="650" font-size="22" fill="#047662" style="font-variant-numeric:tabular-nums">1.24×</text>
+<text x="253" y="290" text-anchor="end" font-weight="650" font-size="22" fill="#047662" style="font-variant-numeric:tabular-nums">1.26×</text>
 <rect x="280" y="192" width="228" height="117" rx="9" fill="#ffffff"/>
 <text x="294" y="223" text-anchor="start" font-weight="650" font-size="19" fill="#102942" style="font-variant-numeric:tabular-nums">Pair + Extra  ·  29</text>
 <text x="294" y="257" text-anchor="start" font-weight="600" font-size="17" fill="#1e60be" style="font-variant-numeric:tabular-nums">x64</text>
-<text x="491" y="257" text-anchor="end" font-weight="650" font-size="22" fill="#1e60be" style="font-variant-numeric:tabular-nums">235×</text>
+<text x="491" y="257" text-anchor="end" font-weight="650" font-size="22" fill="#1e60be" style="font-variant-numeric:tabular-nums">200×</text>
 <text x="294" y="290" text-anchor="start" font-weight="600" font-size="17" fill="#047662" style="font-variant-numeric:tabular-nums">QEMU</text>
-<text x="491" y="290" text-anchor="end" font-weight="650" font-size="22" fill="#047662" style="font-variant-numeric:tabular-nums">144×</text>
+<text x="491" y="290" text-anchor="end" font-weight="650" font-size="22" fill="#047662" style="font-variant-numeric:tabular-nums">132×</text>
 <rect x="518" y="192" width="228" height="117" rx="9" fill="#ffffff"/>
 <text x="532" y="223" text-anchor="start" font-weight="650" font-size="19" fill="#102942" style="font-variant-numeric:tabular-nums">Audit + Mixed  ·  24</text>
 <text x="532" y="257" text-anchor="start" font-weight="600" font-size="17" fill="#1e60be" style="font-variant-numeric:tabular-nums">x64</text>
-<text x="729" y="257" text-anchor="end" font-weight="650" font-size="22" fill="#1e60be" style="font-variant-numeric:tabular-nums">4.63×</text>
+<text x="729" y="257" text-anchor="end" font-weight="650" font-size="22" fill="#1e60be" style="font-variant-numeric:tabular-nums">4.81×</text>
 <text x="532" y="290" text-anchor="start" font-weight="600" font-size="17" fill="#047662" style="font-variant-numeric:tabular-nums">QEMU</text>
-<text x="729" y="290" text-anchor="end" font-weight="650" font-size="22" fill="#047662" style="font-variant-numeric:tabular-nums">6.13×</text>
+<text x="729" y="290" text-anchor="end" font-weight="650" font-size="22" fill="#047662" style="font-variant-numeric:tabular-nums">6.53×</text>
 <rect x="756" y="192" width="228" height="117" rx="9" fill="#ffffff"/>
 <text x="770" y="223" text-anchor="start" font-weight="650" font-size="19" fill="#102942" style="font-variant-numeric:tabular-nums">Held-out  ·  18</text>
 <text x="770" y="257" text-anchor="start" font-weight="600" font-size="17" fill="#1e60be" style="font-variant-numeric:tabular-nums">x64</text>
-<text x="967" y="257" text-anchor="end" font-weight="650" font-size="22" fill="#1e60be" style="font-variant-numeric:tabular-nums">5.48×</text>
+<text x="967" y="257" text-anchor="end" font-weight="650" font-size="22" fill="#1e60be" style="font-variant-numeric:tabular-nums">5.51×</text>
 <text x="770" y="290" text-anchor="start" font-weight="600" font-size="17" fill="#047662" style="font-variant-numeric:tabular-nums">QEMU</text>
-<text x="967" y="290" text-anchor="end" font-weight="650" font-size="22" fill="#047662" style="font-variant-numeric:tabular-nums">2.85×</text>
+<text x="967" y="290" text-anchor="end" font-weight="650" font-size="22" fill="#047662" style="font-variant-numeric:tabular-nums">2.62×</text>
 <rect x="994" y="192" width="228" height="117" rx="9" fill="#ffffff"/>
 <text x="1008" y="223" text-anchor="start" font-weight="650" font-size="19" fill="#102942" style="font-variant-numeric:tabular-nums">Ichor / Grace  ·  37</text>
 <text x="1008" y="257" text-anchor="start" font-weight="600" font-size="17" fill="#1e60be" style="font-variant-numeric:tabular-nums">x64</text>
-<text x="1205" y="257" text-anchor="end" font-weight="650" font-size="22" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.18×</text>
+<text x="1205" y="257" text-anchor="end" font-weight="650" font-size="22" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.94×</text>
 <text x="1008" y="290" text-anchor="start" font-weight="600" font-size="17" fill="#047662" style="font-variant-numeric:tabular-nums">QEMU</text>
-<text x="1205" y="290" text-anchor="end" font-weight="650" font-size="22" fill="#047662" style="font-variant-numeric:tabular-nums">2.09×</text>
+<text x="1205" y="290" text-anchor="end" font-weight="650" font-size="22" fill="#047662" style="font-variant-numeric:tabular-nums">2.79×</text>
 <rect x="1232" y="192" width="228" height="117" rx="9" fill="#ffffff"/>
 <text x="1246" y="223" text-anchor="start" font-weight="650" font-size="19" fill="#102942" style="font-variant-numeric:tabular-nums">All 140</text>
 <text x="1246" y="257" text-anchor="start" font-weight="600" font-size="17" fill="#1e60be" style="font-variant-numeric:tabular-nums">x64</text>
-<text x="1443" y="257" text-anchor="end" font-weight="650" font-size="22" fill="#1e60be" style="font-variant-numeric:tabular-nums">7.77×</text>
+<text x="1443" y="257" text-anchor="end" font-weight="650" font-size="22" fill="#1e60be" style="font-variant-numeric:tabular-nums">8.16×</text>
 <text x="1246" y="290" text-anchor="start" font-weight="600" font-size="17" fill="#047662" style="font-variant-numeric:tabular-nums">QEMU</text>
-<text x="1443" y="290" text-anchor="end" font-weight="650" font-size="22" fill="#047662" style="font-variant-numeric:tabular-nums">5.58×</text>
+<text x="1443" y="290" text-anchor="end" font-weight="650" font-size="22" fill="#047662" style="font-variant-numeric:tabular-nums">5.94×</text>
 <text x="44" y="347" text-anchor="start" font-weight="650" font-size="21" fill="#1e60be" style="font-variant-numeric:tabular-nums">Windows AMD64   /   native</text>
 <text x="423" y="347" text-anchor="start" font-weight="650" font-size="21" fill="#047662" style="font-variant-numeric:tabular-nums">Linux ARM64   /   QEMU 8.2.2 simulator</text>
 <text x="1450" y="347" text-anchor="end" font-weight="400" font-size="18" fill="#526579" style="font-variant-numeric:tabular-nums">Group values are geometric means</text>
@@ -49,1059 +49,1059 @@
 <text x="723" y="432" text-anchor="end" font-weight="650" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">ARM64 · QEMU</text>
 <rect x="38" y="449" width="702" height="28" rx="0" fill="white"/>
 <text x="49" y="469" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">awfy/Bounce</text>
-<rect x="378" y="460" width="5.348587742583671" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="460" width="5.2195921886369385" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="458" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="469" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.25×</text>
-<rect x="548.5876051356721" y="460" width="10.412394864327915" height="7" rx="2" fill="#ab480c"/>
+<text x="541" y="469" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.24×</text>
+<rect x="551.0301350474308" y="460" width="7.969864952569153" height="7" rx="2" fill="#ab480c"/>
 <rect x="559" y="458" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="469" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.57×</text>
+<text x="722" y="469" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.68×</text>
 <text x="49" y="497" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">awfy/CD</text>
-<rect x="378" y="488" width="13.495145303885238" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="488" width="13.246983705040268" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="486" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="497" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.26×</text>
-<rect x="559" y="488" width="15.159079020595748" height="7" rx="2" fill="#047662"/>
+<text x="541" y="497" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.21×</text>
+<rect x="559" y="488" width="14.372446801693144" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="486" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="497" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">2.61×</text>
+<text x="722" y="497" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">2.44×</text>
 <rect x="38" y="505" width="702" height="28" rx="0" fill="white"/>
 <text x="49" y="525" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">awfy/DeltaBlue</text>
-<rect x="378" y="516" width="7.1835925697080505" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="516" width="7.387424101204888" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="514" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="525" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.40×</text>
-<rect x="559" y="516" width="5.468866387085505" height="7" rx="2" fill="#047662"/>
+<text x="541" y="525" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.42×</text>
+<rect x="559" y="516" width="8.251539565281062" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="514" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="525" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.26×</text>
+<text x="722" y="525" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.51×</text>
 <text x="49" y="553" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">awfy/Havlak</text>
-<rect x="378" y="544" width="12.243754933708548" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="544" width="11.243206934991232" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="542" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="553" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.04×</text>
-<rect x="559" y="544" width="16.040332391602092" height="7" rx="2" fill="#047662"/>
+<text x="541" y="553" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.88×</text>
+<rect x="559" y="544" width="17.011458971297877" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="542" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="553" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">2.82×</text>
+<text x="722" y="553" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">3.08×</text>
 <rect x="38" y="561" width="702" height="28" rx="0" fill="white"/>
 <text x="49" y="581" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">awfy/Json</text>
-<rect x="378" y="572" width="13.081550383074031" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="572" width="13.004997919678631" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="570" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="581" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.18×</text>
-<rect x="559" y="572" width="9.513563597268654" height="7" rx="2" fill="#047662"/>
+<text x="541" y="581" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.17×</text>
+<rect x="559" y="572" width="9.408963799798997" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="570" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="581" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.65×</text>
+<text x="722" y="581" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.64×</text>
 <text x="49" y="609" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">awfy/List</text>
-<rect x="378" y="600" width="8.387139238694092" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="600" width="8.395973955238205" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="598" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="609" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.52×</text>
-<rect x="553.0123268779864" y="600" width="5.987673122013543" height="7" rx="2" fill="#ab480c"/>
+<text x="541" y="609" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.53×</text>
+<rect x="555.2682065089425" y="600" width="3.7317934910574344" height="7" rx="2" fill="#ab480c"/>
 <rect x="559" y="598" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="609" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.77×</text>
+<text x="722" y="609" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.87×</text>
 <rect x="38" y="617" width="702" height="28" rx="0" fill="white"/>
 <text x="49" y="637" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">awfy/Mandelbrot</text>
-<rect x="378" y="628" width="20.665612261691184" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="628" width="20.599417647357612" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="626" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="637" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">4.37×</text>
-<rect x="557.0456721162394" y="628" width="1.9543278837606237" height="7" rx="2" fill="#ab480c"/>
+<text x="541" y="637" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">4.34×</text>
+<rect x="555.8394585797721" y="628" width="3.160541420227889" height="7" rx="2" fill="#ab480c"/>
 <rect x="559" y="626" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="637" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.95×</text>
+<text x="722" y="637" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.90×</text>
 <text x="49" y="665" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">awfy/NBody</text>
-<rect x="378" y="656" width="26.381165604011315" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="656" width="26.695141294521587" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="654" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="665" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">7.93×</text>
-<rect x="559" y="656" width="20.16854290123549" height="7" rx="2" fill="#047662"/>
+<text x="541" y="665" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">8.20×</text>
+<rect x="559" y="656" width="19.618229608000465" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="654" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="665" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">4.16×</text>
+<text x="722" y="665" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">3.94×</text>
 <rect x="38" y="673" width="702" height="28" rx="0" fill="white"/>
 <text x="49" y="693" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">awfy/Permute</text>
-<rect x="378" y="684" width="11.187220903854211" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="684" width="10.743106512725284" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="682" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="693" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.88×</text>
-<rect x="559" y="684" width="1.270919176818148" height="7" rx="2" fill="#047662"/>
+<text x="541" y="693" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.81×</text>
+<rect x="559" y="684" width="1.3847569959005264" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="682" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="693" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.03×</text>
+<text x="722" y="693" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.04×</text>
 <text x="49" y="721" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">awfy/Queens</text>
-<rect x="378" y="712" width="11.744156779897278" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="712" width="12.543862458868688" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="710" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="721" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.96×</text>
-<rect x="553.1936996634944" y="712" width="5.8063003365055605" height="7" rx="2" fill="#ab480c"/>
+<text x="541" y="721" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.09×</text>
+<rect x="554.149107797533" y="712" width="4.850892202467014" height="7" rx="2" fill="#ab480c"/>
 <rect x="559" y="710" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="721" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.78×</text>
+<text x="722" y="721" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.82×</text>
 <rect x="38" y="729" width="702" height="28" rx="0" fill="white"/>
 <text x="49" y="749" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">awfy/Richards</text>
-<rect x="378" y="740" width="8.638599208177682" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="740" width="8.799567671827498" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="738" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="749" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.55×</text>
-<rect x="559" y="740" width="7.974478644521133" height="7" rx="2" fill="#047662"/>
+<text x="541" y="749" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.57×</text>
+<rect x="559" y="740" width="7.674971678120572" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="738" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="749" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.48×</text>
+<text x="722" y="749" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.45×</text>
 <text x="49" y="777" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">awfy/Sieve</text>
-<rect x="378" y="768" width="15.107913655350234" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="768" width="14.033019934573865" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="766" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="777" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.60×</text>
-<rect x="554.4175220941534" y="768" width="4.582477905846649" height="7" rx="2" fill="#ab480c"/>
+<text x="541" y="777" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.37×</text>
+<rect x="553.8242923862827" y="768" width="5.175707613717364" height="7" rx="2" fill="#ab480c"/>
 <rect x="559" y="766" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="777" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.83×</text>
+<text x="722" y="777" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.81×</text>
 <rect x="38" y="785" width="702" height="28" rx="0" fill="white"/>
 <text x="49" y="805" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">awfy/Storage</text>
-<rect x="378" y="796" width="7.5902605096902835" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="796" width="8.20370759641482" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="794" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="805" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.44×</text>
-<rect x="556.0561311446157" y="796" width="2.9438688553843195" height="7" rx="2" fill="#ab480c"/>
+<text x="541" y="805" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.50×</text>
+<rect x="558.6497919327019" y="796" width="0.35020806729814224" height="7" rx="2" fill="#ab480c"/>
 <rect x="559" y="794" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="805" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.91×</text>
+<text x="722" y="805" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.99×</text>
 <text x="49" y="833" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">awfy/Towers</text>
-<rect x="378" y="824" width="8.592701123385929" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="824" width="9.237952595280387" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="822" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="833" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.55×</text>
-<rect x="559" y="824" width="3.874405101811808" height="7" rx="2" fill="#047662"/>
+<text x="541" y="833" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.62×</text>
+<rect x="559" y="824" width="3.998533656961075" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="822" width="1" height="11" rx="0" fill="#acc0d4"/>
 <text x="722" y="833" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.16×</text>
 <rect x="38" y="841" width="702" height="28" rx="0" fill="white"/>
 <text x="49" y="861" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">game/binarytrees</text>
-<rect x="378" y="852" width="14.929781738883923" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="852" width="14.430302741034865" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="850" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="861" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.56×</text>
-<rect x="559" y="852" width="14.946189588291544" height="7" rx="2" fill="#047662"/>
+<text x="541" y="861" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.45×</text>
+<rect x="559" y="852" width="13.614118357266873" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="850" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="861" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">2.56×</text>
+<text x="722" y="861" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">2.28×</text>
 <text x="49" y="889" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">game/fannkuchredux</text>
-<rect x="378" y="880" width="3.988788819174997" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="880" width="3.1125132629478416" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="878" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="889" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.16×</text>
-<rect x="550.0059573834327" y="880" width="8.994042616567302" height="7" rx="2" fill="#ab480c"/>
+<text x="541" y="889" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.11×</text>
+<rect x="546.5768771355732" y="880" width="12.423122864426777" height="7" rx="2" fill="#ab480c"/>
 <rect x="559" y="878" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="889" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.63×</text>
+<text x="722" y="889" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.48×</text>
 <rect x="38" y="897" width="702" height="28" rx="0" fill="white"/>
 <text x="49" y="917" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">game/fasta</text>
-<rect x="378" y="908" width="8.350722924543488" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="908" width="8.355939425511776" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="906" width="1" height="11" rx="0" fill="#acc0d4"/>
 <text x="541" y="917" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.52×</text>
-<rect x="553.6699507337256" y="908" width="5.330049266274403" height="7" rx="2" fill="#ab480c"/>
+<rect x="550.1415995821317" y="908" width="8.858400417868365" height="7" rx="2" fill="#ab480c"/>
 <rect x="559" y="906" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="917" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.80×</text>
+<text x="722" y="917" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.63×</text>
 <text x="49" y="945" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">game/mandelbrot</text>
-<rect x="378" y="936" width="17.90182653906414" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="936" width="17.566846842719677" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="934" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="945" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">3.35×</text>
-<rect x="549.4473524892456" y="936" width="9.552647510754301" height="7" rx="2" fill="#ab480c"/>
+<text x="541" y="945" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">3.24×</text>
+<rect x="550.3533536072887" y="936" width="8.64664639271135" height="7" rx="2" fill="#ab480c"/>
 <rect x="559" y="934" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="945" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.60×</text>
+<text x="722" y="945" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.64×</text>
 <rect x="38" y="953" width="702" height="28" rx="0" fill="white"/>
 <text x="49" y="973" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">game/nbody</text>
-<rect x="378" y="964" width="21.32027545009268" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="964" width="21.111343976820265" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="962" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="973" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">4.66×</text>
-<rect x="559" y="964" width="8.212061984507468" height="7" rx="2" fill="#047662"/>
+<text x="541" y="973" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">4.57×</text>
+<rect x="559" y="964" width="7.461931921337185" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="962" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="973" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.51×</text>
+<text x="722" y="973" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.43×</text>
 <text x="49" y="1001" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">game/spectralnorm</text>
-<rect x="378" y="992" width="9.39342260139934" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="992" width="10.34780813486293" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="990" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="1001" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.64×</text>
-<rect x="548.1465028343612" y="992" width="10.853497165638792" height="7" rx="2" fill="#ab480c"/>
+<text x="541" y="1001" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.76×</text>
+<rect x="548.1098420025517" y="992" width="10.890157997448398" height="7" rx="2" fill="#ab480c"/>
 <rect x="559" y="990" width="1" height="11" rx="0" fill="#acc0d4"/>
 <text x="722" y="1001" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.55×</text>
 <rect x="38" y="1009" width="702" height="28" rx="0" fill="white"/>
 <text x="49" y="1029" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">micro/call</text>
-<rect x="378" y="1020" width="29.2068376078477" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="1020" width="28.868969761003463" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="1018" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="1029" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">10.85×</text>
-<rect x="559" y="1020" width="8.223472213372837" height="7" rx="2" fill="#047662"/>
+<text x="541" y="1029" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">10.44×</text>
+<rect x="559" y="1020" width="12.658778289609472" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="1018" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="1029" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.51×</text>
+<text x="722" y="1029" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">2.11×</text>
 <text x="49" y="1057" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">micro/error</text>
-<rect x="378" y="1048" width="33.55544948527422" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="1048" width="33.20497107398324" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="1046" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="1057" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">18.01×</text>
-<rect x="559" y="1048" width="17.174795146166296" height="7" rx="2" fill="#047662"/>
+<text x="541" y="1057" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">17.28×</text>
+<rect x="559" y="1048" width="18.348871317775675" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="1046" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="1057" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">3.13×</text>
+<text x="722" y="1057" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">3.49×</text>
 <rect x="38" y="1065" width="702" height="28" rx="0" fill="white"/>
 <text x="49" y="1085" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">micro/pcall</text>
-<rect x="378" y="1076" width="25.25891624827965" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="1076" width="24.894756838413393" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="1074" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="1085" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">7.02×</text>
-<rect x="559" y="1076" width="8.588014465622505" height="7" rx="2" fill="#047662"/>
+<text x="541" y="1085" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">6.75×</text>
+<rect x="559" y="1076" width="4.673113066199472" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="1074" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="1085" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.55×</text>
+<text x="722" y="1085" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.21×</text>
 <text x="49" y="1113" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">own/fib35</text>
-<rect x="378" y="1104" width="30.84616110310325" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="1104" width="30.79589113862" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="1102" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="1113" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">13.09×</text>
-<rect x="559" y="1104" width="29.590989406599917" height="7" rx="2" fill="#047662"/>
+<text x="541" y="1113" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">13.02×</text>
+<rect x="559" y="1104" width="31.01652318439288" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="1102" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="1113" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">11.34×</text>
+<text x="722" y="1113" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">13.36×</text>
 <rect x="38" y="1121" width="702" height="28" rx="0" fill="white"/>
 <text x="49" y="1141" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">own/fibonacci</text>
-<rect x="378" y="1132" width="9.329249151805119" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="1132" width="8.157210117211632" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="1130" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="1141" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.63×</text>
-<rect x="553.623421817894" y="1132" width="5.376578182105973" height="7" rx="2" fill="#ab480c"/>
+<text x="541" y="1141" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.50×</text>
+<rect x="553.4988126719829" y="1132" width="5.501187328017062" height="7" rx="2" fill="#ab480c"/>
 <rect x="559" y="1130" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="1141" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.80×</text>
+<text x="722" y="1141" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.79×</text>
 <text x="49" y="1169" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">own/sort</text>
-<rect x="378" y="1160" width="12.304585902436383" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="1160" width="11.964213577642186" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="1158" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="1169" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.05×</text>
-<rect x="548.4036072824002" y="1160" width="10.59639271759974" height="7" rx="2" fill="#ab480c"/>
+<text x="541" y="1169" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.99×</text>
+<rect x="547.6571738631685" y="1160" width="11.342826136831514" height="7" rx="2" fill="#ab480c"/>
 <rect x="559" y="1158" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="1169" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.56×</text>
+<text x="722" y="1169" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.53×</text>
 <rect x="38" y="1177" width="702" height="28" rx="0" fill="white"/>
 <text x="49" y="1197" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">own/sort2</text>
-<rect x="378" y="1188" width="30.641561478706464" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="1188" width="30.287164343871012" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="1186" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="1197" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">12.79×</text>
-<rect x="559" y="1188" width="26.988766183620506" height="7" rx="2" fill="#047662"/>
+<text x="541" y="1197" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">12.28×</text>
+<rect x="559" y="1188" width="27.23497541483935" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="1186" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="1197" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">8.47×</text>
+<text x="722" y="1197" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">8.70×</text>
 <text x="49" y="1225" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">scimark/FFT</text>
-<rect x="378" y="1216" width="16.16041377252892" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="1216" width="17.214036130830717" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="1214" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="1225" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.85×</text>
-<rect x="559" y="1216" width="4.515645909624524" height="7" rx="2" fill="#047662"/>
+<text x="541" y="1225" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">3.14×</text>
+<rect x="559" y="1216" width="4.771948331606213" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="1214" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="1225" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.20×</text>
+<text x="722" y="1225" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.21×</text>
 <rect x="38" y="1233" width="702" height="28" rx="0" fill="white"/>
 <text x="49" y="1253" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">scimark/LU</text>
-<rect x="378" y="1244" width="5.156082270340513" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="1244" width="4.89593370920725" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="1242" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="1253" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.24×</text>
-<rect x="548.7466759132614" y="1244" width="10.253324086738639" height="7" rx="2" fill="#ab480c"/>
+<text x="541" y="1253" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.22×</text>
+<rect x="549.8749807252627" y="1244" width="9.125019274737241" height="7" rx="2" fill="#ab480c"/>
 <rect x="559" y="1242" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="1253" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.57×</text>
+<text x="722" y="1253" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.62×</text>
 <text x="49" y="1281" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">scimark/MC</text>
-<rect x="378" y="1272" width="26.73611880076603" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="1272" width="26.158101811030633" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="1270" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="1281" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">8.24×</text>
-<rect x="552.2103918452058" y="1272" width="6.789608154794195" height="7" rx="2" fill="#ab480c"/>
+<text x="541" y="1281" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">7.74×</text>
+<rect x="559" y="1272" width="6.438229061021127" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="1270" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="1281" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.73×</text>
+<text x="722" y="1281" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.34×</text>
 <rect x="38" y="1289" width="702" height="28" rx="0" fill="white"/>
 <text x="49" y="1309" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">scimark/SOR</text>
-<rect x="378" y="1300" width="8.307659258778653" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="1300" width="7.805228440339814" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="1298" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="1309" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.52×</text>
-<rect x="547.11846904411" y="1300" width="11.88153095588996" height="7" rx="2" fill="#ab480c"/>
+<text x="541" y="1309" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.46×</text>
+<rect x="546.837648351106" y="1300" width="12.162351648893985" height="7" rx="2" fill="#ab480c"/>
 <rect x="559" y="1298" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="1309" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.50×</text>
+<text x="722" y="1309" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.49×</text>
 <text x="49" y="1337" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">scimark/SPARSE</text>
-<rect x="378" y="1328" width="4.0744049891446" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="1328" width="2.11386622388741" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="1326" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="1337" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.17×</text>
-<rect x="550.1236546695116" y="1328" width="8.876345330488418" height="7" rx="2" fill="#ab480c"/>
+<text x="541" y="1337" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.06×</text>
+<rect x="548.0230741348631" y="1328" width="10.976925865136849" height="7" rx="2" fill="#ab480c"/>
 <rect x="559" y="1326" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="1337" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.63×</text>
+<text x="722" y="1337" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.54×</text>
 <rect x="38" y="1345" width="702" height="28" rx="0" fill="white"/>
 <text x="49" y="1365" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">pair/fieldA</text>
-<rect x="378" y="1356" width="48.30499111072993" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="1356" width="47.55980492321258" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="1354" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="1365" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">121×</text>
-<rect x="559" y="1356" width="33.553132350408134" height="7" rx="2" fill="#047662"/>
+<text x="541" y="1365" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">109×</text>
+<rect x="559" y="1356" width="34.65886599766127" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="1354" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="1365" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">18.01×</text>
+<text x="722" y="1365" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">20.58×</text>
 <text x="49" y="1393" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">pair/fieldB</text>
-<rect x="378" y="1384" width="50.224238204697315" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="1384" width="51.068927019767514" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="1382" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="1393" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">158×</text>
-<rect x="559" y="1384" width="45.7213757697844" height="7" rx="2" fill="#047662"/>
+<text x="541" y="1393" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">178×</text>
+<rect x="559" y="1384" width="46.175803317327144" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="1382" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="1393" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">85.04×</text>
+<text x="722" y="1393" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">90.43×</text>
 <rect x="38" y="1401" width="702" height="28" rx="0" fill="white"/>
 <text x="49" y="1421" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">pair/nestedA</text>
-<rect x="378" y="1412" width="46.60307834755091" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="1412" width="46.99144199734489" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="1410" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="1421" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">95.82×</text>
-<rect x="559" y="1412" width="43.66422790470794" height="7" rx="2" fill="#047662"/>
+<text x="541" y="1421" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">101×</text>
+<rect x="559" y="1412" width="42.85517886420918" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="1410" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="1421" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">64.58×</text>
+<text x="722" y="1421" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">58.03×</text>
 <text x="49" y="1449" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">pair/nestedB</text>
-<rect x="378" y="1440" width="53.32506222865575" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="1440" width="50.54161070416645" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="1438" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="1449" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">245×</text>
-<rect x="559" y="1440" width="54.03596664019642" height="7" rx="2" fill="#047662"/>
+<text x="541" y="1449" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">165×</text>
+<rect x="559" y="1440" width="53.77201540633362" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="1438" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="1449" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">271×</text>
+<text x="722" y="1449" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">261×</text>
 <rect x="38" y="1457" width="702" height="28" rx="0" fill="white"/>
 <text x="49" y="1477" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">pair/callA</text>
-<rect x="378" y="1468" width="48.53797712300195" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="1468" width="48.03154936149875" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="1466" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="1477" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">125×</text>
-<rect x="559" y="1468" width="37.343949366182954" height="7" rx="2" fill="#047662"/>
+<text x="541" y="1477" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">117×</text>
+<rect x="559" y="1468" width="34.274916260967274" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="1466" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="1477" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">28.63×</text>
+<text x="722" y="1477" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">19.64×</text>
 <text x="49" y="1505" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">pair/callB</text>
-<rect x="378" y="1496" width="57.22394500236893" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="1496" width="58.73748683844293" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="1494" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="1505" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">432×</text>
-<rect x="559" y="1496" width="56.447075963700016" height="7" rx="2" fill="#047662"/>
+<text x="541" y="1505" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">540×</text>
+<rect x="559" y="1496" width="55.14923478954762" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="1494" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="1505" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">385×</text>
+<text x="722" y="1505" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">319×</text>
 <rect x="38" y="1513" width="702" height="28" rx="0" fill="white"/>
 <text x="49" y="1533" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">pair/methodA</text>
-<rect x="378" y="1524" width="51.217226579358496" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="1524" width="51.20708849583068" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="1522" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="1533" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">182×</text>
-<rect x="559" y="1524" width="47.27503819007208" height="7" rx="2" fill="#047662"/>
+<text x="541" y="1533" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">181×</text>
+<rect x="559" y="1524" width="46.570140580209014" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="1522" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="1533" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">105×</text>
+<text x="722" y="1533" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">95.40×</text>
 <text x="49" y="1561" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">pair/methodB</text>
-<rect x="378" y="1552" width="59.111128634143434" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="1552" width="58.37929693040701" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="1550" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="1561" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">571×</text>
-<rect x="559" y="1552" width="58.04551094356067" height="7" rx="2" fill="#047662"/>
+<text x="541" y="1561" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">512×</text>
+<rect x="559" y="1552" width="56.78486277643648" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="1550" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="1561" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">488×</text>
+<text x="722" y="1561" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">405×</text>
 <rect x="38" y="1569" width="702" height="28" rx="0" fill="white"/>
 <text x="49" y="1589" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">pair/intrinsicA</text>
-<rect x="378" y="1580" width="54.020460064875834" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="1580" width="51.02371341971824" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="1578" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="1589" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">271×</text>
-<rect x="559" y="1580" width="47.62040354221242" height="7" rx="2" fill="#047662"/>
+<text x="541" y="1589" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">177×</text>
+<rect x="559" y="1580" width="48.24002400439879" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="1578" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="1589" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">110×</text>
+<text x="722" y="1589" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">120×</text>
 <text x="49" y="1617" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">pair/intrinsicB</text>
-<rect x="378" y="1608" width="52.073725333001704" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="1608" width="52.14191955753995" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="1606" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="1617" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">205×</text>
-<rect x="559" y="1608" width="49.71343354614457" height="7" rx="2" fill="#047662"/>
+<text x="541" y="1617" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">207×</text>
+<rect x="559" y="1608" width="47.14863018215679" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="1606" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="1617" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">147×</text>
+<text x="722" y="1617" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">103×</text>
 <rect x="38" y="1625" width="702" height="28" rx="0" fill="white"/>
 <text x="49" y="1645" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">pair/sliceA</text>
-<rect x="378" y="1636" width="71.1577934211005" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="1636" width="72.0440812849314" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="1634" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="1645" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">3,688×</text>
-<rect x="559" y="1636" width="72.54778383736975" height="7" rx="2" fill="#047662"/>
+<text x="541" y="1645" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">4,253×</text>
+<rect x="559" y="1636" width="71.51750830285894" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="1634" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="1645" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">4,612×</text>
+<text x="722" y="1645" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">3,907×</text>
 <text x="49" y="1673" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">pair/sliceB</text>
-<rect x="378" y="1664" width="76.94384894175047" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="1664" width="75.93356344300516" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="1662" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="1673" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">9,460×</text>
-<rect x="559" y="1664" width="74.84424952309055" height="7" rx="2" fill="#047662"/>
+<text x="541" y="1673" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">8,009×</text>
+<rect x="559" y="1664" width="77.02753413723403" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="1662" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="1673" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">6,699×</text>
+<text x="722" y="1673" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">9,591×</text>
 <rect x="38" y="1681" width="702" height="28" rx="0" fill="white"/>
 <text x="49" y="1701" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">pair/allocA</text>
-<rect x="378" y="1692" width="49.97093760259727" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="1692" width="48.99418901870999" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="1690" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="1701" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">152×</text>
-<rect x="559" y="1692" width="33.60430577372286" height="7" rx="2" fill="#047662"/>
+<text x="541" y="1701" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">133×</text>
+<rect x="559" y="1692" width="37.38926426656547" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="1690" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="1701" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">18.12×</text>
+<text x="722" y="1701" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">28.79×</text>
 <text x="49" y="1729" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">pair/allocB</text>
-<rect x="378" y="1720" width="67.4470082172523" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="1720" width="68.19008370457892" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="1718" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="1729" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">2,047×</text>
-<rect x="559" y="1720" width="62.95088828922903" height="7" rx="2" fill="#047662"/>
+<text x="541" y="1729" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">2,301×</text>
+<rect x="559" y="1720" width="63.72481717515248" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="1718" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="1729" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1,020×</text>
+<text x="722" y="1729" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1,148×</text>
 <rect x="38" y="1737" width="702" height="28" rx="0" fill="white"/>
 <text x="49" y="1757" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">pair/strideA</text>
-<rect x="378" y="1748" width="36.01611813006273" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="1748" width="35.88735461287059" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="1746" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="1757" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">24.28×</text>
-<rect x="559" y="1748" width="30.406286972484224" height="7" rx="2" fill="#047662"/>
+<text x="541" y="1757" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">23.90×</text>
+<rect x="559" y="1748" width="29.150708196774737" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="1746" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="1757" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">12.45×</text>
+<text x="722" y="1757" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">10.78×</text>
 <text x="49" y="1785" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">pair/strideB</text>
-<rect x="378" y="1776" width="36.3194358299486" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="1776" width="36.02730911483116" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="1774" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="1785" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">25.21×</text>
-<rect x="559" y="1776" width="29.6937983179258" height="7" rx="2" fill="#047662"/>
+<text x="541" y="1785" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">24.32×</text>
+<rect x="559" y="1776" width="29.336409321296806" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="1774" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="1785" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">11.47×</text>
+<text x="722" y="1785" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">11.01×</text>
 <rect x="38" y="1793" width="702" height="28" rx="0" fill="white"/>
 <text x="49" y="1813" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">extra/int_read</text>
-<rect x="378" y="1804" width="49.16120227278027" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="1804" width="46.92682504204451" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="1802" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="1813" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">136×</text>
-<rect x="559" y="1804" width="46.47893879307773" height="7" rx="2" fill="#047662"/>
+<text x="541" y="1813" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">100×</text>
+<rect x="559" y="1804" width="45.619717365861526" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="1802" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="1813" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">94.22×</text>
+<text x="722" y="1813" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">83.88×</text>
 <text x="49" y="1841" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">extra/update</text>
-<rect x="378" y="1832" width="55.58691244409854" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="1832" width="51.31002677189012" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="1830" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="1841" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">340×</text>
-<rect x="559" y="1832" width="49.35935175555872" height="7" rx="2" fill="#047662"/>
+<text x="541" y="1841" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">184×</text>
+<rect x="559" y="1832" width="50.740389401308384" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="1830" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="1841" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">140×</text>
+<text x="722" y="1841" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">170×</text>
 <rect x="38" y="1849" width="702" height="28" rx="0" fill="white"/>
 <text x="49" y="1869" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">extra/alias</text>
-<rect x="378" y="1860" width="51.75919286114765" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="1860" width="51.40946148291847" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="1858" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="1869" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">196×</text>
-<rect x="559" y="1860" width="49.09029499637937" height="7" rx="2" fill="#047662"/>
+<text x="541" y="1869" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">187×</text>
+<rect x="559" y="1860" width="50.25135248518968" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="1858" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="1869" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">135×</text>
+<text x="722" y="1869" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">159×</text>
 <text x="49" y="1897" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">extra/two_fields</text>
-<rect x="378" y="1888" width="52.692140431266786" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="1888" width="51.781465035497106" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="1886" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="1897" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">224×</text>
-<rect x="559" y="1888" width="50.48088087609925" height="7" rx="2" fill="#047662"/>
+<text x="541" y="1897" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">197×</text>
+<rect x="559" y="1888" width="49.79865986333588" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="1886" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="1897" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">164×</text>
+<text x="722" y="1897" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">149×</text>
 <rect x="38" y="1905" width="702" height="28" rx="0" fill="white"/>
 <text x="49" y="1925" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">extra/many_slots</text>
-<rect x="378" y="1916" width="51.23937728092034" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="1916" width="50.258745115144656" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="1914" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="1925" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">182×</text>
-<rect x="559" y="1916" width="47.832691075544375" height="7" rx="2" fill="#047662"/>
+<text x="541" y="1925" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">159×</text>
+<rect x="559" y="1916" width="35.413965610792346" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="1914" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="1925" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">113×</text>
+<text x="722" y="1925" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">22.56×</text>
 <text x="49" y="1953" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">extra/changing_receiver</text>
-<rect x="378" y="1944" width="54.216847953221745" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="1944" width="51.318786206957455" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="1942" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="1953" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">279×</text>
-<rect x="559" y="1944" width="49.56015034329732" height="7" rx="2" fill="#047662"/>
+<text x="541" y="1953" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">184×</text>
+<rect x="559" y="1944" width="49.52012642816198" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="1942" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="1953" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">144×</text>
+<text x="722" y="1953" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">143×</text>
 <rect x="38" y="1961" width="702" height="28" rx="0" fill="white"/>
 <text x="49" y="1981" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">extra/indirect</text>
-<rect x="378" y="1972" width="47.76640603998254" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="1972" width="46.32929696513144" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="1970" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="1981" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">112×</text>
-<rect x="559" y="1972" width="43.693302014271666" height="7" rx="2" fill="#047662"/>
+<text x="541" y="1981" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">92.33×</text>
+<rect x="559" y="1972" width="41.897585466757974" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="1970" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="1981" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">64.83×</text>
+<text x="722" y="1981" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">51.19×</text>
 <text x="49" y="2009" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">extra/mixed_loops</text>
-<rect x="378" y="2000" width="57.64042765925079" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="2000" width="55.30702455130685" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="1998" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="2009" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">459×</text>
-<rect x="559" y="2000" width="56.87993593266552" height="7" rx="2" fill="#047662"/>
+<text x="541" y="2009" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">326×</text>
+<rect x="559" y="2000" width="55.60647917733513" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="1998" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="2009" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">410×</text>
+<text x="722" y="2009" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">341×</text>
 <rect x="38" y="2017" width="702" height="28" rx="0" fill="white"/>
 <text x="49" y="2037" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">extra/alloc_escape</text>
-<rect x="378" y="2028" width="46.24593172947628" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="2028" width="47.12990716666689" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="2026" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="2037" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">91.29×</text>
-<rect x="559" y="2028" width="50.70101088432417" height="7" rx="2" fill="#047662"/>
+<text x="541" y="2037" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">103×</text>
+<rect x="559" y="2028" width="48.311143350168365" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="2026" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="2037" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">169×</text>
+<text x="722" y="2037" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">121×</text>
 <text x="49" y="2065" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">extra/sum_branch</text>
-<rect x="378" y="2056" width="55.44520590720811" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="2056" width="48.734351772097405" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="2054" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="2065" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">333×</text>
-<rect x="559" y="2056" width="46.550607343184396" height="7" rx="2" fill="#047662"/>
+<text x="541" y="2065" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">128×</text>
+<rect x="559" y="2056" width="47.95973243716163" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="2054" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="2065" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">95.14×</text>
+<text x="722" y="2065" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">115×</text>
 <rect x="38" y="2073" width="702" height="28" rx="0" fill="white"/>
 <text x="49" y="2093" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">extra/pcall_value</text>
-<rect x="378" y="2084" width="46.39633451988415" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="2084" width="46.83038376330371" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="2082" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="2093" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">93.17×</text>
-<rect x="559" y="2084" width="57.62635263894064" height="7" rx="2" fill="#047662"/>
+<text x="541" y="2093" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">98.84×</text>
+<rect x="559" y="2084" width="57.23137388097385" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="2082" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="2093" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">458×</text>
+<text x="722" y="2093" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">432×</text>
 <text x="49" y="2121" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">extra/shape_fallback</text>
-<rect x="378" y="2112" width="57.60963683699247" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="2112" width="49.53727893224721" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="2110" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="2121" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">457×</text>
-<rect x="559" y="2112" width="51.907126631510906" height="7" rx="2" fill="#047662"/>
+<text x="541" y="2121" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">143×</text>
+<rect x="559" y="2112" width="50.820304629327836" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="2110" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="2121" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">200×</text>
+<text x="722" y="2121" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">172×</text>
 <rect x="38" y="2129" width="702" height="28" rx="0" fill="white"/>
 <text x="49" y="2149" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">extra/newindex</text>
-<rect x="378" y="2140" width="46.40338360031591" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="2140" width="47.6793124974918" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="2138" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="2149" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">93.26×</text>
-<rect x="559" y="2140" width="47.5129267688234" height="7" rx="2" fill="#047662"/>
+<text x="541" y="2149" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">111×</text>
+<rect x="559" y="2140" width="49.15278804534768" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="2138" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="2149" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">108×</text>
+<text x="722" y="2149" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">136×</text>
 <text x="49" y="2177" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">audit12/ascii</text>
-<rect x="378" y="2168" width="37.701688370751086" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="2168" width="37.94103849071667" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="2166" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="2177" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">29.93×</text>
-<rect x="559" y="2168" width="40.38022330448879" height="7" rx="2" fill="#047662"/>
+<text x="541" y="2177" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">30.85×</text>
+<rect x="559" y="2168" width="40.70189666017947" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="2166" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="2177" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">42.05×</text>
+<text x="722" y="2177" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">43.83×</text>
 <rect x="38" y="2185" width="702" height="28" rx="0" fill="white"/>
 <text x="49" y="2205" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">audit12/csv</text>
-<rect x="378" y="2196" width="13.007730866196841" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="2196" width="12.223275886874509" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="2194" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="2205" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.17×</text>
-<rect x="559" y="2196" width="12.411747250108995" height="7" rx="2" fill="#047662"/>
+<text x="541" y="2205" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.04×</text>
+<rect x="559" y="2196" width="11.647624676040232" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="2194" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="2205" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">2.07×</text>
+<text x="722" y="2205" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.94×</text>
 <text x="49" y="2233" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">audit12/events</text>
-<rect x="378" y="2224" width="16.856128928481994" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="2224" width="16.68603082599779" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="2222" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="2233" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">3.04×</text>
-<rect x="559" y="2224" width="27.485882819600096" height="7" rx="2" fill="#047662"/>
+<text x="541" y="2233" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.99×</text>
+<rect x="559" y="2224" width="27.081669027582564" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="2222" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="2233" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">8.95×</text>
+<text x="722" y="2233" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">8.56×</text>
 <rect x="38" y="2241" width="702" height="28" rx="0" fill="white"/>
 <text x="49" y="2261" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">audit12/histogram</text>
-<rect x="378" y="2252" width="3.450102882738742" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="2252" width="4.111439258168131" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="2250" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="2261" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.13×</text>
-<rect x="559" y="2252" width="1.215976339633069" height="7" rx="2" fill="#047662"/>
+<text x="541" y="2261" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.17×</text>
+<rect x="559" y="2252" width="3.9230718542869347" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="2250" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="2261" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.03×</text>
+<text x="722" y="2261" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.16×</text>
 <text x="49" y="2289" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">audit12/invoice</text>
-<rect x="378" y="2280" width="14.994195157298066" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="2280" width="21.688423174786628" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="2278" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="2289" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.57×</text>
-<rect x="559" y="2280" width="17.186252016780834" height="7" rx="2" fill="#047662"/>
+<text x="541" y="2289" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">4.84×</text>
+<rect x="559" y="2280" width="15.92493988371404" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="2278" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="2289" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">3.13×</text>
+<text x="722" y="2289" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">2.79×</text>
 <rect x="38" y="2297" width="702" height="28" rx="0" fill="white"/>
 <text x="49" y="2317" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">audit12/pcall_mixed</text>
-<rect x="378" y="2308" width="42.020902742789374" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="2308" width="42.60791006941508" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="2306" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="2317" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">52.02×</text>
-<rect x="559" y="2308" width="49.125673458823016" height="7" rx="2" fill="#047662"/>
+<text x="541" y="2317" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">56.18×</text>
+<rect x="559" y="2308" width="50.241791528150905" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="2306" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="2317" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">136×</text>
+<text x="722" y="2317" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">158×</text>
 <text x="49" y="2345" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">audit12/polymorphic</text>
-<rect x="378" y="2336" width="22.477769255470008" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="2336" width="21.55447793608407" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="2334" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="2345" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">5.25×</text>
-<rect x="559" y="2336" width="26.08653191341749" height="7" rx="2" fill="#047662"/>
+<text x="541" y="2345" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">4.78×</text>
+<rect x="559" y="2336" width="31.38605825290329" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="2334" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="2345" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">7.68×</text>
+<text x="722" y="2345" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">13.94×</text>
 <rect x="38" y="2353" width="702" height="28" rx="0" fill="white"/>
 <text x="49" y="2373" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">audit12/queue</text>
-<rect x="378" y="2364" width="12.781544670275508" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="2364" width="13.338351581948853" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="2362" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="2373" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.13×</text>
-<rect x="559" y="2364" width="15.601102271007516" height="7" rx="2" fill="#047662"/>
+<text x="541" y="2373" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.23×</text>
+<rect x="559" y="2364" width="16.777107679701118" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="2362" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="2373" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">2.71×</text>
+<text x="722" y="2373" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">3.02×</text>
 <text x="49" y="2401" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">audit12/recursive</text>
-<rect x="378" y="2392" width="27.317921262098388" height="7" rx="2" fill="#1e60be"/>
+<rect x="378" y="2392" width="27.056166555887046" height="7" rx="2" fill="#1e60be"/>
 <rect x="378" y="2390" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="541" y="2401" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">8.78×</text>
-<rect x="559" y="2392" width="27.39213571686585" height="7" rx="2" fill="#047662"/>
+<text x="541" y="2401" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">8.53×</text>
+<rect x="559" y="2392" width="28.600667517655893" height="7" rx="2" fill="#047662"/>
 <rect x="559" y="2390" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="722" y="2401" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">8.86×</text>
+<text x="722" y="2401" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">10.13×</text>
 <rect x="760" y="405" width="702" height="41" rx="5" fill="#dfe8f1"/>
 <text x="772" y="432" text-anchor="start" font-weight="600" font-size="18" fill="#102942" style="font-variant-numeric:tabular-nums">Case</text>
 <text x="1262" y="432" text-anchor="end" font-weight="650" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">AMD64</text>
 <text x="1445" y="432" text-anchor="end" font-weight="650" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">ARM64 · QEMU</text>
 <rect x="760" y="449" width="702" height="28" rx="0" fill="white"/>
 <text x="771" y="469" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">audit12/routing</text>
-<rect x="1100" y="460" width="17.298637952248587" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="460" width="18.544265869456627" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="458" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="469" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">3.16×</text>
-<rect x="1281" y="460" width="19.747863998355832" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="469" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">3.56×</text>
+<rect x="1281" y="460" width="17.78755343674907" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="458" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="469" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">3.99×</text>
+<text x="1444" y="469" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">3.31×</text>
 <text x="771" y="497" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">audit12/sort_custom</text>
-<rect x="1100" y="488" width="32.56812905994342" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="488" width="32.453630599098524" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="486" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="497" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">16.02×</text>
-<rect x="1281" y="488" width="42.441051832710414" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="497" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">15.80×</text>
+<rect x="1281" y="488" width="41.96494452994747" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="486" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="497" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">54.96×</text>
+<text x="1444" y="497" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">51.64×</text>
 <rect x="760" y="505" width="702" height="28" rx="0" fill="white"/>
 <text x="771" y="525" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">audit12/stencil</text>
-<rect x="1099.0852312344086" y="516" width="0.914768765591293" height="7" rx="2" fill="#ab480c"/>
+<rect x="1100" y="516" width="4.361185306165322" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="514" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="525" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.98×</text>
-<rect x="1281" y="516" width="0.788350098767606" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="525" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.19×</text>
+<rect x="1276.2624673249804" y="516" width="4.7375326750196365" height="7" rx="2" fill="#ab480c"/>
 <rect x="1281" y="514" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="525" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.02×</text>
+<text x="1444" y="525" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.83×</text>
 <text x="771" y="553" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">mixed12/knapsack</text>
-<rect x="1100" y="544" width="26.530691091807938" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="544" width="25.892125327555604" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="542" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="553" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">8.06×</text>
-<rect x="1281" y="544" width="26.733014907692418" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="553" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">7.52×</text>
+<rect x="1281" y="544" width="26.333432539336165" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="542" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="553" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">8.24×</text>
+<text x="1444" y="553" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">7.88×</text>
 <rect x="760" y="561" width="702" height="28" rx="0" fill="white"/>
 <text x="771" y="581" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">mixed12/merge_ranges</text>
-<rect x="1100" y="572" width="1.0471100972209242" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="572" width="3.666771181741333" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="570" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="581" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.02×</text>
-<rect x="1281" y="572" width="3.8730455552452296" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="581" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.14×</text>
+<rect x="1281" y="572" width="3.0907548696319473" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="570" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="581" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.16×</text>
+<text x="1444" y="581" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.11×</text>
 <text x="771" y="609" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">mixed12/moving_box</text>
-<rect x="1100" y="600" width="27.091036519103177" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="600" width="25.98063771657972" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="598" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="609" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">8.57×</text>
-<rect x="1281" y="600" width="26.178240449813238" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="609" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">7.59×</text>
+<rect x="1281" y="600" width="27.238564815623374" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="598" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="609" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">7.75×</text>
+<text x="1444" y="609" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">8.71×</text>
 <rect x="760" y="617" width="702" height="28" rx="0" fill="white"/>
 <text x="771" y="637" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">mixed12/object_pool</text>
-<rect x="1100" y="628" width="16.98180142912013" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="628" width="17.39406822007667" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="626" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="637" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">3.07×</text>
-<rect x="1281" y="628" width="20.74217452710925" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="637" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">3.19×</text>
+<rect x="1281" y="628" width="21.587493282788945" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="626" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="637" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">4.40×</text>
+<text x="1444" y="637" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">4.79×</text>
 <text x="771" y="665" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">mixed12/path_components</text>
-<rect x="1100" y="656" width="26.166529102777968" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="656" width="26.66717200815413" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="654" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="665" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">7.74×</text>
-<rect x="1281" y="656" width="28.78738324360924" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="665" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">8.18×</text>
+<rect x="1281" y="656" width="29.355949313707494" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="654" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="665" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">10.35×</text>
+<text x="1444" y="665" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">11.04×</text>
 <rect x="760" y="673" width="702" height="28" rx="0" fill="white"/>
 <text x="771" y="693" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">mixed12/pixel_blend</text>
-<rect x="1100" y="684" width="27.506090639044032" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="684" width="27.069464585639743" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="682" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="693" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">8.97×</text>
-<rect x="1281" y="684" width="30.437196623374458" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="693" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">8.55×</text>
+<rect x="1281" y="684" width="30.77851348440271" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="682" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="693" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">12.49×</text>
+<text x="1444" y="693" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">12.99×</text>
 <text x="771" y="721" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">mixed12/pixels</text>
-<rect x="1100" y="712" width="0.5590337087952143" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="712" width="6.843730374685595" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="710" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="721" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.01×</text>
-<rect x="1281" y="712" width="5.126817583805759" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="721" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.37×</text>
+<rect x="1281" y="712" width="4.044790345896727" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="710" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="721" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.24×</text>
+<text x="1444" y="721" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.17×</text>
 <rect x="760" y="729" width="702" height="28" rx="0" fill="white"/>
 <text x="771" y="749" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">mixed12/prefix_search</text>
-<rect x="1100" y="740" width="16.142434768695864" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="740" width="16.07410743082349" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="738" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="749" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.85×</text>
-<rect x="1281" y="740" width="18.66649393166999" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="749" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.83×</text>
+<rect x="1281" y="740" width="16.28423167337557" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="738" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="749" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">3.60×</text>
+<text x="1444" y="749" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">2.88×</text>
 <text x="771" y="777" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">mixed12/rank_records</text>
-<rect x="1100" y="768" width="5.34117897127658" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="768" width="6.876424973149617" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="766" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="777" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.25×</text>
-<rect x="1281" y="768" width="7.102572136445448" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="777" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.38×</text>
+<rect x="1281" y="768" width="7.506917714711417" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="766" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="777" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.40×</text>
+<text x="1444" y="777" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.44×</text>
 <rect x="760" y="785" width="702" height="28" rx="0" fill="white"/>
 <text x="771" y="805" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">mixed12/rle</text>
-<rect x="1100" y="796" width="37.34201181824904" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="796" width="35.02747176786559" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="794" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="805" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">28.62×</text>
-<rect x="1281" y="796" width="37.81548995983057" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="805" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">21.52×</text>
+<rect x="1281" y="796" width="38.447014297472215" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="794" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="805" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">30.36×</text>
+<text x="1444" y="805" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">32.87×</text>
 <text x="771" y="833" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">mixed12/skip_bad</text>
-<rect x="1100" y="824" width="36.82674567668501" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="824" width="36.07069568567677" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="822" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="833" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">26.84×</text>
-<rect x="1281" y="824" width="42.543457086873" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="833" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">24.45×</text>
+<rect x="1281" y="824" width="45.64142060625288" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="822" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="833" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">55.70×</text>
+<text x="1444" y="833" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">84.12×</text>
 <rect x="760" y="841" width="702" height="28" rx="0" fill="white"/>
 <text x="771" y="861" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">mixed12/tree_total</text>
-<rect x="1100" y="852" width="8.558633549878232" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="852" width="8.63233968360138" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="850" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="861" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.54×</text>
-<rect x="1281" y="852" width="5.5063780800670195" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="861" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.55×</text>
+<rect x="1281" y="852" width="13.846618590876913" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="850" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="861" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.26×</text>
+<text x="1444" y="861" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">2.33×</text>
 <text x="771" y="889" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">hold/edge_debug_hook</text>
-<rect x="1100" y="880" width="0.5592005317458258" height="7" rx="2" fill="#1e60be"/>
+<rect x="1097.2457916628348" y="880" width="2.7542083371652675" height="7" rx="2" fill="#ab480c"/>
 <rect x="1100" y="878" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="889" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.01×</text>
-<rect x="1281" y="880" width="1.5910040604559263" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="889" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.91×</text>
+<rect x="1270.4565041942797" y="880" width="10.543495805720262" height="7" rx="2" fill="#ab480c"/>
 <rect x="1281" y="878" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="889" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.04×</text>
+<text x="1444" y="889" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.56×</text>
 <rect x="760" y="897" width="702" height="28" rx="0" fill="white"/>
 <text x="771" y="917" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">hold/edge_short_below_min</text>
-<rect x="1100" y="908" width="5.334942308811213" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="908" width="6.870875534900046" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="906" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="917" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.25×</text>
-<rect x="1281" y="908" width="1.1772443886855548" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="917" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.38×</text>
+<rect x="1280.3881286907642" y="908" width="0.6118713092357226" height="7" rx="2" fill="#ab480c"/>
 <rect x="1281" y="906" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="917" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.03×</text>
+<text x="1444" y="917" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.99×</text>
 <text x="771" y="945" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">hold/neg_floor_div</text>
-<rect x="1097.706458247956" y="936" width="2.2935417520438977" height="7" rx="2" fill="#ab480c"/>
+<rect x="1100" y="936" width="2.366849753408232" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="934" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="945" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.93×</text>
-<rect x="1277.9698116272457" y="936" width="3.0301883727542664" height="7" rx="2" fill="#ab480c"/>
+<text x="1263" y="945" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.08×</text>
+<rect x="1281" y="936" width="5.68160929142411" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="934" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="945" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.90×</text>
+<text x="1444" y="945" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.28×</text>
 <rect x="760" y="953" width="702" height="28" rx="0" fill="white"/>
 <text x="771" y="973" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">hold/neg_noncontig_mask</text>
-<rect x="1099.4179505157742" y="964" width="0.5820494842258604" height="7" rx="2" fill="#ab480c"/>
+<rect x="1098.2741255525802" y="964" width="1.7258744474196592" height="7" rx="2" fill="#ab480c"/>
 <rect x="1100" y="962" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="973" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.99×</text>
-<rect x="1277.803143728046" y="964" width="3.1968562719539166" height="7" rx="2" fill="#ab480c"/>
+<text x="1263" y="973" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.95×</text>
+<rect x="1281" y="964" width="11.319735480299588" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="962" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="973" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.90×</text>
+<text x="1444" y="973" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.89×</text>
 <text x="771" y="1001" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">hold/neg_nonlinear_xx</text>
-<rect x="1099.3607872738514" y="992" width="0.6392127261486742" height="7" rx="2" fill="#ab480c"/>
+<rect x="1100" y="992" width="3.2842999430791133" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="990" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="1001" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.99×</text>
-<rect x="1281" y="992" width="5.883776340330987" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="1001" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.12×</text>
+<rect x="1281" y="992" width="3.3478964298028595" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="990" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="1001" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.29×</text>
+<text x="1444" y="1001" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.12×</text>
 <rect x="760" y="1009" width="702" height="28" rx="0" fill="white"/>
 <text x="771" y="1029" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">hold/neg_table_write</text>
-<rect x="1100" y="1020" width="4.686794193638057" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="1020" width="7.873419745971093" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="1018" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="1029" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.21×</text>
-<rect x="1281" y="1020" width="7.4769722113872294" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="1029" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.47×</text>
+<rect x="1281" y="1020" width="10.963762212157452" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="1018" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="1029" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.43×</text>
+<text x="1444" y="1029" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.84×</text>
 <text x="771" y="1057" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">hold/r1_commuted_rename</text>
-<rect x="1100" y="1048" width="29.377809714465293" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="1048" width="28.299111304432707" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="1046" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="1057" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">11.06×</text>
-<rect x="1281" y="1048" width="21.75630455458438" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="1057" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">9.80×</text>
+<rect x="1281" y="1048" width="21.0393987586844" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="1046" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="1057" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">4.87×</text>
+<text x="1444" y="1057" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">4.54×</text>
 <rect x="760" y="1065" width="702" height="28" rx="0" fill="white"/>
 <text x="771" y="1085" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">hold/r1_inv_expr_fold</text>
-<rect x="1100" y="1076" width="40.51561869848435" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="1076" width="39.503363669134735" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="1074" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="1085" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">42.79×</text>
-<rect x="1281" y="1076" width="40.833554495411946" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="1085" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">37.59×</text>
+<rect x="1281" y="1076" width="38.20464457032016" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="1074" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="1085" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">44.59×</text>
+<text x="1444" y="1085" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">31.89×</text>
 <text x="771" y="1113" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">hold/r1_multichunk_long</text>
-<rect x="1100" y="1104" width="40.77626849317439" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="1104" width="36.37160920707602" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="1102" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="1113" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">44.26×</text>
-<rect x="1281" y="1104" width="28.52279456317442" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="1113" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">25.37×</text>
+<rect x="1281" y="1104" width="23.389437488647673" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="1102" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="1113" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">10.05×</text>
+<text x="1444" y="1113" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">5.76×</text>
 <rect x="760" y="1121" width="702" height="28" rx="0" fill="white"/>
 <text x="771" y="1141" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">hold/r1_neg_stride_dyn</text>
-<rect x="1100" y="1132" width="20.533512161064568" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="1132" width="17.1799406273017" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="1130" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="1141" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">4.31×</text>
-<rect x="1281" y="1132" width="12.281638889845782" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="1141" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">3.13×</text>
+<rect x="1281" y="1132" width="10.769682494167917" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="1130" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="1141" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">2.05×</text>
+<text x="1444" y="1141" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.82×</text>
 <text x="771" y="1169" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">hold/r1_shift_temp</text>
-<rect x="1100" y="1160" width="32.371570739766256" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="1160" width="35.40313665276728" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="1158" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="1169" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">15.65×</text>
-<rect x="1281" y="1160" width="30.692002366543637" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="1169" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">22.53×</text>
+<rect x="1281" y="1160" width="32.986839547952115" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="1158" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="1169" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">12.86×</text>
+<text x="1444" y="1169" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">16.83×</text>
 <rect x="760" y="1177" width="702" height="28" rx="0" fill="white"/>
 <text x="771" y="1197" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">hold/r1_wrap_boundary</text>
-<rect x="1100" y="1188" width="18.959379010881662" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="1188" width="19.863504949085925" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="1186" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="1197" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">3.70×</text>
-<rect x="1281" y="1188" width="14.117825425664142" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="1197" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">4.04×</text>
+<rect x="1281" y="1188" width="10.193759735731458" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="1186" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="1197" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">2.38×</text>
+<text x="1444" y="1197" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.74×</text>
 <text x="771" y="1225" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">hold/r2_dyn_mask_mixed_fallback</text>
-<rect x="1100" y="1216" width="11.041118343442145" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="1216" width="10.913848869875606" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="1214" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="1225" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.85×</text>
-<rect x="1281" y="1216" width="4.1038225083755595" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="1225" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.84×</text>
+<rect x="1281" y="1216" width="9.920921682368292" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="1214" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="1225" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.17×</text>
+<text x="1444" y="1225" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.70×</text>
 <rect x="760" y="1233" width="702" height="28" rx="0" fill="white"/>
 <text x="771" y="1253" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">hold/r2_masked_intermediate</text>
-<rect x="1100" y="1244" width="37.73724418856459" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="1244" width="35.99775981375123" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="1242" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="1253" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">30.07×</text>
-<rect x="1281" y="1244" width="20.947025535198264" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="1253" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">24.23×</text>
+<rect x="1281" y="1244" width="19.703274136957717" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="1242" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="1253" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">4.49×</text>
+<text x="1444" y="1253" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">3.98×</text>
 <text x="771" y="1281" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">hold/r2_masked_sub_counter</text>
-<rect x="1100" y="1272" width="30.233808557526757" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="1272" width="33.51622707051982" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="1270" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="1281" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">12.20×</text>
-<rect x="1281" y="1272" width="18.020874990248608" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="1281" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">17.93×</text>
+<rect x="1281" y="1272" width="19.073309586395364" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="1270" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="1281" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">3.38×</text>
+<text x="1444" y="1281" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">3.74×</text>
 <rect x="760" y="1289" width="702" height="28" rx="0" fill="white"/>
 <text x="771" y="1309" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">hold/r2_neg_stride_dyn_coeff</text>
-<rect x="1100" y="1300" width="26.010477075709154" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="1300" width="26.65383674491305" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="1298" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="1309" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">7.61×</text>
-<rect x="1281" y="1300" width="14.338127345458453" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="1309" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">8.16×</text>
+<rect x="1281" y="1300" width="11.102977332526557" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="1298" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="1309" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">2.43×</text>
+<text x="1444" y="1309" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.86×</text>
 <text x="771" y="1337" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">hold/r2_odd_width_mask</text>
-<rect x="1100" y="1328" width="36.064479263254285" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="1328" width="34.92513071360193" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="1326" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="1337" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">24.43×</text>
-<rect x="1281" y="1328" width="19.615697213964445" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="1337" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">21.25×</text>
+<rect x="1281" y="1328" width="17.8753065144694" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="1326" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="1337" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">3.94×</text>
+<text x="1444" y="1337" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">3.34×</text>
 <rect x="760" y="1345" width="702" height="28" rx="0" fill="white"/>
 <text x="771" y="1365" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">hold/r2_unmasked_big</text>
-<rect x="1100" y="1356" width="35.120035436095336" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="1356" width="37.21585475637842" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="1354" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="1365" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">21.76×</text>
-<rect x="1281" y="1356" width="20.34263586071802" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="1365" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">28.17×</text>
+<rect x="1281" y="1356" width="9.974118474181715" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="1354" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="1365" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">4.23×</text>
+<text x="1444" y="1365" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.71×</text>
 <text x="771" y="1393" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/grace_bench_ai</text>
-<rect x="1100" y="1384" width="2.308648666867742" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="1384" width="2.6650016148485824" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="1382" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="1393" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.07×</text>
-<rect x="1281" y="1384" width="1.205018386100794" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="1393" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.09×</text>
+<rect x="1281" y="1384" width="4.464457278042559" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="1382" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="1393" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.03×</text>
+<text x="1444" y="1393" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.19×</text>
 <rect x="760" y="1401" width="702" height="28" rx="0" fill="white"/>
 <text x="771" y="1421" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/grace_binary_trees</text>
-<rect x="1100" y="1412" width="8.432167296719893" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="1412" width="9.49828538384966" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="1410" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="1421" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.53×</text>
-<rect x="1281" y="1412" width="8.178532864975999" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="1421" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.65×</text>
+<rect x="1281" y="1412" width="9.83707952399675" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="1410" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="1421" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.50×</text>
+<text x="1444" y="1421" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.69×</text>
 <text x="771" y="1449" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/grace_dijkstra</text>
-<rect x="1100" y="1440" width="1.4747779294394514" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="1440" width="0.7005693011710804" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="1438" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="1449" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.04×</text>
-<rect x="1279.378584912197" y="1440" width="1.6214150878030023" height="7" rx="2" fill="#ab480c"/>
+<text x="1263" y="1449" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.01×</text>
+<rect x="1280.5266736830447" y="1440" width="0.47332631695530125" height="7" rx="2" fill="#ab480c"/>
 <rect x="1281" y="1438" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="1449" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.96×</text>
+<text x="1444" y="1449" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.99×</text>
 <rect x="760" y="1457" width="702" height="28" rx="0" fill="white"/>
 <text x="771" y="1477" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/grace_fannkuch</text>
-<rect x="1100" y="1468" width="10.24789356182793" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="1468" width="10.22406448032491" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="1466" width="1" height="11" rx="0" fill="#acc0d4"/>
 <text x="1263" y="1477" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.74×</text>
-<rect x="1281" y="1468" width="11.725245337350325" height="7" rx="2" fill="#047662"/>
+<rect x="1281" y="1468" width="11.556980179197335" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="1466" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="1477" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.96×</text>
+<text x="1444" y="1477" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.93×</text>
 <text x="771" y="1505" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/grace_fft</text>
-<rect x="1100" y="1496" width="4.683997583413639" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="1496" width="5.046117614296729" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="1494" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="1505" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.21×</text>
-<rect x="1281" y="1496" width="2.982251049766302" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="1505" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.23×</text>
+<rect x="1281" y="1496" width="5.682465150371529" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="1494" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="1505" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.11×</text>
+<text x="1444" y="1505" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.28×</text>
 <rect x="760" y="1513" width="702" height="28" rx="0" fill="white"/>
 <text x="771" y="1533" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/grace_mandelbrot_4k</text>
-<rect x="1100" y="1524" width="23.51247276498009" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="1524" width="24.108817863980022" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="1522" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="1533" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">5.84×</text>
-<rect x="1281" y="1524" width="16.941982708732727" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="1533" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">6.21×</text>
+<rect x="1281" y="1524" width="14.48627847891661" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="1522" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="1533" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">3.06×</text>
+<text x="1444" y="1533" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">2.46×</text>
 <text x="771" y="1561" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/grace_matmul</text>
-<rect x="1100" y="1552" width="27.122402915838144" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="1552" width="27.26185431831051" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="1550" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="1561" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">8.60×</text>
-<rect x="1281" y="1552" width="26.165224379469812" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="1561" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">8.73×</text>
+<rect x="1281" y="1552" width="24.249232282746043" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="1550" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="1561" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">7.74×</text>
+<text x="1444" y="1561" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">6.31×</text>
 <rect x="760" y="1569" width="702" height="28" rx="0" fill="white"/>
 <text x="771" y="1589" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/grace_mergesort</text>
-<rect x="1100" y="1580" width="5.066655551774009" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="1580" width="4.012980434859283" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="1578" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="1589" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.23×</text>
-<rect x="1281" y="1580" width="10.1080501238897" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="1589" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.16×</text>
+<rect x="1281" y="1580" width="12.532244959107867" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="1578" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="1589" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.73×</text>
+<text x="1444" y="1589" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">2.09×</text>
 <text x="771" y="1617" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/grace_nqueens</text>
-<rect x="1100" y="1608" width="3.5763855935629634" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="1608" width="3.4318857775740605" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="1606" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="1617" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.14×</text>
-<rect x="1281" y="1608" width="3.857686812645078" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="1617" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.13×</text>
+<rect x="1281" y="1608" width="3.6384400278435693" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="1606" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="1617" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.15×</text>
+<text x="1444" y="1617" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.14×</text>
 <rect x="760" y="1625" width="702" height="28" rx="0" fill="white"/>
 <text x="771" y="1645" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/grace_raytrace</text>
-<rect x="1100" y="1636" width="19.657488888234916" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="1636" width="19.628494303188667" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="1634" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="1645" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">3.96×</text>
-<rect x="1281" y="1636" width="7.57387928461403" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="1645" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">3.95×</text>
+<rect x="1281" y="1636" width="10.663023888235749" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="1634" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="1645" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.44×</text>
+<text x="1444" y="1645" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.80×</text>
 <text x="771" y="1673" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/grace_tailcall</text>
-<rect x="1100" y="1664" width="3.9626322409706294" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="1664" width="47.93467844851409" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="1662" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="1673" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.16×</text>
-<rect x="1281" y="1664" width="3.4319488362093065" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="1673" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">115×</text>
+<rect x="1281" y="1664" width="45.14767375823419" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="1662" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="1673" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.13×</text>
+<text x="1444" y="1673" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">78.72×</text>
 <rect x="760" y="1681" width="702" height="28" rx="0" fill="white"/>
 <text x="771" y="1701" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/grace_vec_churn</text>
-<rect x="1100" y="1692" width="14.209474540998695" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="1692" width="14.902054460707937" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="1690" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="1701" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.40×</text>
-<rect x="1281" y="1692" width="20.766568738773046" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="1701" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.55×</text>
+<rect x="1281" y="1692" width="20.90884611278704" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="1690" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="1701" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">4.41×</text>
+<text x="1444" y="1701" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">4.48×</text>
 <text x="771" y="1729" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/grace_vm_dispatch</text>
-<rect x="1099.2502674768828" y="1720" width="0.7497325231171381" height="7" rx="2" fill="#ab480c"/>
+<rect x="1097.521446449339" y="1720" width="2.4785535506609344" height="7" rx="2" fill="#ab480c"/>
 <rect x="1100" y="1718" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="1729" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.99×</text>
-<rect x="1278.902001925375" y="1720" width="2.0979980746249893" height="7" rx="2" fill="#ab480c"/>
+<text x="1263" y="1729" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.93×</text>
+<rect x="1281" y="1720" width="2.286095451381912" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="1718" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="1729" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.94×</text>
+<text x="1444" y="1729" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.07×</text>
 <rect x="760" y="1737" width="702" height="28" rx="0" fill="white"/>
 <text x="771" y="1757" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/ichor_mandelbrot</text>
-<rect x="1100" y="1748" width="24.900388350130477" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="1748" width="25.208174686040145" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="1746" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="1757" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">6.76×</text>
-<rect x="1281" y="1748" width="17.382463205152533" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="1757" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">6.98×</text>
+<rect x="1281" y="1748" width="16.71772978803117" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="1746" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="1757" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">3.19×</text>
+<text x="1444" y="1757" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">3.00×</text>
 <text x="771" y="1785" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/ichor_sum_proved</text>
-<rect x="1100" y="1776" width="18.99712239031926" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="1776" width="19.1333948430405" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="1774" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="1785" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">3.71×</text>
-<rect x="1281" y="1776" width="21.355408588455305" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="1785" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">3.76×</text>
+<rect x="1281" y="1776" width="24.012195568530462" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="1774" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="1785" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">4.68×</text>
+<text x="1444" y="1785" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">6.15×</text>
 <rect x="760" y="1793" width="702" height="28" rx="0" fill="white"/>
 <text x="771" y="1813" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/shared_collatz</text>
-<rect x="1100" y="1804" width="6.779377164107148" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="1804" width="5.225251946481558" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="1802" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="1813" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.37×</text>
-<rect x="1281" y="1804" width="3.2683514319381914" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="1813" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.24×</text>
+<rect x="1281" y="1804" width="4.552606633807657" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="1802" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="1813" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.12×</text>
+<text x="1444" y="1813" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.20×</text>
 <text x="771" y="1841" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/shared_nbody</text>
-<rect x="1100" y="1832" width="0.18855433826825113" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="1832" width="19.51660735078747" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="1830" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="1841" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.00×</text>
-<rect x="1281" y="1832" width="2.6616128651070405" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="1841" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">3.90×</text>
+<rect x="1281" y="1832" width="0.3055256885746872" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="1830" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="1841" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.09×</text>
+<text x="1444" y="1841" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.00×</text>
 <rect x="760" y="1849" width="702" height="28" rx="0" fill="white"/>
 <text x="771" y="1869" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/shared_quicksort</text>
-<rect x="1100" y="1860" width="14.237576025440681" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="1860" width="13.510248112959507" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="1858" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="1869" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.41×</text>
-<rect x="1281" y="1860" width="9.972710971617325" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="1869" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.26×</text>
+<rect x="1281" y="1860" width="16.476998961980698" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="1858" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="1869" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.71×</text>
+<text x="1444" y="1869" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">2.93×</text>
 <text x="771" y="1897" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/shared_sieve</text>
-<rect x="1100" y="1888" width="18.217557726364987" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="1888" width="19.570075444067452" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="1886" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="1897" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">3.45×</text>
-<rect x="1281" y="1888" width="20.75750686734455" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="1897" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">3.92×</text>
+<rect x="1281" y="1888" width="21.03181193525712" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="1886" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="1897" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">4.41×</text>
+<text x="1444" y="1897" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">4.53×</text>
 <rect x="760" y="1905" width="702" height="28" rx="0" fill="white"/>
 <text x="771" y="1925" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/shared_spectral_norm</text>
-<rect x="1100" y="1916" width="33.352797578717976" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="1916" width="34.18218201751206" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="1914" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="1925" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">17.58×</text>
-<rect x="1281" y="1916" width="30.996274408428164" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="1925" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">19.42×</text>
+<rect x="1281" y="1916" width="30.89952714992338" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="1914" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="1925" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">13.32×</text>
+<text x="1444" y="1925" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">13.18×</text>
 <text x="771" y="1953" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/shared_tail_lcg</text>
-<rect x="1100" y="1944" width="0.7565762529680593" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="1944" width="48.510876452183474" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="1942" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="1953" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.02×</text>
-<rect x="1281" y="1944" width="1.34253255114905" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="1953" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">124×</text>
+<rect x="1281" y="1944" width="46.46435848369857" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="1942" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="1953" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.03×</text>
+<text x="1444" y="1953" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">94.04×</text>
 <rect x="760" y="1961" width="702" height="28" rx="0" fill="white"/>
 <text x="771" y="1981" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/shared_vec_sum</text>
-<rect x="1100" y="1972" width="29.467018927219023" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="1972" width="29.9274474181407" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="1970" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="1981" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">11.18×</text>
-<rect x="1281" y="1972" width="32.12252021986894" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="1981" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">11.78×</text>
+<rect x="1281" y="1972" width="33.476901553228714" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="1970" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="1981" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">15.20×</text>
+<text x="1444" y="1981" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">17.85×</text>
 <text x="771" y="2009" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/std_grace_aes_gcm</text>
-<rect x="1100" y="2000" width="6.043216112362602" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="2000" width="6.548477736331096" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="1998" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="2009" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.31×</text>
-<rect x="1281" y="2000" width="4.206019477956665" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="2009" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.35×</text>
+<rect x="1281" y="2000" width="3.4848962762907014" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="1998" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="2009" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.18×</text>
+<text x="1444" y="2009" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.13×</text>
 <rect x="760" y="2017" width="702" height="28" rx="0" fill="white"/>
 <text x="771" y="2037" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/std_grace_crc32</text>
-<rect x="1100" y="2028" width="16.20835545394366" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="2028" width="16.04433626125186" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="2026" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="2037" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.86×</text>
-<rect x="1281" y="2028" width="25.391649988152594" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="2037" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.82×</text>
+<rect x="1281" y="2028" width="25.70646410969274" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="2026" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="2037" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">7.12×</text>
+<text x="1444" y="2037" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">7.37×</text>
 <text x="771" y="2065" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/std_grace_gzip</text>
-<rect x="1100" y="2056" width="6.7873917955184595" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="2056" width="6.638948279514318" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="2054" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="2065" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.37×</text>
-<rect x="1281" y="2056" width="5.965204171295694" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="2065" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.36×</text>
+<rect x="1281" y="2056" width="1.814407276130841" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="2054" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="2065" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.30×</text>
+<text x="1444" y="2065" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.05×</text>
 <rect x="760" y="2073" width="702" height="28" rx="0" fill="white"/>
 <text x="771" y="2093" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/std_grace_hex</text>
-<rect x="1100" y="2084" width="6.160022401379511" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="2084" width="6.65429861698321" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="2082" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="2093" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.32×</text>
-<rect x="1281" y="2084" width="7.510896429843341" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="2093" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.36×</text>
+<rect x="1281" y="2084" width="5.720948009855541" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="2082" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="2093" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.44×</text>
+<text x="1444" y="2093" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.28×</text>
 <text x="771" y="2121" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/std_grace_sha512</text>
-<rect x="1100" y="2112" width="4.24975727223555" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="2112" width="4.121958438911619" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="2110" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="2121" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.18×</text>
-<rect x="1271.4099598422988" y="2112" width="9.590040157701115" height="7" rx="2" fill="#ab480c"/>
+<text x="1263" y="2121" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.17×</text>
+<rect x="1271.1072938050515" y="2112" width="9.892706194948513" height="7" rx="2" fill="#ab480c"/>
 <rect x="1281" y="2110" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="2121" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.60×</text>
+<text x="1444" y="2121" text-anchor="end" font-weight="600" font-size="18" fill="#ab480c" style="font-variant-numeric:tabular-nums">0.59×</text>
 <rect x="760" y="2129" width="702" height="28" rx="0" fill="white"/>
 <text x="771" y="2149" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/std_grace_sort</text>
-<rect x="1100" y="2140" width="1.6585268588260937" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="2140" width="1.0644331548812649" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="2138" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="2149" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.05×</text>
-<rect x="1281" y="2140" width="6.083060604660088" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="2149" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.02×</text>
+<rect x="1281" y="2140" width="6.761226157824504" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="2138" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="2149" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.31×</text>
+<text x="1444" y="2149" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.37×</text>
 <text x="771" y="2177" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/std_grace_toml</text>
-<rect x="1100" y="2168" width="15.177213446209144" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="2168" width="16.04262011987305" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="2166" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="2177" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.61×</text>
-<rect x="1281" y="2168" width="13.37432751854367" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="2177" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.82×</text>
+<rect x="1281" y="2168" width="15.594930381751189" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="2166" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="2177" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">2.24×</text>
+<text x="1444" y="2177" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">2.71×</text>
 <rect x="760" y="2185" width="702" height="28" rx="0" fill="white"/>
 <text x="771" y="2205" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/std_ichor_json_strict</text>
-<rect x="1100" y="2196" width="18.469664703523165" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="2196" width="18.626473049850148" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="2194" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="2205" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">3.53×</text>
-<rect x="1281" y="2196" width="15.730558010949157" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="2205" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">3.58×</text>
+<rect x="1281" y="2196" width="15.24172739179545" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="2194" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="2205" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">2.74×</text>
+<text x="1444" y="2205" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">2.63×</text>
 <text x="771" y="2233" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/std_ichor_sort</text>
-<rect x="1100" y="2224" width="20.680401350622216" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="2224" width="20.494799601788625" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="2222" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="2233" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">4.38×</text>
-<rect x="1281" y="2224" width="20.72438949399929" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="2233" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">4.30×</text>
+<rect x="1281" y="2224" width="21.2993652623906" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="2222" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="2233" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">4.40×</text>
+<text x="1444" y="2233" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">4.65×</text>
 <rect x="760" y="2241" width="702" height="28" rx="0" fill="white"/>
 <text x="771" y="2261" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/std_shared_base64</text>
-<rect x="1100" y="2252" width="6.738398901631101" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="2252" width="5.643867468828976" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="2250" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="2261" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.36×</text>
-<rect x="1281" y="2252" width="6.947298793595287" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="2261" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.28×</text>
+<rect x="1281" y="2252" width="6.470398713555465" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="2250" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="2261" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.38×</text>
+<text x="1444" y="2261" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.34×</text>
 <text x="771" y="2289" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/std_shared_crc32c</text>
-<rect x="1100" y="2280" width="7.000831953691307" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="2280" width="7.630596363307358" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="2278" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="2289" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.39×</text>
-<rect x="1281" y="2280" width="10.592089369958742" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="2289" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.45×</text>
+<rect x="1281" y="2280" width="11.411827275371913" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="2278" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="2289" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.79×</text>
+<text x="1444" y="2289" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.91×</text>
 <rect x="760" y="2297" width="702" height="28" rx="0" fill="white"/>
 <text x="771" y="2317" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/std_shared_heap</text>
-<rect x="1100" y="2308" width="14.876163209137612" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="2308" width="15.364158160557817" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="2306" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="2317" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.55×</text>
-<rect x="1281" y="2308" width="14.638992704181483" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="2317" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.66×</text>
+<rect x="1281" y="2308" width="13.707464932676137" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="2306" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="2317" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">2.49×</text>
+<text x="1444" y="2317" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">2.30×</text>
 <text x="771" y="2345" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/std_shared_json</text>
-<rect x="1100" y="2336" width="26.38657024250668" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="2336" width="26.144213614908878" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="2334" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="2345" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">7.93×</text>
-<rect x="1281" y="2336" width="25.85116327743812" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="2345" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">7.72×</text>
+<rect x="1281" y="2336" width="27.22064633589458" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="2334" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="2345" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">7.48×</text>
+<text x="1444" y="2345" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">8.69×</text>
 <rect x="760" y="2353" width="702" height="28" rx="0" fill="white"/>
 <text x="771" y="2373" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/std_shared_mapint</text>
-<rect x="1100" y="2364" width="4.9590495939664425" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="2364" width="4.982912788868372" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="2362" width="1" height="11" rx="0" fill="#acc0d4"/>
 <text x="1263" y="2373" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.23×</text>
-<rect x="1281" y="2364" width="5.488216289000455" height="7" rx="2" fill="#047662"/>
+<rect x="1281" y="2364" width="8.861294783053532" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="2362" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="2373" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.26×</text>
+<text x="1444" y="2373" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.58×</text>
 <text x="771" y="2401" text-anchor="start" font-weight="400" font-size="17" fill="#162b43" style="font-variant-numeric:tabular-nums">IG/std_shared_sha256</text>
-<rect x="1100" y="2392" width="5.375163714027064" height="7" rx="2" fill="#1e60be"/>
+<rect x="1100" y="2392" width="5.18506862886723" height="7" rx="2" fill="#1e60be"/>
 <rect x="1100" y="2390" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1263" y="2401" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.26×</text>
-<rect x="1281" y="2392" width="5.791706814085574" height="7" rx="2" fill="#047662"/>
+<text x="1263" y="2401" text-anchor="end" font-weight="600" font-size="18" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.24×</text>
+<rect x="1281" y="2392" width="9.198155061599795" height="7" rx="2" fill="#047662"/>
 <rect x="1281" y="2390" width="1" height="11" rx="0" fill="#acc0d4"/>
-<text x="1444" y="2401" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.29×</text>
+<text x="1444" y="2401" text-anchor="end" font-weight="600" font-size="18" fill="#047662" style="font-variant-numeric:tabular-nums">1.61×</text>
 <rect x="38" y="2427" width="1424" height="1" rx="0" fill="#9cacbb"/>
 <text x="44" y="2460" text-anchor="start" font-weight="400" font-size="19" fill="#526579" style="font-variant-numeric:tabular-nums">UP-32 includes chunk execution. Remaining 108 use two warm-ups. Pair + Extra includes algorithmic shortcuts and very short timings.</text>
-<text x="44" y="2496" text-anchor="start" font-weight="400" font-size="19" fill="#526579" style="font-variant-numeric:tabular-nums">IG = Lua ports only.  Bars compress large ratios.  Windows 6 / 4 trials   •   QEMU 3 trials   •   PUC Lua 5.5.1 output checks</text>
+<text x="44" y="2496" text-anchor="start" font-weight="400" font-size="19" fill="#526579" style="font-variant-numeric:tabular-nums">IG = Lua ports only.  Bars compress large ratios.  Windows 4 trials   •   QEMU 3 trials   •   PUC Lua 5.5.1 output checks</text>
 </svg>
