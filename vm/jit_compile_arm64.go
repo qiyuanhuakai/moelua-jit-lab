@@ -6832,8 +6832,14 @@ func (c *a64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, sc *ir.SelfCall
 		return false
 	}
 	if plan.kind == leafPlanBoolAndGetter || plan.kind == leafPlanLinkedWalk ||
-		plan.kind == leafPlanCallCmp3 || plan.kind == leafPlanCallArith2 || plan.kind == leafPlanCallFieldGet {
+		plan.kind == leafPlanCallCmp3 || plan.kind == leafPlanCallArith2 || plan.kind == leafPlanCallFieldGet ||
+		plan.kind == leafPlanSelfFieldBool || plan.kind == leafPlanSelfFieldCmp {
 		if cArg != 2 {
+			return false
+		}
+	}
+	if plan.kind == leafPlanSelfFieldSet {
+		if cArg != 1 && cArg != 2 {
 			return false
 		}
 	}
@@ -6984,6 +6990,230 @@ func (c *a64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, sc *ir.SelfCall
 		}
 		c.storeReg(a, arm64.X0, arm64.X1)
 		c.a.B(c.pcLabels[ipc+1])
+		c.deferred = append(c.deferred, func() {
+			c.a.Bind(lRestore)
+			c.loadReg(a, arm64.X5, arm64.X6)
+			c.emitResolveSmall(arm64.X5, arm64.X7, arm64.X8)
+			c.a.LDRW(arm64.X8, arm64.X7, jitClProtoIdx)
+			c.a.B(lNormal)
+		})
+		c.a.Bind(lNormal)
+		return true
+	}
+
+	if plan.kind == leafPlanSelfFieldCmp {
+		c.a.MOVImm32(arm64.X3, uint32(plan.cmpF1.Slot))
+		c.emitTableSlotAddr(arm64.X2, arm64.X3, arm64.X4, arm64.X5)
+		c.a.LDP(arm64.X6, arm64.X7, arm64.X4, 0)
+		c.a.CBNZ(arm64.X7, lRestore)
+
+		c.a.MOVImm32(arm64.X3, uint32(plan.cmpF2.Slot))
+		c.emitTableSlotAddr(arm64.X2, arm64.X3, arm64.X4, arm64.X5)
+		c.a.LDP(arm64.X8, arm64.X7, arm64.X4, 0)
+		c.a.CBNZ(arm64.X7, lRestore)
+
+		c.a.CMP(arm64.X6, arm64.X8)
+		var cond arm64.Cond
+		switch plan.cmpOp {
+		case bytecode.OP_EQ:
+			cond = arm64.EQ
+		case bytecode.OP_LT:
+			cond = arm64.LT
+		case bytecode.OP_LE:
+			cond = arm64.LE
+		}
+		if plan.cmpInvert {
+			switch cond {
+			case arm64.EQ:
+				cond = arm64.NE
+			case arm64.LT:
+				cond = arm64.GE
+			case arm64.LE:
+				cond = arm64.GT
+			}
+		}
+		c.a.MOVZ(arm64.X4, uint16(tagFalse), 0)
+		c.a.MOVZ(arm64.X5, uint16(tagTrue), 0)
+		c.a.CSEL(arm64.X4, arm64.X5, arm64.X4, cond)
+		c.storeReg(a, arm64.XZR, arm64.X4)
+		c.a.B(c.pcLabels[ipc+1])
+		c.deferred = append(c.deferred, func() {
+			c.a.Bind(lRestore)
+			c.loadReg(a, arm64.X5, arm64.X6)
+			c.emitResolveSmall(arm64.X5, arm64.X7, arm64.X8)
+			c.a.LDRW(arm64.X8, arm64.X7, jitClProtoIdx)
+			c.a.B(lNormal)
+		})
+		c.a.Bind(lNormal)
+		return true
+	}
+
+	if plan.kind == leafPlanSelfFieldSet {
+		c.a.LDRB(arm64.X3, arm64.X2, jitTblFlags)
+		c.branchBitSet(arm64.X3, jitTblFlagIsProtoBit, lRestore)
+		checkedBlack := false
+		for _, sop := range plan.setOps {
+			if !sop.noMeta {
+				lSlotOK := c.a.NewLabel()
+				c.a.MOVImm32(arm64.X3, uint32(sop.slot))
+				c.emitTableSlotAddr(arm64.X2, arm64.X3, arm64.X4, arm64.X5)
+				c.a.LDR(arm64.X6, arm64.X4, jitValTag)
+				c.a.CMPImm(arm64.X6, uint32(tagNil))
+				c.a.BCond(arm64.NE, lSlotOK)
+				if !sop.ownNilSafe {
+					c.a.B(lRestore)
+				} else {
+					c.a.MOVImm64(arm64.X4, sop.protoEpoch)
+					c.a.LDR(arm64.X5, a64Ctx, jitCtxProtoEpoch)
+					c.a.CMP(arm64.X4, arm64.X5)
+					c.a.BCond(arm64.NE, lRestore)
+				}
+				c.a.Bind(lSlotOK)
+			}
+			if sop.isParam {
+				lBarOK := c.a.NewLabel()
+				c.loadReg(a+1+int(sop.paramIdx), arm64.X6, arm64.X7)
+				c.a.SUBImm(arm64.X8, arm64.X7, uint32(tagFirstGC))
+				c.a.CMPImm(arm64.X8, uint32(tagLastGC-tagFirstGC))
+				c.a.BCond(arm64.HI, lBarOK)
+				if !checkedBlack {
+					checkedBlack = true
+					c.a.LDRB(arm64.X8, arm64.X2, jitTblMark)
+					c.branchBitSet(arm64.X8, jitMarkBlackBit, lRestore)
+				}
+				c.a.Bind(lBarOK)
+			}
+		}
+		for _, sop := range plan.setOps {
+			c.a.MOVImm32(arm64.X3, uint32(sop.slot))
+			c.emitTableSlotAddr(arm64.X2, arm64.X3, arm64.X4, arm64.X5)
+			if sop.isParam {
+				c.loadReg(a+1+int(sop.paramIdx), arm64.X6, arm64.X7)
+				c.a.STP(arm64.X6, arm64.X7, arm64.X4, 0)
+			} else {
+				c.a.MOVImm64(arm64.X6, sop.constBits)
+				c.a.MOVZ(arm64.X7, uint16(sop.constTag), 0)
+				c.a.STP(arm64.X6, arm64.X7, arm64.X4, 0)
+			}
+		}
+		if cArg == 2 {
+			if plan.setReturnSelf {
+				c.storeReg(a, arm64.X0, arm64.X1)
+			} else {
+				c.a.MOVZ(arm64.X4, uint16(tagNil), 0)
+				c.storeReg(a, arm64.XZR, arm64.X4)
+			}
+		}
+		c.a.B(c.pcLabels[ipc+1])
+		c.deferred = append(c.deferred, func() {
+			c.a.Bind(lRestore)
+			c.loadReg(a, arm64.X5, arm64.X6)
+			c.emitResolveSmall(arm64.X5, arm64.X7, arm64.X8)
+			c.a.LDRW(arm64.X8, arm64.X7, jitClProtoIdx)
+			c.a.B(lNormal)
+		})
+		c.a.Bind(lNormal)
+		return true
+	}
+
+	if plan.kind == leafPlanSelfFieldBool {
+		mcode := sc.MethodProto.Code
+		lbls := make([]arm64.Label, len(mcode))
+		for i := range lbls {
+			lbls[i] = c.a.NewLabel()
+		}
+		// Use STR/LDR (not LDP/STP) so offsets above 504 never overflow AArch64 pair immediates.
+		c.a.STR(arm64.X0, a64Ctx, jitCtxOptSpill+0)
+		c.a.STR(arm64.X1, a64Ctx, jitCtxOptSpill+8)
+		spillBits := func(r int) int32 { return jitCtxOptSpill + int32(r*16) }
+		spillTag := func(r int) int32 { return jitCtxOptSpill + int32(r*16+8) }
+		for mpc, mw := range mcode {
+			c.a.Bind(lbls[mpc])
+			switch mw.Op() {
+			case bytecode.OP_GETFIELD:
+				ff := plan.boolFields[mpc]
+				c.a.MOVImm32(arm64.X3, uint32(ff.Slot))
+				c.emitTableSlotAddr(arm64.X2, arm64.X3, arm64.X4, arm64.X5)
+				c.a.LDP(arm64.X0, arm64.X1, arm64.X4, 0)
+				if !ff.NoMeta {
+					lOK := c.a.NewLabel()
+					c.a.CMPImm(arm64.X1, uint32(tagNil))
+					c.a.BCond(arm64.NE, lOK)
+					if !ff.OwnNilSafe {
+						c.a.B(lRestore)
+					} else {
+						c.a.MOVImm64(arm64.X4, ff.ProtoEpoch)
+						c.a.LDR(arm64.X5, a64Ctx, jitCtxProtoEpoch)
+						c.a.CMP(arm64.X4, arm64.X5)
+						c.a.BCond(arm64.NE, lRestore)
+					}
+					c.a.Bind(lOK)
+				}
+				c.a.STR(arm64.X0, a64Ctx, spillBits(mw.A()))
+				c.a.STR(arm64.X1, a64Ctx, spillTag(mw.A()))
+			case bytecode.OP_NOT:
+				c.a.LDR(arm64.X0, a64Ctx, spillTag(mw.B()))
+				c.a.SUBImm(arm64.X0, arm64.X0, uint32(tagNil))
+				c.a.CMPImm(arm64.X0, 1)
+				c.a.MOVZ(arm64.X4, uint16(tagFalse), 0)
+				c.a.MOVZ(arm64.X5, uint16(tagTrue), 0)
+				c.a.CSEL(arm64.X4, arm64.X5, arm64.X4, arm64.LS)
+				c.a.STR(arm64.XZR, a64Ctx, spillBits(mw.A()))
+				c.a.STR(arm64.X4, a64Ctx, spillTag(mw.A()))
+			case bytecode.OP_MOVE:
+				c.a.LDR(arm64.X0, a64Ctx, spillBits(mw.B()))
+				c.a.LDR(arm64.X1, a64Ctx, spillTag(mw.B()))
+				c.a.STR(arm64.X0, a64Ctx, spillBits(mw.A()))
+				c.a.STR(arm64.X1, a64Ctx, spillTag(mw.A()))
+			case bytecode.OP_LOADTRUE:
+				c.a.MOVZ(arm64.X4, uint16(tagTrue), 0)
+				c.a.STR(arm64.XZR, a64Ctx, spillBits(mw.A()))
+				c.a.STR(arm64.X4, a64Ctx, spillTag(mw.A()))
+			case bytecode.OP_LOADFALSE:
+				c.a.MOVZ(arm64.X4, uint16(tagFalse), 0)
+				c.a.STR(arm64.XZR, a64Ctx, spillBits(mw.A()))
+				c.a.STR(arm64.X4, a64Ctx, spillTag(mw.A()))
+			case bytecode.OP_LOADNIL:
+				c.a.MOVZ(arm64.X4, uint16(tagNil), 0)
+				c.a.STR(arm64.XZR, a64Ctx, spillBits(mw.A()))
+				c.a.STR(arm64.X4, a64Ctx, spillTag(mw.A()))
+			case bytecode.OP_LFALSESKIP:
+				c.a.MOVZ(arm64.X4, uint16(tagFalse), 0)
+				c.a.STR(arm64.XZR, a64Ctx, spillBits(mw.A()))
+				c.a.STR(arm64.X4, a64Ctx, spillTag(mw.A()))
+				c.a.B(lbls[mpc+2])
+			case bytecode.OP_TEST:
+				c.a.LDR(arm64.X0, a64Ctx, spillTag(mw.A()))
+				c.a.SUBImm(arm64.X0, arm64.X0, uint32(tagNil))
+				c.a.CMPImm(arm64.X0, 1)
+				if mw.K() {
+					// Lua OP_TEST: skip JMP when IsFalsy() == K (LS => falsy when K=true)
+					c.a.BCond(arm64.LS, lbls[mpc+2])
+				} else {
+					c.a.BCond(arm64.HI, lbls[mpc+2])
+				}
+			case bytecode.OP_TESTSET:
+				c.a.LDR(arm64.X0, a64Ctx, spillTag(mw.B()))
+				c.a.SUBImm(arm64.X0, arm64.X0, uint32(tagNil))
+				c.a.CMPImm(arm64.X0, 1)
+				if mw.K() {
+					c.a.BCond(arm64.LS, lbls[mpc+2])
+				} else {
+					c.a.BCond(arm64.HI, lbls[mpc+2])
+				}
+				c.a.LDR(arm64.X0, a64Ctx, spillBits(mw.B()))
+				c.a.LDR(arm64.X1, a64Ctx, spillTag(mw.B()))
+				c.a.STR(arm64.X0, a64Ctx, spillBits(mw.A()))
+				c.a.STR(arm64.X1, a64Ctx, spillTag(mw.A()))
+			case bytecode.OP_JMP:
+				c.a.B(lbls[mpc+1+mw.SJ()])
+			case bytecode.OP_RETURN1:
+				c.a.LDR(arm64.X0, a64Ctx, spillBits(mw.A()))
+				c.a.LDR(arm64.X1, a64Ctx, spillTag(mw.A()))
+				c.storeReg(a, arm64.X0, arm64.X1)
+				c.a.B(c.pcLabels[ipc+1])
+			}
+		}
 		c.deferred = append(c.deferred, func() {
 			c.a.Bind(lRestore)
 			c.loadReg(a, arm64.X5, arm64.X6)

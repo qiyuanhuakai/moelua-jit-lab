@@ -1383,6 +1383,55 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 		var cfICs map[int]ir.FieldFeedback
 		tsh := arena.AsSmall[Shape](s.arena, targetShape)
 		for cpc, cw := range cbp.proto.Code {
+			if cw.Op() == bytecode.OP_SETFIELD {
+				if cw.A() != 0 {
+					continue
+				}
+				matchSlot := int32(-1)
+				noMeta := sampleTbl != nil && sampleTbl.metaRef == arena.NullRef
+				ownNilSafe := noMeta
+				if cpc < len(cbp.icSlots) && cbp.icSlots[cpc] >= 0 && int(cbp.icSlots[cpc]) < len(cbp.ic) {
+					cic := &cbp.ic[cbp.icSlots[cpc]]
+					if cic.kind == icOwnSlot && cic.shapeRef == targetShape && cic.slot >= 0 {
+						matchSlot = cic.slot
+						noMeta = cic.noMeta
+						ownNilSafe = cic.noMeta || (cic.protoAbsent && cic.epoch == s.protoEpoch)
+					} else if cic.polyRef != arena.NullRef {
+						poly := (*[4]polyEntry)(s.arena.PtrSmall(cic.polyRef))
+						for pi := range int(cic.polyCount) {
+							pe := &poly[pi]
+							if pe.kind == icOwnSlot && pe.shapeRef == targetShape && pe.slot >= 0 {
+								matchSlot = pe.slot
+								noMeta = pe.noMeta
+								ownNilSafe = pe.noMeta || (pe.protoAbsent && pe.epoch == s.protoEpoch)
+								break
+							}
+						}
+					}
+				}
+				if matchSlot < 0 && cbp.consts != nil {
+					kIdx := cw.B()
+					if kIdx >= 0 && kIdx < len(cbp.consts) && cbp.consts[kIdx].IsString() {
+						if key := s.asString(cbp.consts[kIdx]); key != nil && key.IsShort() {
+							matchSlot = tsh.lookup(s, key)
+						}
+					}
+				}
+				if matchSlot < 0 {
+					continue
+				}
+				if cfICs == nil {
+					cfICs = make(map[int]ir.FieldFeedback, 4)
+				}
+				cfICs[cpc] = ir.FieldFeedback{
+					ShapeRef:   uint32(targetShape),
+					Slot:       uint16(matchSlot),
+					ProtoEpoch: s.protoEpoch,
+					NoMeta:     noMeta,
+					OwnNilSafe: ownNilSafe,
+				}
+				continue
+			}
 			if cw.Op() != bytecode.OP_GETFIELD {
 				continue
 			}
@@ -1471,9 +1520,31 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 			if cfICs == nil {
 				cfICs = make(map[int]ir.FieldFeedback, 4)
 			}
+			noMeta := sampleTbl != nil && sampleTbl.metaRef == arena.NullRef
+			ownNilSafe := noMeta
+			if !noMeta && cpc < len(cbp.icSlots) && cbp.icSlots[cpc] >= 0 && int(cbp.icSlots[cpc]) < len(cbp.ic) {
+				cic := &cbp.ic[cbp.icSlots[cpc]]
+				if cic.kind == icOwnSlot && cic.shapeRef == targetShape && cic.slot == matchSlot {
+					noMeta = cic.noMeta
+					ownNilSafe = cic.noMeta || (cic.protoAbsent && cic.epoch == s.protoEpoch)
+				} else if cic.polyRef != arena.NullRef {
+					poly := (*[4]polyEntry)(s.arena.PtrSmall(cic.polyRef))
+					for pi := range int(cic.polyCount) {
+						pe := &poly[pi]
+						if pe.kind == icOwnSlot && pe.shapeRef == targetShape && pe.slot == matchSlot {
+							noMeta = pe.noMeta
+							ownNilSafe = pe.noMeta || (pe.protoAbsent && pe.epoch == s.protoEpoch)
+							break
+						}
+					}
+				}
+			}
 			cff := ir.FieldFeedback{
-				ShapeRef: uint32(targetShape),
-				Slot:     uint16(matchSlot),
+				ShapeRef:   uint32(targetShape),
+				Slot:       uint16(matchSlot),
+				ProtoEpoch: s.protoEpoch,
+				NoMeta:     noMeta,
+				OwnNilSafe: ownNilSafe,
 			}
 			if sampleTbl != nil && int(matchSlot) < int(sampleTbl.slotsLen) {
 				rv := *sampleTbl.slotPtr(s.arena, int(matchSlot))

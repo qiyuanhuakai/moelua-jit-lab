@@ -3,6 +3,8 @@
 package vm
 
 import (
+	"math"
+
 	"github.com/yuchanns/moelua/bytecode"
 	"github.com/yuchanns/moelua/internal/jit/ir"
 )
@@ -17,7 +19,21 @@ const (
 	leafPlanCallCmp3
 	leafPlanCallArith2
 	leafPlanCallFieldGet
+	leafPlanSelfFieldBool
+	leafPlanSelfFieldCmp
+	leafPlanSelfFieldSet
 )
+
+type leafFieldSetOp struct {
+	slot       uint16
+	noMeta     bool
+	ownNilSafe bool
+	protoEpoch uint64
+	isParam    bool
+	paramIdx   uint8 // 1..numParams-1 when isParam
+	constBits  uint64
+	constTag   uint64
+}
 
 type leafExprKind uint8
 
@@ -91,6 +107,19 @@ type baselineLeafPlan struct {
 	getFieldNoMeta bool
 	getFieldAbsent bool
 	getFieldEpoch  uint64
+
+	// For leafPlanSelfFieldBool (forward-only DAG of own-slot GETFIELD + bool/test ops)
+	boolFields map[int]ir.FieldFeedback
+
+	// For leafPlanSelfFieldCmp (`return self.a <EQ|LT|LE> self.b`)
+	cmpOp     bytecode.OpCode
+	cmpInvert bool
+	cmpF1     ir.FieldFeedback
+	cmpF2     ir.FieldFeedback
+
+	// For leafPlanSelfFieldSet (`self.f1 = v1; ...; [return self]`)
+	setOps        []leafFieldSetOp
+	setReturnSelf bool
 }
 
 // analyzeBaselineLeafMethod symbolically verifies a 0-upvalue leaf method prototype
@@ -113,6 +142,15 @@ func analyzeBaselineLeafMethod(sc *ir.SelfCall) *baselineLeafPlan {
 		return nil
 	}
 	if plan := matchCallFieldGet(sc); plan != nil {
+		return plan
+	}
+	if plan := matchSelfFieldCmp(sc); plan != nil {
+		return plan
+	}
+	if plan := matchSelfFieldSet(sc); plan != nil {
+		return plan
+	}
+	if plan := matchSelfFieldBool(sc); plan != nil {
 		return plan
 	}
 	if sc.NumParams < 2 {
@@ -258,6 +296,276 @@ func matchCallFieldGet(sc *ir.SelfCall) *baselineLeafPlan {
 		getFieldNoMeta: ff.NoMeta,
 		getFieldAbsent: ff.OwnNilSafe,
 		getFieldEpoch:  ff.ProtoEpoch,
+	}
+}
+
+func matchSelfFieldCmp(sc *ir.SelfCall) *baselineLeafPlan {
+	if sc.NumParams != 1 {
+		return nil
+	}
+	code := sc.MethodProto.Code
+	// GETFIELD r1, 0, k1; GETFIELD r2, 0, k2; EQ|LT|LE r1, r2, k; JMP +1; LOADFALSE/LOADTRUE; LOADTRUE/LOADFALSE; RETURN1 r
+	if len(code) != 7 && len(code) != 8 {
+		return nil
+	}
+	w0, w1, w2, w3, w4, w5, w6 := code[0], code[1], code[2], code[3], code[4], code[5], code[6]
+	if w0.Op() != bytecode.OP_GETFIELD || w0.B() != 0 || w0.A() == 0 {
+		return nil
+	}
+	if w1.Op() != bytecode.OP_GETFIELD || w1.B() != 0 || w1.A() == 0 || w1.A() == w0.A() {
+		return nil
+	}
+	op := w2.Op()
+	if op != bytecode.OP_EQ && op != bytecode.OP_LT && op != bytecode.OP_LE {
+		return nil
+	}
+	if w2.A() != w0.A() || w2.B() != w1.A() {
+		return nil
+	}
+	if w3.Op() != bytecode.OP_JMP || (3+1+w3.SJ()) != 5 {
+		return nil
+	}
+	if w6.Op() != bytecode.OP_RETURN1 || w6.A() != w4.A() || w4.A() != w5.A() {
+		return nil
+	}
+	var invert bool
+	if w4.Op() == bytecode.OP_LFALSESKIP && w5.Op() == bytecode.OP_LOADTRUE {
+		invert = !w2.K()
+	} else if w4.Op() == bytecode.OP_LOADFALSE && w5.Op() == bytecode.OP_LOADTRUE {
+		// unreachable without skip, reject to stay exact
+		return nil
+	} else if w4.Op() == bytecode.OP_LOADTRUE && w5.Op() == bytecode.OP_LOADFALSE {
+		invert = w2.K()
+	} else {
+		return nil
+	}
+	f1, ok1 := sc.CalleeFieldICs[0]
+	f2, ok2 := sc.CalleeFieldICs[1]
+	if !ok1 || !ok2 || f1.ShapeRef != sc.ShapeRef || f2.ShapeRef != sc.ShapeRef {
+		return nil
+	}
+	return &baselineLeafPlan{
+		kind:      leafPlanSelfFieldCmp,
+		shapeRef:  sc.ShapeRef,
+		numParams: 1,
+		cmpOp:     op,
+		cmpInvert: invert,
+		cmpF1:     f1,
+		cmpF2:     f2,
+	}
+}
+
+func matchSelfFieldSet(sc *ir.SelfCall) *baselineLeafPlan {
+	if sc.NumParams < 1 || sc.NumParams > 4 {
+		return nil
+	}
+	code := sc.MethodProto.Code
+	consts := sc.MethodProto.Consts
+	if len(code) < 2 || len(code) > 6 {
+		return nil
+	}
+	var ops []leafFieldSetOp
+	retSelf := false
+	seenRet := false
+	for pc, w := range code {
+		if seenRet {
+			return nil
+		}
+		switch w.Op() {
+		case bytecode.OP_SETFIELD:
+			if w.A() != 0 || len(ops) >= 4 {
+				return nil
+			}
+			ff, ok := sc.CalleeFieldICs[pc]
+			if !ok || ff.ShapeRef != sc.ShapeRef {
+				return nil
+			}
+			sop := leafFieldSetOp{
+				slot:       ff.Slot,
+				noMeta:     ff.NoMeta,
+				ownNilSafe: ff.OwnNilSafe,
+				protoEpoch: ff.ProtoEpoch,
+			}
+			if w.K() {
+				ci := w.C()
+				if ci < 0 || ci >= len(consts) {
+					return nil
+				}
+				k := consts[ci]
+				switch k.Kind {
+				case bytecode.ConstNil:
+					sop.constTag = tagNil
+				case bytecode.ConstFalse:
+					sop.constTag = tagFalse
+				case bytecode.ConstTrue:
+					sop.constTag = tagTrue
+				case bytecode.ConstInt:
+					sop.constBits = uint64(k.Int)
+					sop.constTag = tagInt
+				case bytecode.ConstFloat:
+					sop.constBits = math.Float64bits(k.Float)
+					sop.constTag = tagFloat
+				default:
+					return nil
+				}
+			} else {
+				p := w.C()
+				if p < 1 || p >= sc.NumParams {
+					return nil
+				}
+				sop.isParam = true
+				sop.paramIdx = uint8(p)
+			}
+			ops = append(ops, sop)
+		case bytecode.OP_RETURN0:
+			seenRet = true
+			retSelf = false
+		case bytecode.OP_RETURN:
+			if w.B() == 1 {
+				seenRet = true
+				retSelf = false
+			} else if w.B() == 2 && w.A() == 0 {
+				seenRet = true
+				retSelf = true
+			} else {
+				return nil
+			}
+		case bytecode.OP_RETURN1:
+			if w.A() != 0 {
+				return nil
+			}
+			seenRet = true
+			retSelf = true
+		default:
+			return nil
+		}
+	}
+	if !seenRet || len(ops) == 0 {
+		return nil
+	}
+	return &baselineLeafPlan{
+		kind:          leafPlanSelfFieldSet,
+		shapeRef:      sc.ShapeRef,
+		numParams:     uint8(sc.NumParams),
+		setOps:        ops,
+		setReturnSelf: retSelf,
+	}
+}
+
+func matchSelfFieldBool(sc *ir.SelfCall) *baselineLeafPlan {
+	if sc.NumParams != 1 {
+		return nil
+	}
+	code := sc.MethodProto.Code
+	if len(code) < 2 || len(code) > 20 {
+		return nil
+	}
+	// Per-pc defined register bitmask (bits 0..7; self=0 is always defined).
+	def := make([]uint8, len(code))
+	reach := make([]bool, len(code))
+	reach[0] = true
+	def[0] = 1
+	join := func(tgt int, mask uint8) {
+		if !reach[tgt] {
+			reach[tgt] = true
+			def[tgt] = mask
+		} else {
+			def[tgt] &= mask
+		}
+	}
+	getCount := 0
+	nonTrivial := false
+	for pc, w := range code {
+		if !reach[pc] {
+			continue
+		}
+		m := def[pc]
+		switch w.Op() {
+		case bytecode.OP_GETFIELD:
+			if w.B() != 0 || w.A() <= 0 || w.A() >= 8 {
+				return nil
+			}
+			ff, ok := sc.CalleeFieldICs[pc]
+			if !ok || ff.ShapeRef != sc.ShapeRef {
+				return nil
+			}
+			getCount++
+			if pc+1 < len(code) {
+				join(pc+1, m|(1<<uint(w.A())))
+			}
+		case bytecode.OP_NOT:
+			if w.A() <= 0 || w.A() >= 8 || w.B() <= 0 || w.B() >= 8 || (m&(1<<uint(w.B()))) == 0 {
+				return nil
+			}
+			nonTrivial = true
+			if pc+1 < len(code) {
+				join(pc+1, m|(1<<uint(w.A())))
+			}
+		case bytecode.OP_MOVE:
+			if w.A() <= 0 || w.A() >= 8 || w.B() >= 8 || (m&(1<<uint(w.B()))) == 0 {
+				return nil
+			}
+			if pc+1 < len(code) {
+				join(pc+1, m|(1<<uint(w.A())))
+			}
+		case bytecode.OP_LOADTRUE, bytecode.OP_LOADFALSE, bytecode.OP_LOADNIL:
+			if w.Op() == bytecode.OP_LOADNIL && w.B() != 0 {
+				return nil
+			}
+			if w.A() <= 0 || w.A() >= 8 {
+				return nil
+			}
+			if pc+1 < len(code) {
+				join(pc+1, m|(1<<uint(w.A())))
+			}
+		case bytecode.OP_LFALSESKIP:
+			if w.A() <= 0 || w.A() >= 8 || pc+2 >= len(code) {
+				return nil
+			}
+			nonTrivial = true
+			join(pc+2, m|(1<<uint(w.A())))
+		case bytecode.OP_TEST:
+			if w.A() <= 0 || w.A() >= 8 || (m&(1<<uint(w.A()))) == 0 {
+				return nil
+			}
+			if pc+2 >= len(code) || code[pc+1].Op() != bytecode.OP_JMP {
+				return nil
+			}
+			nonTrivial = true
+			join(pc+1, m)
+			join(pc+2, m)
+		case bytecode.OP_TESTSET:
+			if w.A() <= 0 || w.A() >= 8 || w.B() <= 0 || w.B() >= 8 || (m&(1<<uint(w.B()))) == 0 {
+				return nil
+			}
+			if pc+2 >= len(code) || code[pc+1].Op() != bytecode.OP_JMP {
+				return nil
+			}
+			nonTrivial = true
+			join(pc+1, m|(1<<uint(w.A())))
+			join(pc+2, m)
+		case bytecode.OP_JMP:
+			tgt := pc + 1 + w.SJ()
+			if tgt <= pc || tgt >= len(code) {
+				return nil
+			}
+			join(tgt, m)
+		case bytecode.OP_RETURN1:
+			if w.A() >= 8 || (m&(1<<uint(w.A()))) == 0 {
+				return nil
+			}
+		default:
+			return nil
+		}
+	}
+	if getCount == 0 || (len(code) <= 3 && !nonTrivial) {
+		return nil
+	}
+	return &baselineLeafPlan{
+		kind:       leafPlanSelfFieldBool,
+		shapeRef:   sc.ShapeRef,
+		numParams:  1,
+		boolFields: sc.CalleeFieldICs,
 	}
 }
 
