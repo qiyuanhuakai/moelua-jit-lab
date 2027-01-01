@@ -203,7 +203,7 @@ type CollectorHooks interface {
 	RemarkUpvalues(c *Collector)
 	PreSweep(c *Collector)
 	AuxBytes(a *Arena, ref ObjRef) int64
-	Traverse(c *Collector, ref ObjRef) int64
+	Traverse(c *Collector, ref ObjRef, header *WorkHeader) int64
 	TraverseEphemeron(c *Collector, ref ObjRef, dir int) bool
 	ClearByKeys(c *Collector, ref ObjRef)
 	ClearByValues(c *Collector, ref ObjRef)
@@ -243,7 +243,7 @@ func (h *callbacksHooks) AuxBytes(a *Arena, ref ObjRef) int64 {
 	}
 	return 0
 }
-func (h *callbacksHooks) Traverse(c *Collector, ref ObjRef) int64 {
+func (h *callbacksHooks) Traverse(c *Collector, ref ObjRef, header *WorkHeader) int64 {
 	if h.cb.Traverse != nil {
 		return h.cb.Traverse(c, ref)
 	}
@@ -995,7 +995,7 @@ func (c *Collector) propagateOne() int64 {
 	hdr.SetBlack()
 	var work int64 = 1
 	if c.hooks != nil {
-		if w := c.hooks.Traverse(c, ref); w > 0 {
+		if w := c.hooks.Traverse(c, ref, hdr); w > 0 {
 			work = w
 		}
 	}
@@ -1185,8 +1185,8 @@ func (c *Collector) sweepListStep(listID uint8, prev ObjRef, count int) (ObjRef,
 			curPtr = a.PtrFast(cur)
 		}
 		hdr := (*GCHeader)(curPtr)
+		next := hdr.Next
 		if hdr.IsDead(ow) {
-			next := hdr.Next
 			deadRun = true
 			if hooks != nil {
 				if freed, batched := hooks.FreeObjectFast(a, cur, curPtr, hdr); batched {
@@ -1213,7 +1213,7 @@ func (c *Collector) sweepListStep(listID uint8, prev ObjRef, count int) (ObjRef,
 			hdr.Mark = (hdr.Mark &^ (MarkColorMask | AgeMask)) | cw
 			prev = cur
 			ptr = &hdr.Next
-			cur = hdr.Next
+			cur = next
 		}
 		count--
 	}

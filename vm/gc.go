@@ -90,8 +90,8 @@ func (h *stateGCHooks) PreSweep(c *arena.Collector)               { (*State)(h).
 func (h *stateGCHooks) AuxBytes(a *arena.Arena, ref arena.ObjRef) int64 {
 	return (*State)(h).gcAuxBytes(a, ref)
 }
-func (h *stateGCHooks) Traverse(c *arena.Collector, ref arena.ObjRef) int64 {
-	return (*State)(h).gcTraverse(c, ref)
+func (h *stateGCHooks) Traverse(c *arena.Collector, ref arena.ObjRef, header *arena.WorkHeader) int64 {
+	return (*State)(h).gcTraverse(c, ref, header)
 }
 func (h *stateGCHooks) TraverseEphemeron(c *arena.Collector, ref arena.ObjRef, dir int) bool {
 	return (*State)(h).gcTraverseEphemeron(c, ref, dir)
@@ -463,7 +463,8 @@ func (s *State) weakModeOf(t *Table) (weakK, weakV bool) {
 		return false, false
 	}
 	mt := arena.AsSmall[Table](s.arena, t.metaRef)
-	mv := mt.RawGetStr(s, s.intern.tms[TMMode])
+	// All writes already invalidate the standard negative metamethod cache.
+	mv := s.getTM(mt, TMMode)
 	if !mv.IsString() {
 		return false, false
 	}
@@ -472,9 +473,9 @@ func (s *State) weakModeOf(t *Table) (weakK, weakV bool) {
 	return strings.Contains(ms, "k"), strings.Contains(ms, "v")
 }
 
-func (s *State) gcTraverse(c *arena.Collector, ref arena.ObjRef) int64 {
+func (s *State) gcTraverse(c *arena.Collector, ref arena.ObjRef, header *arena.WorkHeader) int64 {
 	a := s.arena
-	ptr := a.PtrFast(ref)
+	ptr := unsafe.Pointer(header)
 	switch (*arena.GCHeader)(ptr).Kind {
 	case gcKindTable:
 		return s.gcTraverseTable(c, (*Table)(ptr))
