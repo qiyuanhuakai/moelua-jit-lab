@@ -6934,7 +6934,7 @@ func (c *a64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, sc *ir.SelfCall
 			return false
 		}
 	}
-	if (plan.kind == leafPlanArrMultiStore || plan.kind == leafPlanEmptyTraversal) && cArg != 1 {
+	if plan.kind == leafPlanArrMultiStore && cArg != 1 {
 		return false
 	}
 
@@ -7047,53 +7047,6 @@ func (c *a64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, sc *ir.SelfCall
 			c.a.LDRW(arm64.X8, arm64.X7, jitClProtoIdx)
 			c.a.B(lNormal)
 		})
-		c.a.Bind(lNormal)
-		return true
-	}
-
-	if plan.kind == leafPlanEmptyTraversal {
-		// Keep the callee registers intact on the nonempty path.
-		c.loadReg(a+1, arm64.X0, arm64.X1)
-		c.a.CMPImm(arm64.X1, uint32(tagTable))
-		c.a.BCond(arm64.NE, lNormal)
-		c.emitResolveSmall(arm64.X0, arm64.X2, arm64.X4)
-		c.a.LDRW(arm64.X4, arm64.X2, jitTblShapeRef)
-		c.a.MOVImm32(arm64.X3, plan.shapeRef)
-		c.a.CMPW(arm64.X4, arm64.X3)
-		c.a.BCond(arm64.NE, lNormal)
-		c.emitFixedTableSlot(arm64.X2, int(plan.cmpF1.Slot), arm64.X4, arm64.X3)
-		c.a.LDP(arm64.X6, arm64.X1, arm64.X4, 0)
-		c.a.CBNZ(arm64.X1, lNormal)
-		c.emitFixedTableSlot(arm64.X2, int(plan.cmpF2.Slot), arm64.X4, arm64.X3)
-		c.a.LDP(arm64.X9, arm64.X1, arm64.X4, 0)
-		c.a.CBNZ(arm64.X1, lNormal)
-		if plan.boundDelta > 0 {
-			c.a.ADDImm(arm64.X9, arm64.X9, uint32(plan.boundDelta))
-		} else if plan.boundDelta < 0 {
-			c.a.SUBImm(arm64.X9, arm64.X9, uint32(-plan.boundDelta))
-		}
-		c.a.CMP(arm64.X6, arm64.X9)
-		if plan.descending {
-			c.a.BCond(arm64.GE, lNormal)
-		} else {
-			c.a.BCond(arm64.LE, lNormal)
-		}
-		// Preserve normal CALL capacity checks, polling and RETURN0 top.
-		c.a.LDR(arm64.X12, a64Ctx, jitCtxTh)
-		c.a.LDR(arm64.X13, arm64.X12, jitThNFrame)
-		c.a.LDR(arm64.X14, arm64.X12, jitThFramesCap)
-		c.a.CMP(arm64.X13, arm64.X14)
-		c.a.BCond(arm64.GE, lNormal)
-		c.a.LDR(arm64.X14, a64Ctx, jitCtxBase)
-		c.a.ADDImm(arm64.X14, arm64.X14, uint32(a))
-		c.a.ADDImm(arm64.X15, arm64.X14, uint32(b+int(sc.MethodProto.MaxStackSize)+stackSlack))
-		c.a.LDR(arm64.X13, arm64.X12, jitThStackLen)
-		c.a.CMP(arm64.X15, arm64.X13)
-		c.a.BCond(arm64.GT, lNormal)
-		c.a.SUBSImm(a64Poll, a64Poll, 1)
-		c.a.BCond(arm64.LE, c.poll(ipc))
-		c.a.STR(arm64.X14, arm64.X12, jitThTop)
-		c.a.B(c.pcLabels[ipc+1])
 		c.a.Bind(lNormal)
 		return true
 	}

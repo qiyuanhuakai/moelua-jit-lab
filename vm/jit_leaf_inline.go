@@ -22,7 +22,6 @@ const (
 	leafPlanSelfFieldBool
 	leafPlanSelfFieldCmp
 	leafPlanSelfFieldSet
-	leafPlanEmptyTraversal
 )
 
 type leafFieldSetOp struct {
@@ -117,9 +116,6 @@ type baselineLeafPlan struct {
 	cmpInvert bool
 	cmpF1     ir.FieldFeedback
 	cmpF2     ir.FieldFeedback
-	// Empty-range specialization shares the two exact integer field loads.
-	boundDelta int
-	descending bool
 
 	// For leafPlanSelfFieldSet (`self.f1 = v1; ...; [return self]`)
 	setOps        []leafFieldSetOp
@@ -160,9 +156,6 @@ func analyzeBaselineLeafMethod(sc *ir.SelfCall) *baselineLeafPlan {
 	if sc.NumParams < 2 {
 		return nil
 	}
-	if plan := matchEmptyTraversal(sc); plan != nil {
-		return plan
-	}
 	if plan := matchBoolAndGetter(sc); plan != nil {
 		return plan
 	}
@@ -173,43 +166,6 @@ func analyzeBaselineLeafMethod(sc *ir.SelfCall) *baselineLeafPlan {
 		return plan
 	}
 	return nil
-}
-
-// matchEmptyTraversal proves that the zero-trip edge immediately returns.
-// Only inline this edge. Normal Lua closure creation, capture identity and
-// every nonempty iteration (including arbitrary callback effects) stay intact.
-func matchEmptyTraversal(sc *ir.SelfCall) *baselineLeafPlan {
-	p := sc.MethodProto
-	code := p.Code
-	if sc.NumParams != 2 || p.NumParams != 2 || len(code) < 8 {
-		return nil
-	}
-	for pc := 0; pc < 2; pc++ {
-		w := code[pc]
-		if w.Op() != bytecode.OP_GETFIELD || w.A() != pc+2 || w.B() != 0 ||
-			sc.CalleeFieldICs[pc].ShapeRef != sc.ShapeRef {
-			return nil
-		}
-	}
-	i, delta := 2, 0
-	if w := code[i]; w.Op() == bytecode.OP_ADDI && w.A() == 3 && w.B() == 3 {
-		delta = w.SC()
-		i += 2 // AnalyzeCallbackEscape checks the paired MMBINI.
-	}
-	step, prep := code[i], code[i+1]
-	if step.Op() != bytecode.OP_LOADI || step.A() != 4 || step.SBx() == 0 ||
-		prep.Op() != bytecode.OP_FORPREP || prep.A() != 2 || i+2+prep.Bx() != len(code)-2 {
-		return nil
-	}
-	use, ok := ir.AnalyzeCallbackEscape(p, 1)
-	if !ok || use.MovePC <= i+1 {
-		return nil
-	}
-	return &baselineLeafPlan{
-		kind: leafPlanEmptyTraversal, shapeRef: sc.ShapeRef, numParams: 2,
-		cmpF1: sc.CalleeFieldICs[0], cmpF2: sc.CalleeFieldICs[1],
-		boundDelta: delta, descending: step.SBx() < 0,
-	}
 }
 
 // matchCallCmp3 matches the exact 2-param 3-way numeric comparator:
