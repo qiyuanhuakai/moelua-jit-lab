@@ -140,7 +140,7 @@
 #define POLY_NOMETA      37
 #define POLY_PROTOABSENT 38
 
-// tableHash layout (sizeof == 32)
+// tableHash layout (sizeof == 24)
 #define THASH_NODESREF 0
 #define THASH_LASTFREE 4
 #define THASH_DICTGEN  8

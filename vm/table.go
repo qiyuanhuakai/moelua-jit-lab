@@ -56,7 +56,7 @@ const (
 	_ = uint(unsafe.Sizeof(hashNode{}) - 40)
 )
 
-// tableHash is a 32-byte noscan hash/dict header stored inside State.arena.
+// tableHash is a 24-byte noscan hash/dict header stored inside State.arena.
 // Pure record tables (Shape/slots) and pure dense arrays never allocate a tableHash.
 type tableHash struct {
 	nodesRef  arena.ObjRef // 4B: raw Arena []hashNode (length == 1 << lsize when != NullRef)
@@ -65,12 +65,11 @@ type tableHash struct {
 	lsize     uint8        // 1B: log2(sizenode) (0..maxHashBits)
 	_         [3]byte      // 3B alignment pad
 	shapeLive uint32       // 4B: live entry count maintained on Shape cache hashes
-	_         [8]byte      // 8B pad -> 32B exact
 }
 
 const (
-	_ = uint(32 - unsafe.Sizeof(tableHash{}))
-	_ = uint(unsafe.Sizeof(tableHash{}) - 32)
+	_ = uint(24 - unsafe.Sizeof(tableHash{}))
+	_ = uint(unsafe.Sizeof(tableHash{}) - 24)
 )
 
 func (h *tableHash) size() int {

@@ -263,7 +263,7 @@ const (
 	_ = uint((unsafe.Offsetof(polyEntry{}.protoAbsent)) - 38)
 	_ = uint(38 - (unsafe.Offsetof(polyEntry{}.protoAbsent)))
 
-	// tableHash layout (sizeof == 32)
+	// tableHash layout (sizeof == 24)
 	_ = uint((unsafe.Offsetof(tableHash{}.nodesRef)) - 0)
 	_ = uint(0 - (unsafe.Offsetof(tableHash{}.nodesRef)))
 	_ = uint((unsafe.Offsetof(tableHash{}.lastfree)) - 4)
