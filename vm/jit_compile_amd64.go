@@ -7204,7 +7204,7 @@ func (c *x64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, sc *ir.SelfCall
 			return false
 		}
 	}
-	if plan.kind == leafPlanArrMultiStore && cArg != 1 {
+	if (plan.kind == leafPlanArrMultiStore || plan.kind == leafPlanEmptyTraversal) && cArg != 1 {
 		return false
 	}
 
@@ -7317,6 +7317,49 @@ func (c *x64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, sc *ir.SelfCall
 			c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.RSI, jitClProtoIdx))
 			c.a.JMP(lNormal)
 		})
+		c.a.Bind(lNormal)
+		return true
+	}
+
+	if plan.kind == leafPlanEmptyTraversal {
+		// Keep the callee registers intact on the nonempty path.
+		c.loadReg(a+1, amd64.R8, amd64.RDX)
+		c.a.CMPQImm(amd64.RDX, int32(tagTable))
+		c.a.JCC(amd64.NE, lNormal)
+		c.emitResolveSmall(amd64.R8, amd64.R8, amd64.RDX)
+		c.a.CMPLMemImm(amd64.BaseDisp(amd64.R8, jitTblShapeRef), int32(plan.shapeRef))
+		c.a.JCC(amd64.NE, lNormal)
+		c.emitFixedTableSlot(amd64.R8, int(plan.cmpF1.Slot), amd64.R10, amd64.R11)
+		c.a.CMPQMemImm(amd64.BaseDisp(amd64.R10, jitValTag), int32(tagInt))
+		c.a.JCC(amd64.NE, lNormal)
+		c.a.MOVQLoad(amd64.RDI, amd64.BaseDisp(amd64.R10, 0))
+		c.emitFixedTableSlot(amd64.R8, int(plan.cmpF2.Slot), amd64.R10, amd64.R11)
+		c.a.CMPQMemImm(amd64.BaseDisp(amd64.R10, jitValTag), int32(tagInt))
+		c.a.JCC(amd64.NE, lNormal)
+		c.a.MOVQLoad(amd64.R9, amd64.BaseDisp(amd64.R10, 0))
+		if plan.boundDelta != 0 {
+			c.a.ADDQImm(amd64.R9, int32(plan.boundDelta))
+		}
+		c.a.CMPQ(amd64.RDI, amd64.R9)
+		if plan.descending {
+			c.a.JCC(amd64.GE, lNormal)
+		} else {
+			c.a.JCC(amd64.LE, lNormal)
+		}
+		// Preserve normal CALL capacity checks, polling and RETURN0 top.
+		c.a.MOVQLoad(amd64.R9, amd64.BaseDisp(x64Ctx, jitCtxTh))
+		c.a.MOVQLoad(amd64.R10, amd64.BaseDisp(amd64.R9, jitThNFrame))
+		c.a.CMPQMem(amd64.R10, amd64.BaseDisp(amd64.R9, jitThFramesCap))
+		c.a.JCC(amd64.GE, lNormal)
+		c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxBase))
+		c.a.ADDQImm(amd64.RDX, int32(a))
+		c.a.LEAQ(amd64.R10, amd64.BaseDisp(amd64.RDX, int32(b+int(sc.MethodProto.MaxStackSize)+stackSlack)))
+		c.a.CMPQMem(amd64.R10, amd64.BaseDisp(amd64.R9, jitThStackLen))
+		c.a.JCC(amd64.G, lNormal)
+		c.a.SUBQImm(x64Poll, 1)
+		c.a.JCC(amd64.LE, c.poll(ipc))
+		c.a.MOVQStore(amd64.BaseDisp(amd64.R9, jitThTop), amd64.RDX)
+		c.a.JMP(c.pcLabels[ipc+1])
 		c.a.Bind(lNormal)
 		return true
 	}
