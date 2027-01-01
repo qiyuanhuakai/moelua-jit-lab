@@ -11,6 +11,13 @@ package ir
 //     their last use passes.
 //   - Returns nil if even with maxSpills the loop exceeds register + spill capacity.
 func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResult {
+	return allocateRegisters(reg, numGPR, numFP, maxSpills, 0)
+}
+
+// fpReserve is nonzero only on the optional second pass. Keep LoopVars and
+// their initializer aliases unchanged. Only ordinary invariants may give up
+// registers to body temporaries.
+func allocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills, fpReserve int) *AllocResult {
 	if reg == nil {
 		return nil
 	}
@@ -565,6 +572,7 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 		}
 		return s + 1
 	}
+	fpBeforeInvariants := countFree(fpPinned)
 	for _, pass := range passes {
 		var idxs []int
 		for i := range reg.Preheader {
@@ -640,7 +648,7 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 			}
 			var loc RegLoc
 			var ok bool
-			if !usedInBody[in.ID] {
+			if !usedInBody[in.ID] || (fpReserve > 0 && in.Type.IsFPReg() && countFree(fpPinned) <= fpReserve) {
 				loc, ok = allocSpillOnly(in.Type.IsFPReg())
 			} else {
 				loc, ok = allocPre(in.Type.IsFPReg())
@@ -703,6 +711,7 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 
 	// 3. Per-block linear-scan allocation for body SSA temporaries using the remaining unpinned regs!
 	preSpills := nextSpill
+	peakFPSpills := 0
 	for _, blk := range reg.Blocks {
 		// Compute last use index within this block for each body-defined ValID.
 		lastUse := make(map[ValID]int, len(blk.Insts))
@@ -1081,6 +1090,19 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 				}
 			}
 			if loc.Phys < 0 {
+				if isFP && fpReserve == 0 {
+					// Simultaneously spilled temporaries estimate the additional
+					// registers required. Never charge integer spills to this budget.
+					live := 1
+					for _, l := range active {
+						if l.IsFP && l.Spill >= 0 {
+							live++
+						}
+					}
+					if live > peakFPSpills {
+						peakFPSpills = live
+					}
+				}
 				sl, ok := allocSpill()
 				if !ok {
 					return nil
@@ -1120,5 +1142,29 @@ func AllocateRegisters(reg *LoopRegion, numGPR, numFP, maxSpills int) *AllocResu
 	}
 
 	res.UsedSpills = nextSpill
+	if peakFPSpills > 0 {
+		if free := countFree(fpPinned); free < fpBeforeInvariants {
+			// One bounded retry, only under actual FP pressure. arrScore includes
+			// frequency-weighted operand uses for both the preheader and the body.
+			// Compare reloads, conservatively ignoring stores saved in the body.
+			alt := allocateRegisters(reg, numGPR, numFP, maxSpills, free+peakFPSpills)
+			if alt != nil {
+				saved := 0
+				for id, loc := range res.ValLoc {
+					if loc.IsFP && loc.Spill != alt.ValLoc[id].Spill {
+						if loc.Spill >= 0 {
+							saved += arrScore[id]
+						}
+						if alt.ValLoc[id].Spill >= 0 {
+							saved -= arrScore[id]
+						}
+					}
+				}
+				if saved > 0 {
+					return alt
+				}
+			}
+		}
+	}
 	return res
 }
