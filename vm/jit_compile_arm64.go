@@ -1944,22 +1944,16 @@ func (c *a64Baseline) emitTableGetIdx(ipc, a int, tblReg, idxReg arm64.Reg) {
 	c.emitResolveFast(arm64.X4, arm64.X5, arm64.X6) // X5 = arr base ptr
 	c.a.LDRB(arm64.X6, tblReg, jitTblArrKind)
 
-	lFloat := c.a.NewLabel()
 	lBool := c.a.NewLabel()
 	lGen := c.a.NewLabel()
 
-	c.a.CMPImm(arm64.X6, uint32(arrInt))
-	c.a.BCond(arm64.NE, lFloat)
+	// Dense numeric arrays share an eight-byte payload. Subtracting
+	// arrInt maps their consecutive kinds to tagInt and tagFloat.
+	c.a.SUBImm(arm64.X7, arm64.X6, uint32(arrInt))
+	c.a.CMPImm(arm64.X7, uint32(tagFloat))
+	c.a.BCond(arm64.HI, lBool)
 	c.a.LDRReg(arm64.X0, arm64.X5, idxReg, true)
-	c.storeReg(a, arm64.X0, arm64.XZR)
-	c.a.B(lDone)
-
-	c.a.Bind(lFloat)
-	c.a.CMPImm(arm64.X6, uint32(arrFloat))
-	c.a.BCond(arm64.NE, lBool)
-	c.a.LDRReg(arm64.X0, arm64.X5, idxReg, true)
-	c.a.MOVZ(arm64.X1, uint16(tagFloat), 0)
-	c.storeReg(a, arm64.X0, arm64.X1)
+	c.storeReg(a, arm64.X0, arm64.X7)
 	c.a.B(lDone)
 
 	c.a.Bind(lBool)
@@ -2099,21 +2093,16 @@ func (c *a64Baseline) emitTableSetInBounds(ipc int) {
 	c.emitResolveFast(arm64.X4, arm64.X5, arm64.X6) // X5 = arr base ptr
 	c.a.LDRB(arm64.X6, tblReg, jitTblArrKind)
 
-	lFloat := c.a.NewLabel()
 	lBool := c.a.NewLabel()
 	lGen := c.a.NewLabel()
 	lDone := c.a.NewLabel()
 
-	c.a.CMPImm(arm64.X6, uint32(arrInt))
-	c.a.BCond(arm64.NE, lFloat)
-	c.a.CBNZ(valTag, c.cold(ipc))
-	c.a.STRReg(valBits, arm64.X5, idxReg, true)
-	c.a.B(lDone)
-
-	c.a.Bind(lFloat)
-	c.a.CMPImm(arm64.X6, uint32(arrFloat))
-	c.a.BCond(arm64.NE, lBool)
-	c.a.CMPImm(valTag, uint32(tagFloat))
+	// Dense numeric arrays share an eight-byte payload. Subtracting
+	// arrInt maps their consecutive kinds to tagInt and tagFloat.
+	c.a.SUBImm(arm64.X7, arm64.X6, uint32(arrInt))
+	c.a.CMPImm(arm64.X7, uint32(tagFloat))
+	c.a.BCond(arm64.HI, lBool)
+	c.a.CMP(valTag, arm64.X7)
 	c.a.BCond(arm64.NE, c.cold(ipc))
 	c.a.STRReg(valBits, arm64.X5, idxReg, true)
 	c.a.B(lDone)

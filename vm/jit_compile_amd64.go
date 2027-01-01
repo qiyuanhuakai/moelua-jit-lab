@@ -1985,21 +1985,16 @@ func (c *x64Baseline) emitTableGetIdx(ipc, a int) {
 	c.emitResolveFast(amd64.RCX, amd64.R8, amd64.R9) // R8 = arr base
 	c.a.MOVZXBL(amd64.R9, amd64.BaseDisp(tblReg, jitTblArrKind))
 
-	lFloat := c.a.NewLabel()
 	lBool := c.a.NewLabel()
 	lGen := c.a.NewLabel()
 
-	c.a.CMPLImm(amd64.R9, int32(arrInt))
-	c.a.JCC(amd64.NE, lFloat)
+	// Dense numeric arrays share an eight-byte payload. Subtracting
+	// arrInt maps their consecutive kinds to tagInt and tagFloat.
+	c.a.LEAQ(amd64.RCX, amd64.BaseDisp(amd64.R9, -int32(arrInt)))
+	c.a.CMPQImm(amd64.RCX, int32(tagFloat))
+	c.a.JCC(amd64.A, lBool)
 	c.a.MOVQLoad(amd64.RAX, amd64.Indexed(amd64.R8, idxReg, 8, 0))
-	c.storeRegTagImm(a, amd64.RAX, int32(tagInt))
-	c.a.JMP(lDone)
-
-	c.a.Bind(lFloat)
-	c.a.CMPLImm(amd64.R9, int32(arrFloat))
-	c.a.JCC(amd64.NE, lBool)
-	c.a.MOVQLoad(amd64.RAX, amd64.Indexed(amd64.R8, idxReg, 8, 0))
-	c.storeRegTagImm(a, amd64.RAX, int32(tagFloat))
+	c.storeReg(a, amd64.RAX, amd64.RCX)
 	c.a.JMP(lDone)
 
 	c.a.Bind(lBool)
@@ -2144,22 +2139,16 @@ func (c *x64Baseline) emitTableSetInBounds(ipc int) {
 	c.emitResolveFast(amd64.RCX, amd64.R8, amd64.R9) // R8 = arr base
 	c.a.MOVZXBL(amd64.R9, amd64.BaseDisp(tblReg, jitTblArrKind))
 
-	lFloat := c.a.NewLabel()
 	lBool := c.a.NewLabel()
 	lGen := c.a.NewLabel()
 	lDone := c.a.NewLabel()
 
-	c.a.CMPLImm(amd64.R9, int32(arrInt))
-	c.a.JCC(amd64.NE, lFloat)
-	c.a.TESTQ(valTag, valTag)
-	c.a.JCC(amd64.NE, c.cold(ipc))
-	c.a.MOVQStore(amd64.Indexed(amd64.R8, idxReg, 8, 0), valBits)
-	c.a.JMP(lDone)
-
-	c.a.Bind(lFloat)
-	c.a.CMPLImm(amd64.R9, int32(arrFloat))
-	c.a.JCC(amd64.NE, lBool)
-	c.a.CMPQImm(valTag, int32(tagFloat))
+	// Dense numeric arrays share an eight-byte payload. Subtracting
+	// arrInt maps their consecutive kinds to tagInt and tagFloat.
+	c.a.LEAQ(amd64.RCX, amd64.BaseDisp(amd64.R9, -int32(arrInt)))
+	c.a.CMPQImm(amd64.RCX, int32(tagFloat))
+	c.a.JCC(amd64.A, lBool)
+	c.a.CMPQ(valTag, amd64.RCX)
 	c.a.JCC(amd64.NE, c.cold(ipc))
 	c.a.MOVQStore(amd64.Indexed(amd64.R8, idxReg, 8, 0), valBits)
 	c.a.JMP(lDone)
