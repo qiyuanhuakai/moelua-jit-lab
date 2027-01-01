@@ -3064,6 +3064,38 @@ func (c *x64Baseline) emitSetList(ipc int, w bytecode.Instruction) {
 	if last > 0 {
 		c.a.ADDQImm(amd64.R8, int32(last*16))
 	}
+	// A dense, complete first batch of floats can be written unboxed in
+	// the existing generic backing store, as in specializeEmptyGeneric.
+	// Leave the generic path untouched unless all tags have been checked.
+	end := c.a.NewLabel()
+	if last == 0 {
+		lGeneric := c.a.NewLabel()
+		c.a.TESTL(amd64.R9, amd64.R9)
+		c.a.JCC(amd64.NE, lGeneric)
+		c.a.CMPLMemImm(amd64.BaseDisp(amd64.RSI, jitTblArrCap), int32(n))
+		c.a.JCC(amd64.NE, lGeneric)
+		c.a.CMPLMemImm(amd64.BaseDisp(amd64.RSI, jitTblMetaRef), 0)
+		c.a.JCC(amd64.NE, lGeneric)
+		c.a.CMPBMemImm(amd64.BaseDisp(amd64.RSI, jitTblExtraFlags), 0)
+		c.a.JCC(amd64.NE, lGeneric)
+		c.a.CMPQMemImm(amd64.BaseDisp(x64Ctx, jitCtxArenaPtr), 0)
+		c.a.JCC(amd64.E, lGeneric)
+		for i := 0; i < n; i++ {
+			c.a.CMPQMemImm(c.regTag(a+1+i), int32(tagFloat))
+			c.a.JCC(amd64.NE, lGeneric)
+		}
+		for i := 0; i < n; i++ {
+			c.a.MOVQLoad(amd64.RAX, c.regBits(a+1+i))
+			c.a.MOVQStore(amd64.BaseDisp(amd64.R8, int32(i*8)), amd64.RAX)
+		}
+		c.a.MOVBStoreImm8(amd64.BaseDisp(amd64.RSI, jitTblArrKind), uint8(arrFloat))
+		c.a.MOVZXBL(amd64.RAX, amd64.BaseDisp(amd64.RSI, jitTblFlags))
+		c.a.ANDLImm(amd64.RAX, ^int32(1<<jitTblFlagMayHaveNilBit))
+		c.a.MOVBStore(amd64.BaseDisp(amd64.RSI, jitTblFlags), amd64.RAX)
+		c.a.MOVImm32(amd64.R9, uint32(n))
+		c.a.JMP(end)
+		c.a.Bind(lGeneric)
+	}
 	// Copy R[a+1..a+n] -> arr[last..last+n-1], tracking max non-nil index in R9 (starting from arrLen).
 	for i := 0; i < n; i++ {
 		c.loadReg(a+1+i, amd64.RAX, amd64.RDX)
@@ -3083,6 +3115,7 @@ func (c *x64Baseline) emitSetList(ipc int, w bytecode.Instruction) {
 		c.a.CMOVQ(amd64.A, amd64.R9, amd64.RCX)
 		c.a.Bind(lSkip)
 	}
+	c.a.Bind(end)
 	c.a.MOVLStore(amd64.BaseDisp(amd64.RSI, jitTblArrLen), amd64.R9)
 	// Match interp_cold.go:4259: th.top = ev.base + int(ev.bp.maxStack).
 	c.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxBase))
