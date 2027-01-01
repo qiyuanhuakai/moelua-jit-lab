@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="680" viewBox="0 0 1280 680" font-family="Segoe UI,Microsoft YaHei,Arial,sans-serif"><rect width="100%" height="100%" fill="#f6f8fb"/>
+<rect x="0" y="0" width="1280" height="118" rx="0" fill="#102942"/>
+<text x="43" y="41" text-anchor="start" font-weight="650" font-size="19" fill="#7ae2c8" style="font-variant-numeric:tabular-nums">MOELUA  /  JIT LAB      •      v0.3.32</text>
+<text x="43" y="88" text-anchor="start" font-weight="650" font-size="36" fill="white" style="font-variant-numeric:tabular-nums">Release results   /   workloads and isolated tests</text>
+<text x="44" y="162" text-anchor="start" font-weight="650" font-size="23" fill="#102942" style="font-variant-numeric:tabular-nums">01    Against upstream 4f8d5cd</text>
+<rect x="43" y="186" width="386" height="176" rx="10" fill="white"/>
+<text x="61" y="220" text-anchor="start" font-weight="650" font-size="22" fill="#102942" style="font-variant-numeric:tabular-nums">UP-32</text>
+<text x="61" y="260" text-anchor="start" font-weight="600" font-size="17" fill="#1e60be" style="font-variant-numeric:tabular-nums">AMD64   /   native</text>
+<text x="409" y="260" text-anchor="end" font-weight="650" font-size="27" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.79×</text>
+<text x="61" y="301" text-anchor="start" font-weight="600" font-size="17" fill="#047662" style="font-variant-numeric:tabular-nums">ARM64  /  QEMU simulator</text>
+<text x="409" y="301" text-anchor="end" font-weight="650" font-size="27" fill="#047662" style="font-variant-numeric:tabular-nums">1.26×</text>
+<text x="61" y="339" text-anchor="start" font-weight="600" font-size="17" fill="#526579" style="font-variant-numeric:tabular-nums">AMD64  vs  v0.3.31     +1.0%</text>
+<rect x="445" y="186" width="386" height="176" rx="10" fill="white"/>
+<text x="463" y="220" text-anchor="start" font-weight="650" font-size="22" fill="#102942" style="font-variant-numeric:tabular-nums">Lua ports · 37</text>
+<text x="463" y="260" text-anchor="start" font-weight="600" font-size="17" fill="#1e60be" style="font-variant-numeric:tabular-nums">AMD64   /   native</text>
+<text x="811" y="260" text-anchor="end" font-weight="650" font-size="27" fill="#1e60be" style="font-variant-numeric:tabular-nums">3.03×</text>
+<text x="463" y="301" text-anchor="start" font-weight="600" font-size="17" fill="#047662" style="font-variant-numeric:tabular-nums">ARM64  /  QEMU simulator</text>
+<text x="811" y="301" text-anchor="end" font-weight="650" font-size="27" fill="#047662" style="font-variant-numeric:tabular-nums">2.77×</text>
+<text x="463" y="339" text-anchor="start" font-weight="600" font-size="17" fill="#526579" style="font-variant-numeric:tabular-nums">AMD64  vs  v0.3.31     +3.3%</text>
+<rect x="847" y="186" width="386" height="176" rx="10" fill="white"/>
+<text x="865" y="220" text-anchor="start" font-weight="650" font-size="22" fill="#102942" style="font-variant-numeric:tabular-nums">All 140</text>
+<text x="865" y="260" text-anchor="start" font-weight="600" font-size="17" fill="#1e60be" style="font-variant-numeric:tabular-nums">AMD64   /   native</text>
+<text x="1213" y="260" text-anchor="end" font-weight="650" font-size="27" fill="#1e60be" style="font-variant-numeric:tabular-nums">8.71×</text>
+<text x="865" y="301" text-anchor="start" font-weight="600" font-size="17" fill="#047662" style="font-variant-numeric:tabular-nums">ARM64  /  QEMU simulator</text>
+<text x="1213" y="301" text-anchor="end" font-weight="650" font-size="27" fill="#047662" style="font-variant-numeric:tabular-nums">6.14×</text>
+<text x="865" y="339" text-anchor="start" font-weight="600" font-size="17" fill="#526579" style="font-variant-numeric:tabular-nums">AMD64  vs  v0.3.31     +2.0%</text>
+<text x="44" y="411" text-anchor="start" font-weight="650" font-size="23" fill="#102942" style="font-variant-numeric:tabular-nums">02    Isolated AMD64 tests    /    one change at a time</text>
+<rect x="43" y="434" width="288" height="133" rx="8" fill="#e7eef7"/>
+<text x="58" y="465" text-anchor="start" font-weight="650" font-size="19" fill="#102942" style="font-variant-numeric:tabular-nums">Guarded scalar joins</text>
+<text x="58" y="510" text-anchor="start" font-weight="650" font-size="28" fill="#1e60be" style="font-variant-numeric:tabular-nums">4.00×</text>
+<text x="58" y="545" text-anchor="start" font-weight="400" font-size="16" fill="#526579" style="font-variant-numeric:tabular-nums">5 branch probes</text>
+<rect x="345" y="434" width="288" height="133" rx="8" fill="#e7eef7"/>
+<text x="360" y="465" text-anchor="start" font-weight="650" font-size="19" fill="#102942" style="font-variant-numeric:tabular-nums">Array bounds</text>
+<text x="360" y="510" text-anchor="start" font-weight="650" font-size="28" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.05×</text>
+<text x="360" y="545" text-anchor="start" font-weight="400" font-size="16" fill="#526579" style="font-variant-numeric:tabular-nums">4 index probes</text>
+<rect x="647" y="434" width="288" height="133" rx="8" fill="#e7eef7"/>
+<text x="662" y="465" text-anchor="start" font-weight="650" font-size="19" fill="#102942" style="font-variant-numeric:tabular-nums">FP registers</text>
+<text x="662" y="510" text-anchor="start" font-weight="650" font-size="28" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.14×</text>
+<text x="662" y="545" text-anchor="start" font-weight="400" font-size="16" fill="#526579" style="font-variant-numeric:tabular-nums">game/nbody · 19 pairs</text>
+<rect x="949" y="434" width="288" height="133" rx="8" fill="#e7eef7"/>
+<text x="964" y="465" text-anchor="start" font-weight="650" font-size="19" fill="#102942" style="font-variant-numeric:tabular-nums">One capture</text>
+<text x="964" y="510" text-anchor="start" font-weight="650" font-size="28" fill="#1e60be" style="font-variant-numeric:tabular-nums">48 → 32 B</text>
+<text x="964" y="545" text-anchor="start" font-weight="400" font-size="16" fill="#526579" style="font-variant-numeric:tabular-nums">Arena bytes per closure</text>
+<text x="44" y="611" text-anchor="start" font-weight="400" font-size="19" fill="#526579" style="font-variant-numeric:tabular-nums">Geometric means use per-case median ratios. Special-purpose tests and algorithmic shortcuts can dominate All 140.</text>
+<text x="44" y="644" text-anchor="start" font-weight="400" font-size="19" fill="#526579" style="font-variant-numeric:tabular-nums">Windows x64 host   •   QEMU 8.2.2 on x64 runs Linux ARM64 code. Simulated timings do not represent ARM hardware.</text>
+</svg>

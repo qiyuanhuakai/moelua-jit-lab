@@ -5,6 +5,13 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## JIT Lab v0.3.32
+
+- Propagate guarded scalar types at joins, hoist bounds for positively biased masks and remainders, and rebalance FP register pressure.
+- Merge numeric array access paths, add ARM64 float constructor specialization and reduce single-capture closures from 48 to 32 bytes.
+- Store loop type facts by bytecode slot. Compare native AMD64 with emulated AMD64 and ARM64 on cold and reused chunks.
+- [Validation and raw measurements](docs/v0.3.32.md) include two UP-32 repeats and concurrent runs.
+
 ## JIT Lab v0.3.31
 
 - Extend callback confinement proofs and integer fusion, specialize known field offsets, and defer private capture vector writes for single-upvalue child closures.
