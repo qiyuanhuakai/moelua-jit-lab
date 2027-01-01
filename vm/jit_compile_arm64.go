@@ -3877,17 +3877,17 @@ func (c *a64Baseline) emitNewTblBufHelper() {
 // emitTableSlotAddr computes &t.slot(slotReg) into dstReg (clobbering tmpReg).
 // Matches Table.slotPtr: inlineSlots when slotsRef == 0, else PtrSmall(slotsRef) + slot*16.
 func (c *a64Baseline) emitTableSlotAddr(tblReg, slotReg, dstReg, tmpReg arm64.Reg) {
-	lExt := c.a.NewLabel()
-	lDone := c.a.NewLabel()
-	c.a.LDRW(dstReg, tblReg, jitTblStorageRef)
-	c.a.CBNZ(dstReg, lExt)
+	lBase := c.a.NewLabel()
+	c.a.LDRW(tmpReg, tblReg, jitTblStorageRef)
 	c.a.ADDImm(dstReg, tblReg, uint32(jitTblInlineSlots))
+	c.a.CBZ(tmpReg, lBase)
+	// Resolve the external slot base in dstReg, keeping the word offset in tmpReg.
+	c.a.LSRImm(dstReg, tmpReg, jitArenaWordBits)
+	c.a.LDRReg(dstReg, a64PagePtrs, dstReg, true)
+	c.a.ANDImm(tmpReg, tmpReg, jitArenaWordMask)
+	c.a.ADDShift(dstReg, dstReg, tmpReg, arm64.ShiftLSL, jitArenaAlignShift)
+	c.a.Bind(lBase)
 	c.a.ADDShift(dstReg, dstReg, slotReg, arm64.ShiftLSL, 4)
-	c.a.B(lDone)
-	c.a.Bind(lExt)
-	c.emitResolveSmall(dstReg, dstReg, tmpReg)
-	c.a.ADDShift(dstReg, dstReg, slotReg, arm64.ShiftLSL, 4)
-	c.a.Bind(lDone)
 }
 
 func (c *a64Baseline) loadICPtr(ipc int, dst arm64.Reg) bool {
