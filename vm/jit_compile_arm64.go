@@ -2968,6 +2968,39 @@ func (c *a64Baseline) emitSetList(ipc int, w bytecode.Instruction) {
 		c.a.MOVImm64(arm64.X5, uint64(last*16))
 		c.a.ADD(arm64.X4, arm64.X4, arm64.X5)
 	}
+	// A complete first batch can use the existing buffer as a float array.
+	// Validate every tag before changing either the payload or the layout.
+	end := c.a.NewLabel()
+	if last == 0 {
+		generic := c.a.NewLabel()
+		c.a.CBNZ(arm64.X6, generic)
+		c.a.LDRW(arm64.X5, arm64.X2, jitTblArrCap)
+		c.a.CMPImm(arm64.X5, uint32(n))
+		c.a.BCond(arm64.NE, generic)
+		c.a.LDRW(arm64.X5, arm64.X2, jitTblMetaRef)
+		c.a.CBNZ(arm64.X5, generic)
+		c.a.LDRB(arm64.X5, arm64.X2, jitTblExtraFlags)
+		c.a.CBNZ(arm64.X5, generic)
+		c.a.LDR(arm64.X5, a64Ctx, jitCtxArenaPtr)
+		c.a.CBZ(arm64.X5, generic)
+		for i := range n {
+			c.a.LDR(arm64.X1, a64Regs, int32((a+1+i)*16+8))
+			c.a.CMPImm(arm64.X1, uint32(tagFloat))
+			c.a.BCond(arm64.NE, generic)
+		}
+		for i := range n {
+			c.a.LDR(arm64.X0, a64Regs, int32((a+1+i)*16))
+			c.a.STR(arm64.X0, arm64.X4, int32(i*8))
+		}
+		c.a.MOVImm64(arm64.X5, uint64(arrFloat))
+		c.a.STRB(arm64.X5, arm64.X2, jitTblArrKind)
+		c.a.LDRB(arm64.X5, arm64.X2, jitTblFlags)
+		c.a.ANDImm(arm64.X5, arm64.X5, ^uint64(1<<jitTblFlagMayHaveNilBit))
+		c.a.STRB(arm64.X5, arm64.X2, jitTblFlags)
+		c.a.MOVImm64(arm64.X6, uint64(n))
+		c.a.B(end)
+		c.a.Bind(generic)
+	}
 	var baseOff int32
 	for i := 0; i < n; i++ {
 		c.loadReg(a+1+i, arm64.X0, arm64.X1)
@@ -2992,6 +3025,7 @@ func (c *a64Baseline) emitSetList(ipc int, w bytecode.Instruction) {
 		c.a.CSEL(arm64.X6, arm64.X5, arm64.X6, arm64.HI)
 		c.a.Bind(lSkip)
 	}
+	c.a.Bind(end)
 	c.a.STRW(arm64.X6, arm64.X2, jitTblArrLen)
 	c.a.LDR(arm64.X0, a64Ctx, jitCtxBase)
 	c.a.ADDImm(arm64.X0, arm64.X0, uint32(c.bp.maxStack))
