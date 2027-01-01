@@ -1,0 +1,51 @@
+package main
+
+import (
+	"encoding/json"
+	m "github.com/yuchanns/moelua"
+	"os"
+	"sort"
+	"strconv"
+)
+
+func must[T any](v T, e error) T {
+	if e != nil {
+		panic(e)
+	}
+	return v
+}
+func main() {
+	data := must(os.ReadFile(os.Args[1]))
+	s := must(m.New())
+	defer s.Close()
+	if s.JITEnabled() {
+		panic("probe requires interpreter")
+	}
+	if e := s.SetGlobal("N", m.Int(must(strconv.ParseInt(os.Args[2], 10, 64)))); e != nil {
+		panic(e)
+	}
+	out := must(s.DoString(string(data)))
+	sites := s.Raw().LazySites()
+	sort.Slice(sites, func(i, j int) bool {
+		a, b := sites[i], sites[j]
+		if a.ParentLine != b.ParentLine {
+			return a.ParentLine < b.ParentLine
+		}
+		return a.PC < b.PC
+	})
+	if len(out) != 1 || (!out[0].IsString() && !out[0].IsInt()) {
+		panic("expected one string or integer")
+	}
+	typ := "string"
+	if out[0].IsInt() {
+		typ = "number"
+	}
+	result := map[string]any{"sites": sites, "type": typ, "value": s.FormatValue(out[0])}
+	f := must(os.Create(os.Args[3]))
+	if e := json.NewEncoder(f).Encode(result); e != nil {
+		panic(e)
+	}
+	if e := f.Close(); e != nil {
+		panic(e)
+	}
+}

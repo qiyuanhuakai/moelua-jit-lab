@@ -1,0 +1,123 @@
+package vm
+
+import (
+	"github.com/yuchanns/moelua/bytecode"
+	"github.com/yuchanns/moelua/internal/jit/ir"
+)
+
+// LazySite records only successful OP_CLOSURE allocations. No PC, register,
+// GC state, Lua dispatch, or closure materialization is modified by the probe.
+type LazySite struct {
+	Source                                                                                     string
+	ParentLine, PC, CallLine, ClosureLine, Captures                                            int
+	Created, Direct, Proven, Bounds, Empty, PendingGC, Observable, Candidate, ClosureSlotBytes uint64
+}
+
+type lazyKey struct {
+	parent *bytecode.Proto
+	pc     int
+}
+
+func (s *State) LazySites() []*LazySite {
+	result := make([]*LazySite, 0, len(s.lazySites))
+	for _, site := range s.lazySites {
+		result = append(result, site)
+	}
+	return result
+}
+
+func (s *State) observeLazy(th *Thread, bp *boundProto, pc int, w bytecode.Instruction, regs *[256]Value, cl *Closure) {
+	p := bp.proto
+	key := lazyKey{p, pc}
+	if s.lazySites == nil {
+		s.lazySites = make(map[lazyKey]*LazySite)
+	}
+	site := s.lazySites[key]
+	if site == nil {
+		site = &LazySite{Source: p.Source, ParentLine: p.LineDefined, PC: pc, CallLine: getFuncLine(p, pc), ClosureLine: p.Protos[w.Bx()].LineDefined, Captures: int(cl.nUpvals)}
+		s.lazySites[key] = site
+	}
+	site.Created++
+	if pc+1 >= len(p.Code) {
+		return
+	}
+	call := p.Code[pc+1]
+	// Count void invocations with two fixed arguments, e.g. obj:visit(fn).
+	if call.Op() != bytecode.OP_CALL || call.B() != 3 || call.C() != 1 || w.A() != call.A()+2 {
+		return
+	}
+	site.Direct++
+	fn, recv := regs[call.A()], regs[call.A()+1]
+	if !fn.IsClosure() || !recv.IsTable() {
+		return
+	}
+	cbp := s.boundProtoOf(s.asClosure(fn))
+	if cbp == nil || cbp.numParams != 2 {
+		return
+	}
+	use, ok := ir.AnalyzeCallbackEscape(cbp.proto, 1)
+	if !ok {
+		return
+	}
+	site.Proven++
+	empty, ok := s.lazyEmpty(cbp, s.asTable(recv), use.MovePC)
+	if !ok {
+		return
+	}
+	site.Bounds++
+	if !empty {
+		return
+	}
+	site.Empty++
+	// GC readiness is measured AFTER the real closure and upvalues were allocated.
+	// The remaining candidates are opportunities, not permission to elide allocation.
+	if s.gcNeedsCheck() {
+		site.PendingGC++
+		return
+	}
+	if th.hookMask != 0 || s.intrFlag != nil || s.allocGuarded || s.closeSelfPending || !s.collector.IsRunning() {
+		site.Observable++
+		return
+	}
+	site.Candidate++
+	site.ClosureSlotBytes += uint64(s.arena.SlotSize(cl.self))
+}
+
+// Evaluate only direct integer fields, optional integer ADDI and a literal step.
+// No __index evaluation, equality metamethod, user code, or type coercion.
+func (s *State) lazyEmpty(bp *boundProto, t *Table, move int) (bool, bool) {
+	c := bp.proto.Code
+	if len(c) < 6 {
+		return false, false
+	}
+	var bounds [2]int64
+	for i := 0; i < 2; i++ {
+		w := c[i]
+		if w.Op() != bytecode.OP_GETFIELD || w.A() != 2+i || w.B() != 0 || w.C() >= len(bp.consts) {
+			return false, false
+		}
+		k := bp.consts[w.C()]
+		if !k.IsString() {
+			return false, false
+		}
+		v := t.RawGetStr(s, s.asString(k))
+		if !v.IsInt() {
+			return false, false
+		}
+		bounds[i] = v.Int()
+	}
+	i := 2
+	if w := c[i]; w.Op() == bytecode.OP_ADDI && w.A() == 3 && w.B() == 3 && c[i+1].Op() == bytecode.OP_MMBINI {
+		bounds[1] += int64(w.SC())
+		i += 2
+	}
+	if i+2 >= len(c) || c[i].Op() != bytecode.OP_LOADI || c[i].A() != 4 {
+		return false, false
+	}
+	step := c[i].SBx()
+	prep := c[i+1]
+	if step == 0 || prep.Op() != bytecode.OP_FORPREP || prep.A() != 2 || move <= i+1 || i+3+prep.Bx() != len(c)-1 || c[len(c)-1].Op() != bytecode.OP_RETURN0 {
+		return false, false
+	}
+	return (step > 0 && bounds[0] > bounds[1]) || (step < 0 && bounds[0] < bounds[1]), true
+}
