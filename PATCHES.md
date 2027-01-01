@@ -349,6 +349,16 @@
 | 254 | `edfbda8` | — | 正确性/IR | **在 `elimDeadLoopVars` 将 `owner == 0` 的未引用 `OpGetVar` 保守视作 `usedOutside`（AMD64+ARM64）**：修复 `f711dbc` 在 `hoistInnerWhileInvariantSlots` 与 `runDCE` 之间误删 `awfy/NBody` `iBody` `OpSetVar` 导致的去优化状态陈旧缺陷 |
 | 255 | `3ff8305` | `v0.3.26` | 正确性/ARM64 | **修复 ARM64 `OP_SETLIST` 与 10 处自递归 `call1Off` 的 `LDP`/`STP` 偏移越界（`>= 512`）**：`emit_check.py` + 扩展 `ichor_grace` 在 `std_grace_sha512`/`std_shared_sha256` 捕获 `pair offset 512 out of [-512, 504]`；`OP_SETLIST` 按需 `ADDImm` 推进 `X4`（`n<=32` 零额外指令），新增 `storePair`（超界回退 `STR`+`STR`）并补 `TestARM64PairOffsetBounds` |
 
+### `v0.3.27`（`256`–`258`）：Arena `sparePages` 动态上限修复、Tier-2 反馈签名记忆化与通用自身槽叶方法内联
+
+> 注：实验性 A2（`e45a8a8` 跨 `OP_SELF` 复用 `*Table`）经 CPU 15 7 轮配对 A/B 验证回退（`UP-32` `1.005× → 0.995×`），已回滚未保留。
+
+| # | 提交 | 标签 | 分类 | 机制、意义与作用 |
+|---:|---|---|---|---|
+| 256 | `84873f4` | — | 正确性/Arena | **在 `reclaimEmptyPage` 全分支强制执行动态 `sparePages` 上限**：修复释放非 `PageSize` 小页/共享页时跳过裁剪导致的约 `448 KiB` 残留（`activePages==1` 时由 `8` 裁至 `1`），新增 `TestSparePagesTrimmedWhenSmallPagesDropActivePages` |
+| 257 | `a6c563b` | — | 性能/JIT | **零分配 `feedbackQuickSig` 记忆化无效果 Tier-2 检查并缓存 `protoHasLoop`**：签名涵盖 `algFlags`/IC/`polyRef`/前 8 个自身槽位类型与 `arrKind`/上值，避免重复反馈收集与 SSA 优化；`UP-32` `tier2_diag` 中 `sigSkips` `0 → 49`、`noEffect` `304 → 246`（全部 `35` 个 `optLoops` 零损失） |
+| 258 | `f0c15ca` | — | 性能/JIT | **扩展 AMD64/ARM64 基线叶方法内联（布尔 DAG、自身槽比较与事务性自身槽写回）**：新增 `leafPlanSelfFieldBool`、`leafPlanSelfFieldCmp`、`leafPlanSelfFieldSet`（Phase 1 守卫 `isProto == 0`/非 `nil` 或 `noMeta`/`epoch`/黑对象 GC 屏障后再提交；允许 `cArg==1/2` 语句调用与捕获 `nil`）；补全 `OP_SELF` 被调 `FieldFeedback` 的 `NoMeta`/`OwnNilSafe`/`ProtoEpoch` 并收集 `OP_SETFIELD` 反馈；附 5 项 4,000 次迭代双态一致性测试 |
+
 ---
 
 ## SSA 通用算法优化规则体系（`AlgR1`–`AlgR7`）
@@ -374,4 +384,4 @@
 - **冷退出上下文、源码位置与独立堆探针**：在独立诊断进程采集 `native_to_go_by_opcode`、细分 `exit_context`、Lua 行号/PC 级冷退出位置（`sites`）、Tier-2 编译/拒绝/去优化计数与进程级 Go 堆分配/GC 计数（`heap`）。
 - **仓库内置遥测与验证**：提供 `MOELUA_JIT_ALG`（`all`/`off`/`dry`/逐规则）与 `AlgStats`/`AlgDiag`、`vm/jit_feedback.go` 类型与 `preheader` 失败反馈、SHA-256 离线 PGO 缓存、`cmd/benchcmp` 子进程峰值 RSS 探针、454 项 PUC Lua 5.5.1 自动差分模糊器及跨平台 ARM64 蹦床自测；外部 Python/Go `-overlay` 工具与离线看板保留在仓库外以保持 Go 模块零额外依赖。
 
-**验证汇总（`v0.3.26` / `3ff8305`）**：`go test -count=1 ./...` 全包 PASS（含 `LUA55_TESTES`、`TestARM64PairOffsetBounds`、**454+ 项 `R1..R7` 自动差分模糊 0 差异**、全部 `v0.3.24`–`v0.3.26` 回归测试及 `cmd/moelua-slim`/`cmd/moelua-batch` `-race`）、4 个构建标签全通过、`GOOS=linux GOARCH=arm64` 交叉 `go vet`/`go build` 全通过、`build_check.py` **16/16**、`emit_check.py` **168/168 PASS**（1,301 次 ARM64 代码生成，0 错误，含全部 37 项 `ichor_grace` 与新增 `checks/*`）；锁核 `CPU 15` 全 103 项中位数达 **`9.7678×`**（**`53/103 ≥ 8.0×`**，几何平均 **`17.3866×`**），`ichor_grace` 37 项对拍上游几何平均 **`2.2411×`**（`self_geo` **`4.1577×`**，对拍 PUC Lua 5.5.1 **`4.3657×`**）。
+**验证汇总（`v0.3.27` / `f0c15ca`，本地未推送）**：`go test -count=1 ./...` 全包 PASS（含 `LUA55_TESTES`、`TestARM64PairOffsetBounds`、**454+ 项 `R1..R7` 自动差分模糊 0 差异**、新增 `TestSparePagesTrimmedWhenSmallPagesDropActivePages`、`TestFeedbackQuickSigTransitionsAndZeroAlloc`、`TestTier2NoEffectMemoAndLoopFreeFlag`、`TestLeafInlineSelfFieldBoolCmpSetParity` 及 `cmd/moelua-slim`/`cmd/moelua-batch` `-race`）、4 个构建标签全通过、`GOOS=linux GOARCH=arm64` 交叉 `go vet`/`go build` 全通过、`build_check.py` **16/16**、`emit_check.py` **168/168 PASS**（0 错误）；锁核 `CPU 15` 上 `from26`（`UP-32` vs `v0.3.26` `40bf476`）批量总耗时 **`2684.29 → 2605.00 ms`（`1.0304×`）**，`trad-25` 对拍上游 **`2.1622×`**，`ichor_grace` 37 项 **`2.3651×`**，全 140 项 **`9.4736×`**（中位数 `3.6347×`，`135/140 ≥ 1×`）。
