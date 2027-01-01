@@ -3894,6 +3894,31 @@ func (c *a64Baseline) emitTableSlotAddr(tblReg, slotReg, dstReg, tmpReg arm64.Re
 	c.a.ADDShift(dstReg, dstReg, slotReg, arm64.ShiftLSL, 4)
 }
 
+// emitFixedTableSlot folds the slot number from a shape-guarded leaf.
+// A field beyond the inline capacity always has an external backing store.
+// Small offsets can still refer to preallocated external storage.
+func (c *a64Baseline) emitFixedTableSlot(tbl arm64.Reg, slot int, dst, tmp arm64.Reg) {
+	off := int32(slot) * 16
+	resolve := func() {
+		c.emitResolveSmall(dst, dst, tmp)
+		if off != 0 {
+			c.a.ADDImm(dst, dst, uint32(off))
+		}
+	}
+	c.a.LDRW(dst, tbl, jitTblStorageRef)
+	if slot >= len(Table{}.inlineSlots) {
+		resolve()
+		return
+	}
+	ext, done := c.a.NewLabel(), c.a.NewLabel()
+	c.a.CBNZ(dst, ext)
+	c.a.ADDImm(dst, tbl, uint32(jitTblInlineSlots+off))
+	c.a.B(done)
+	c.a.Bind(ext)
+	resolve()
+	c.a.Bind(done)
+}
+
 func (c *a64Baseline) loadICPtr(ipc int, dst arm64.Reg) bool {
 	if ipc >= len(c.bp.icSlots) || c.bp.icSlots[ipc] < 0 {
 		return false
@@ -6975,8 +7000,7 @@ func (c *a64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, sc *ir.SelfCall
 	c.a.BCond(arm64.NE, lRestore)
 
 	if plan.kind == leafPlanCallFieldGet {
-		c.a.MOVImm32(arm64.X3, uint32(plan.getFieldSlot))
-		c.emitTableSlotAddr(arm64.X2, arm64.X3, arm64.X4, arm64.X5)
+		c.emitFixedTableSlot(arm64.X2, int(plan.getFieldSlot), arm64.X4, arm64.X5)
 		c.a.LDP(arm64.X0, arm64.X1, arm64.X4, 0)
 		if !plan.getFieldNoMeta {
 			lGFStore := c.a.NewLabel()
@@ -7006,13 +7030,11 @@ func (c *a64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, sc *ir.SelfCall
 	}
 
 	if plan.kind == leafPlanSelfFieldCmp {
-		c.a.MOVImm32(arm64.X3, uint32(plan.cmpF1.Slot))
-		c.emitTableSlotAddr(arm64.X2, arm64.X3, arm64.X4, arm64.X5)
+		c.emitFixedTableSlot(arm64.X2, int(plan.cmpF1.Slot), arm64.X4, arm64.X5)
 		c.a.LDP(arm64.X6, arm64.X7, arm64.X4, 0)
 		c.a.CBNZ(arm64.X7, lRestore)
 
-		c.a.MOVImm32(arm64.X3, uint32(plan.cmpF2.Slot))
-		c.emitTableSlotAddr(arm64.X2, arm64.X3, arm64.X4, arm64.X5)
+		c.emitFixedTableSlot(arm64.X2, int(plan.cmpF2.Slot), arm64.X4, arm64.X5)
 		c.a.LDP(arm64.X8, arm64.X7, arm64.X4, 0)
 		c.a.CBNZ(arm64.X7, lRestore)
 
@@ -7058,8 +7080,7 @@ func (c *a64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, sc *ir.SelfCall
 		for _, sop := range plan.setOps {
 			if !sop.noMeta {
 				lSlotOK := c.a.NewLabel()
-				c.a.MOVImm32(arm64.X3, uint32(sop.slot))
-				c.emitTableSlotAddr(arm64.X2, arm64.X3, arm64.X4, arm64.X5)
+				c.emitFixedTableSlot(arm64.X2, int(sop.slot), arm64.X4, arm64.X5)
 				c.a.LDR(arm64.X6, arm64.X4, jitValTag)
 				c.a.CMPImm(arm64.X6, uint32(tagNil))
 				c.a.BCond(arm64.NE, lSlotOK)
@@ -7086,8 +7107,7 @@ func (c *a64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, sc *ir.SelfCall
 			}
 		}
 		for _, sop := range plan.setOps {
-			c.a.MOVImm32(arm64.X3, uint32(sop.slot))
-			c.emitTableSlotAddr(arm64.X2, arm64.X3, arm64.X4, arm64.X5)
+			c.emitFixedTableSlot(arm64.X2, int(sop.slot), arm64.X4, arm64.X5)
 			if sop.isParam {
 				c.loadReg(a+1+int(sop.paramIdx), arm64.X6, arm64.X7)
 				c.a.STP(arm64.X6, arm64.X7, arm64.X4, 0)
@@ -7133,8 +7153,7 @@ func (c *a64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, sc *ir.SelfCall
 			switch mw.Op() {
 			case bytecode.OP_GETFIELD:
 				ff := plan.boolFields[mpc]
-				c.a.MOVImm32(arm64.X3, uint32(ff.Slot))
-				c.emitTableSlotAddr(arm64.X2, arm64.X3, arm64.X4, arm64.X5)
+				c.emitFixedTableSlot(arm64.X2, int(ff.Slot), arm64.X4, arm64.X5)
 				c.a.LDP(arm64.X0, arm64.X1, arm64.X4, 0)
 				if !ff.NoMeta {
 					lOK := c.a.NewLabel()
@@ -7239,8 +7258,7 @@ func (c *a64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, sc *ir.SelfCall
 		c.a.STR(arm64.X2, a64Ctx, jitCtxOptSpill+0)
 		for _, cl := range plan.clauses {
 			c.a.LDR(arm64.X2, a64Ctx, jitCtxOptSpill+0)
-			c.a.MOVImm32(arm64.X3, uint32(cl.fieldSlot))
-			c.emitTableSlotAddr(arm64.X2, arm64.X3, arm64.X4, arm64.X5)
+			c.emitFixedTableSlot(arm64.X2, int(cl.fieldSlot), arm64.X4, arm64.X5)
 			c.a.LDP(arm64.X0, arm64.X1, arm64.X4, 0)
 			c.a.CMPImm(arm64.X1, uint32(tagTable))
 			c.a.BCond(arm64.NE, lRestore)
@@ -7313,8 +7331,7 @@ func (c *a64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, sc *ir.SelfCall
 			c.a.MOVImm32(arm64.X5, plan.walkNodeShape)
 			c.a.CMPW(arm64.X4, arm64.X5)
 			c.a.BCond(arm64.NE, lCheckNil)
-			c.a.MOVImm32(arm64.X3, uint32(plan.walkNodeSlot))
-			c.emitTableSlotAddr(arm64.X2, arm64.X3, arm64.X6, arm64.X5)
+			c.emitFixedTableSlot(arm64.X2, int(plan.walkNodeSlot), arm64.X6, arm64.X5)
 			c.a.LDP(bitsReg, tagReg, arm64.X6, 0)
 			if !plan.walkOwnNilSafe {
 				c.a.CMPImm(tagReg, uint32(tagNil))
@@ -7373,8 +7390,7 @@ func (c *a64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, sc *ir.SelfCall
 		}
 		for fi, f := range plan.fields {
 			c.a.LDR(arm64.X2, a64Ctx, jitCtxOptSpill+64)
-			c.a.MOVImm32(arm64.X3, uint32(f.slot))
-			c.emitTableSlotAddr(arm64.X2, arm64.X3, arm64.X4, arm64.X5)
+			c.emitFixedTableSlot(arm64.X2, int(f.slot), arm64.X4, arm64.X5)
 			c.a.LDP(arm64.X0, arm64.X1, arm64.X4, 0)
 			c.a.CMPImm(arm64.X1, uint32(tagTable))
 			c.a.BCond(arm64.NE, lRestore)
