@@ -967,10 +967,7 @@ func (e *a64OptEmit) emitLoadProtoField(tblR arm64.Reg, loc ir.RegLoc, hasLoc bo
 		e.a.STR(arm64.X14, a64Ctx, jitCtxOptSpill+30*8)
 
 		// Load key = consts[constIdx] into X14=bits, X15=tag.
-		e.a.LDR(arm64.X14, a64Ctx, jitCtxConsts)
-		e.a.MOVImm64(arm64.X15, uint64(int64(constIdx)*16))
-		e.a.ADD(arm64.X14, arm64.X14, arm64.X15)
-		e.a.LDP(arm64.X14, arm64.X15, arm64.X14, 0)
+		e.c.loadConst(int(constIdx), arm64.X14, arm64.X15)
 
 		// Verify key is absent (or tagNil) on receiver. Fast skip if receiver shape length == 0.
 		lCheckProto := e.a.NewLabel()
@@ -1506,10 +1503,9 @@ func (e *a64OptEmit) emitPreheader(defaultFail arm64.Label) {
 			e.a.CMPImm(arm64.X13, uint32(tagTable))
 			e.a.BCond(arm64.NE, fail)
 			e.c.emitResolveSmall(arm64.X12, arm64.X15, arm64.X14) // X15 = *Table (_ENV)
-			e.a.LDR(arm64.X16, a64Ctx, jitCtxIC)
-			e.a.CBZ(arm64.X16, fail)
+			e.a.CBZ(a64IC, fail)
 			e.a.MOVImm32(arm64.X12, uint32(in.AuxIdx*jitICSize))
-			e.a.ADD(arm64.X16, arm64.X16, arm64.X12)
+			e.a.ADD(arm64.X16, a64IC, arm64.X12)
 			e.a.LDRB(arm64.X12, arm64.X16, jitICKind)
 			e.a.CMPImm(arm64.X12, uint32(icEnvSlot))
 			e.a.BCond(arm64.NE, fail)
@@ -1583,13 +1579,12 @@ func (e *a64OptEmit) emitPreheader(defaultFail arm64.Label) {
 				e.a.B(fail)
 				break
 			}
-			e.a.LDR(arm64.X13, a64Ctx, jitCtxIC)
-			e.a.CBZ(arm64.X13, fail)
+			e.a.CBZ(a64IC, fail)
 			e.a.LDRW(arm64.X12, a64Ctx, jitCtxRootShapeRef)
 			checkOne := func(pc, slotIdx int) {
 				off := e.c.bp.icSlots[pc] * jitICSize
 				e.a.MOVImm32(arm64.X15, uint32(off))
-				e.a.ADD(arm64.X15, arm64.X13, arm64.X15)
+				e.a.ADD(arm64.X15, a64IC, arm64.X15)
 				e.a.LDRB(arm64.X14, arm64.X15, jitICKind)
 				e.a.CMPImm(arm64.X14, uint32(icAddSlot))
 				e.a.BCond(arm64.NE, fail)
@@ -2463,10 +2458,7 @@ func (e *a64OptEmit) emitPreheader(defaultFail arm64.Label) {
 				}
 				e.a.STR(tblR, a64Ctx, jitCtxOptVecTmp)
 				e.a.LDRW(arm64.X13, tblR, jitTblShapeRef)
-				e.a.LDR(arm64.X14, a64Ctx, jitCtxConsts)
-				e.a.MOVImm64(arm64.X15, uint64(int64(constIdx)*16))
-				e.a.ADD(arm64.X14, arm64.X14, arm64.X15)
-				e.a.LDP(arm64.X14, arm64.X15, arm64.X14, 0) // X14=keyBits, X15=keyTag
+				e.c.loadConst(int(constIdx), arm64.X14, arm64.X15) // X14=keyBits, X15=keyTag
 				e.a.MOVZ(arm64.X17, 32, 0)
 				lWalk := e.a.NewLabel()
 				lNext := e.a.NewLabel()
