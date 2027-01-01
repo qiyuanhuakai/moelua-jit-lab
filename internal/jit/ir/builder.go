@@ -3473,6 +3473,19 @@ func (b *loopBuilder) readSlot(blk *Block, slot uint8, want Type, pc int) (ValID
 	if t == TUnknown {
 		t = want
 	}
+	// A branch can copy an untyped invariant into a typed join variable.
+	// Use that destination as a specialization hint only for direct scalar
+	// transfers. The preheader still checks the exact source tag, so an
+	// integer is never silently widened on a float path (or vice versa).
+	if t == TUnknown {
+		w := b.code[pc]
+		if vi, ok := b.varIdx[uint8(w.A())]; ok && w.B() == int(slot) {
+			dst := b.reg.Vars[vi].Type
+			if w.Op() == bytecode.OP_MOVE || w.Op() == bytecode.OP_ADDI && (dst == TInt || dst == TFloat) {
+				t = dst
+			}
+		}
+	}
 	var v ValID
 	switch t {
 	case TInt:
