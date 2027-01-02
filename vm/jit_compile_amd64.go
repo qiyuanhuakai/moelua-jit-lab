@@ -2850,6 +2850,10 @@ func (c *x64Baseline) emitTblSetOOBHelper() {
 	c.a.SHLQImm(amd64.R11, 4)
 
 	c.a.Bind(lGATypeOK)
+	// Inline arrays must spill via Go's growTableArr rather than freeing t.self+6.
+	c.a.MOVZXBL(amd64.RCX, amd64.BaseDisp(tblReg, jitTblExtraFlags))
+	c.a.TESTQImm(amd64.RCX, 1<<jitTblExtraInlineArrBit)
+	c.a.JCC(amd64.NE, lCold)
 	// R11 = oldBytes; check oldRef non-null and small.
 	c.a.MOVLLoad(amd64.R8, amd64.BaseDisp(tblReg, jitTblArrRef))
 	c.a.TESTL(amd64.R8, amd64.R8)
@@ -3120,7 +3124,8 @@ func (c *x64Baseline) emitSetList(ipc int, w bytecode.Instruction) {
 		c.a.JCC(amd64.NE, lGeneric)
 		c.a.CMPLMemImm(amd64.BaseDisp(amd64.RSI, jitTblMetaRef), 0)
 		c.a.JCC(amd64.NE, lGeneric)
-		c.a.CMPBMemImm(amd64.BaseDisp(amd64.RSI, jitTblExtraFlags), 0)
+		c.a.MOVZXBL(amd64.RAX, amd64.BaseDisp(amd64.RSI, jitTblExtraFlags))
+		c.a.TESTQImm(amd64.RAX, ^int32(1<<jitTblExtraInlineArrBit))
 		c.a.JCC(amd64.NE, lGeneric)
 		c.a.CMPQMemImm(amd64.BaseDisp(x64Ctx, jitCtxArenaPtr), 0)
 		c.a.JCC(amd64.E, lGeneric)
@@ -3624,6 +3629,30 @@ func (c *x64Baseline) emitNewTable(ipc int, w bytecode.Instruction) {
 			c.a.ADDQImm(amd64.RDX, int32(w.A()+1))
 			c.a.MOVQStore(amd64.BaseDisp(amd64.RCX, jitThTop), amd64.RDX)
 		}
+		c.a.JMP(c.pcLabels[ipc+2])
+		return
+	}
+
+	if isArr == 1 && vb == 0 && bufElems >= 1 && bufElems <= maxInlineRecord {
+		if bufElems <= 2 {
+			c.loadExtraHelper(amd64.RCX, jitCtxHelperNewTblSmall)
+		} else {
+			c.loadExtraHelper(amd64.RCX, jitCtxHelperNewTblFour)
+		}
+		c.a.CALLReg(amd64.RCX)
+		c.a.TESTL(amd64.RAX, amd64.RAX)
+		c.a.JCC(amd64.E, c.cold(ipc))
+		c.a.LEAQ(amd64.RCX, amd64.BaseDisp(amd64.RAX, jitTblInlineSlotsWords))
+		c.a.MOVLStore(amd64.BaseDisp(amd64.R10, jitTblArrRef), amd64.RCX)
+		c.a.MOVLStoreImm32(amd64.BaseDisp(amd64.R10, jitTblArrCap), uint32(bufElems))
+		c.a.MOVBStoreImm8(amd64.BaseDisp(amd64.R10, jitTblExtraFlags), 1<<jitTblExtraInlineArrBit)
+		c.a.MOVBStoreImm8(amd64.BaseDisp(amd64.R10, jitTblSlotsCap), 0)
+		c.a.MOVBStoreImm8(amd64.BaseDisp(amd64.R10, jitTblArrKind), uint8(arrGeneric))
+		c.storeRegTagImm(w.A(), amd64.RAX, int32(tagTable))
+		c.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxTh))
+		c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxBase))
+		c.a.ADDQImm(amd64.RDX, int32(w.A()+1))
+		c.a.MOVQStore(amd64.BaseDisp(amd64.RCX, jitThTop), amd64.RDX)
 		c.a.JMP(c.pcLabels[ipc+2])
 		return
 	}

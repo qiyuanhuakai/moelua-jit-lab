@@ -2762,6 +2762,9 @@ func (c *a64Baseline) emitTblSetOOBHelper() {
 	c.a.LSLImm(arm64.X12, idxReg, 4)
 
 	c.a.Bind(lGATypeOK)
+	// Inline arrays must spill via Go's growTableArr rather than freeing t.self+6.
+	c.a.LDRB(arm64.X13, tblReg, jitTblExtraFlags)
+	c.a.TBNZ(arm64.X13, jitTblExtraInlineArrBit, lCold)
 	// X12 = oldBytes; check oldRef non-null and small.
 	c.a.LDRW(arm64.X13, tblReg, jitTblArrRef)
 	c.a.CBZ(arm64.X13, lCold)
@@ -3023,6 +3026,7 @@ func (c *a64Baseline) emitSetList(ipc int, w bytecode.Instruction) {
 		c.a.LDRW(arm64.X5, arm64.X2, jitTblMetaRef)
 		c.a.CBNZ(arm64.X5, generic)
 		c.a.LDRB(arm64.X5, arm64.X2, jitTblExtraFlags)
+		c.a.ANDImm(arm64.X5, arm64.X5, ^uint64(1<<jitTblExtraInlineArrBit))
 		c.a.CBNZ(arm64.X5, generic)
 		c.a.LDR(arm64.X5, a64Ctx, jitCtxArenaPtr)
 		c.a.CBZ(arm64.X5, generic)
@@ -3511,6 +3515,33 @@ func (c *a64Baseline) emitNewTable(ipc int, w bytecode.Instruction) {
 			c.a.ADDImm(arm64.X10, arm64.X10, uint32(w.A()+1))
 			c.a.STR(arm64.X10, arm64.X9, jitThTop)
 		}
+		c.a.B(c.pcLabels[ipc+2])
+		return
+	}
+
+	if isArr == 1 && vb == 0 && bufElems >= 1 && bufElems <= maxInlineRecord {
+		if bufElems <= 2 {
+			c.loadExtraHelper(arm64.X16, jitCtxHelperNewTblSmall)
+		} else {
+			c.loadExtraHelper(arm64.X16, jitCtxHelperNewTblFour)
+		}
+		c.a.BLR(arm64.X16)
+		c.a.CBZ(arm64.X0, c.cold(ipc))
+		c.a.ADDImm(arm64.X9, arm64.X0, uint32(jitTblInlineSlotsWords))
+		c.a.STRW(arm64.X9, arm64.X7, jitTblArrRef)
+		c.a.MOVZ(arm64.X9, uint16(bufElems), 0)
+		c.a.STRW(arm64.X9, arm64.X7, jitTblArrCap)
+		c.a.MOVZ(arm64.X9, 1<<jitTblExtraInlineArrBit, 0)
+		c.a.STRB(arm64.X9, arm64.X7, jitTblExtraFlags)
+		c.a.STRB(arm64.XZR, arm64.X7, jitTblSlotsCap)
+		c.a.MOVZ(arm64.X9, uint16(arrGeneric), 0)
+		c.a.STRB(arm64.X9, arm64.X7, jitTblArrKind)
+		c.a.MOVZ(arm64.X1, uint16(tagTable), 0)
+		c.storeReg(w.A(), arm64.X0, arm64.X1)
+		c.a.LDR(arm64.X9, a64Ctx, jitCtxTh)
+		c.a.LDR(arm64.X10, a64Ctx, jitCtxBase)
+		c.a.ADDImm(arm64.X10, arm64.X10, uint32(w.A()+1))
+		c.a.STR(arm64.X10, arm64.X9, jitThTop)
 		c.a.B(c.pcLabels[ipc+2])
 		return
 	}

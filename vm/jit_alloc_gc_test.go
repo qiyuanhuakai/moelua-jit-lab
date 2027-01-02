@@ -354,3 +354,68 @@ func TestVirtualProxyMetatableSemantics(t *testing.T) {
 		})
 	}
 }
+
+func TestInlineSmallArrayTableSemantics(t *testing.T) {
+	for _, jitOn := range []bool{false, true} {
+		if jitOn && !JITSupported() {
+			continue
+		}
+		name := "interp"
+		if jitOn {
+			name = "jit"
+		}
+		t.Run(name, func(t *testing.T) {
+			s, err := NewStateWithLibs(LibBase|LibTable|LibString, true, 0, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			s.SetJITEnabled(jitOn)
+			runAllocGCLua(t, s, `
+				local function make_trees(d)
+					if d == 0 then return { false, false } end
+					return { make_trees(d - 1), make_trees(d - 1) }
+				end
+				local function count_trees(n)
+					if n[1] then return 1 + count_trees(n[1]) + count_trees(n[2]) end
+					return 1
+				end
+				assert(count_trees(make_trees(10)) == 2047)
+
+				-- 1..4 element generic & float-unboxed arrays + growth + promotion + string fields + rehash.
+				for i = 1, 100 do
+					local t1 = { i }
+					local t2 = { i + 0.5, i + 1.5 }
+					local t3 = { i, i + 1, i + 2 }
+					local t4 = { 1.25, 2.5, 3.75, 4.0 }
+					assert(#t1 == 1 and t1[1] == i)
+					assert(#t2 == 2 and t2[1] == i + 0.5 and t2[2] == i + 1.5)
+					assert(#t3 == 3 and t3[3] == i + 2)
+					assert(#t4 == 4 and t4[4] == 4.0)
+
+					-- In-place float -> generic promotion on inline array.
+					t2[1] = "str"
+					assert(t2[1] == "str" and t2[2] == i + 1.5)
+
+					-- Spill beyond 4 elements.
+					t4[5] = 5.5
+					t4[6] = 6.5
+					assert(#t4 == 6 and t4[1] == 1.25 and t4[6] == 6.5)
+
+					-- Add string fields (growShapeSlots) & hash keys to inline array table.
+					t3.a = "hello"
+					t3.b = i * 2
+					t3[100] = "sparse"
+					assert(t3[1] == i and t3[3] == i + 2 and t3.a == "hello" and t3.b == i * 2 and t3[100] == "sparse")
+				end
+				collectgarbage("collect")
+			`)
+			if err := s.CollectFull(); err != nil {
+				t.Fatalf("CollectFull: %v", err)
+			}
+			if s.mem.Live() < s.arena.AllocBytes() {
+				t.Fatalf("ledger drift: mem.Live=%d arena=%d", s.mem.Live(), s.arena.AllocBytes())
+			}
+		})
+	}
+}

@@ -153,6 +153,7 @@ func TestARM64LogicalImmediatesEncodable(t *testing.T) {
 		"jitTblFlagMayHaveNilBit": uint64(jitTblFlagMayHaveNilBit),
 		"jitTblExtraAutoSpecBit":     uint64(jitTblExtraAutoSpecBit),
 		"jitTblExtraVirtualProxyBit": uint64(jitTblExtraVirtualProxyBit),
+		"jitTblExtraInlineArrBit":    uint64(jitTblExtraInlineArrBit),
 		"TMEq":                       uint64(TMEq),
 	}
 

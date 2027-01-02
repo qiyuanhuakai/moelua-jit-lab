@@ -384,6 +384,8 @@ const (
 	jitTblExtraFlags           = int32(unsafe.Offsetof(Table{}.extraFlags))
 	jitTblExtraAutoSpecBit     = tblExtraAutoSpecBit
 	jitTblExtraVirtualProxyBit = tblExtraVirtualProxyBit
+	jitTblExtraInlineArrBit    = tblExtraInlineArrBit
+	jitTblInlineSlotsWords     = int32(inlineSlotsWordOff)
 	jitTMNewIndexBit           = uint8(TMNewIndex)
 	jitTMEqBit                 = uint8(TMEq)
 	jitFramePCall              = uint8(framePCall)

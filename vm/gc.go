@@ -173,10 +173,10 @@ func (s *State) gcMarkAndClassify(c *arena.Collector, ref arena.ObjRef, ptr unsa
 		return true
 	case gcKindTable:
 		t := (*Table)(ptr)
-		if t.arrRef != arena.NullRef || t.storageRef != arena.NullRef {
+		if t.hasExternalArr() || t.storageRef != arena.NullRef {
 			a := s.arena
 			var aux int64
-			if t.arrRef != arena.NullRef {
+			if t.hasExternalArr() {
 				aux += int64(a.SlotSize(t.arrRef))
 			}
 			if t.storageRef != arena.NullRef {
@@ -273,7 +273,7 @@ func (s *State) gcAuxBytesPtr(a *arena.Arena, ref arena.ObjRef, ptr unsafe.Point
 	case gcKindTable:
 		t := (*Table)(ptr)
 		var total int64
-		if t.arrRef != arena.NullRef {
+		if t.hasExternalArr() {
 			total += int64(a.SlotSize(t.arrRef))
 		}
 		if t.storageRef != arena.NullRef {
@@ -564,7 +564,7 @@ func (s *State) markSmallWhite(c *arena.Collector, ref arena.ObjRef, ptr unsafe.
 	switch hdr.Kind {
 	case gcKindTable:
 		t := (*Table)(ptr)
-		if t.arrRef == arena.NullRef && t.storageRef == arena.NullRef {
+		if !t.hasExternalArr() && t.storageRef == arena.NullRef {
 			c.MarkWorkPtr(ref, ptr, hdr)
 			return
 		}
@@ -610,7 +610,12 @@ func (s *State) gcTraverseTable(c *arena.Collector, t *Table) int64 {
 	var work int64 = 1
 	if !weakK && !weakV {
 		if t.arrKind == arrGeneric && t.arrLen > 0 {
-			arr := t.arrValSlice(a)
+			var arr []Value
+			if t.hasInlineArr() {
+				arr = unsafe.Slice(&t.inlineSlots[0], int(t.arrLen))
+			} else {
+				arr = t.arrValSlice(a)
+			}
 			for i := range arr {
 				if arr[i].IsGCObject() {
 					ref := arr[i].Ref()
@@ -1271,7 +1276,7 @@ func freeAuxNoLedger(a *arena.Arena, ref arena.ObjRef) int64 {
 
 func (s *State) gcFreeTableAux(a *arena.Arena, t *Table) int64 {
 	var freed int64
-	if t.arrRef != arena.NullRef {
+	if t.hasExternalArr() {
 		freed += freeAuxNoLedger(a, t.arrRef)
 	}
 	if t.storageRef != arena.NullRef {
@@ -1332,7 +1337,7 @@ func (s *State) gcSweepWordAux(a *arena.Arena, wordBase unsafe.Pointer, stride u
 			switch hdr.Kind {
 			case gcKindTable:
 				t := (*Table)(ptr)
-				if t.storageRef != arena.NullRef || t.arrRef != arena.NullRef {
+				if t.storageRef != arena.NullRef || t.hasExternalArr() {
 					auxFreed += s.gcFreeTableAux(a, t)
 				}
 			case gcKindClosure:
@@ -1363,7 +1368,7 @@ func (s *State) gcSweepWordAux(a *arena.Arena, wordBase unsafe.Pointer, stride u
 		switch hdr.Kind {
 		case gcKindTable:
 			t := (*Table)(ptr)
-			if t.storageRef != arena.NullRef || t.arrRef != arena.NullRef {
+			if t.storageRef != arena.NullRef || t.hasExternalArr() {
 				auxFreed += s.gcFreeTableAux(a, t)
 			}
 		case gcKindClosure:
@@ -1392,7 +1397,7 @@ func (s *State) gcFreeObjectFast(a *arena.Arena, ref arena.ObjRef, ptr unsafe.Po
 	switch hdr.Kind {
 	case gcKindTable:
 		t := (*Table)(ptr)
-		if t.arrRef != arena.NullRef {
+		if t.hasExternalArr() {
 			if live, meta := a.FreeNoLedger(t.arrRef); meta == 0 {
 				freed += live
 			} else {
@@ -1541,7 +1546,7 @@ func (s *State) gcFreeObject(a *arena.Arena, ref arena.ObjRef) {
 		}
 	case gcKindTable:
 		t := (*Table)(ptr)
-		if t.arrRef != arena.NullRef {
+		if t.hasExternalArr() {
 			a.Free(t.arrRef)
 		}
 		if t.hasHash() {

@@ -38,6 +38,8 @@ const (
 	tblExtraAutoSpec    uint8 = 1 << tblExtraAutoSpecBit // pre-allocated empty arrGeneric from table.create; specialize on first write
 	tblExtraVirtualProxyBit   = 1                        // metaRef directly holds prototype Table for unmaterialized {__index = proto} proxy
 	tblExtraVirtualProxy uint8 = 1 << tblExtraVirtualProxyBit
+	tblExtraInlineArrBit       = 2                        // arrRef == t.self + inlineSlotsWordOff; array elements live inline in inlineSlots tail
+	tblExtraInlineArr    uint8 = 1 << tblExtraInlineArrBit
 )
 
 // hashNode is a 40-byte noscan Brent chained hash slot stored inside State.arena.
@@ -188,7 +190,19 @@ func (t *Table) arrValPtr(a *arena.Arena, idx uint64) *Value {
 // Pure record constructors can extend the last field of Table to four
 // values. storageRef stays null, so neither GC nor growth can free the tail
 // separately. Larger records keep their independently resizable storage.
-const maxInlineRecord = 4
+const (
+	maxInlineRecord    = 4
+	inlineSlotsWordOff = unsafe.Offsetof(Table{}.inlineSlots) / arena.Align
+	_                  = uint(0 - unsafe.Offsetof(Table{}.inlineSlots)%arena.Align)
+)
+
+func (t *Table) hasInlineArr() bool {
+	return t.extraFlags&tblExtraInlineArr != 0
+}
+
+func (t *Table) hasExternalArr() bool {
+	return t.arrRef != arena.NullRef && t.extraFlags&tblExtraInlineArr == 0
+}
 
 func inlineRecordBytes(n int) int {
 	return int(unsafe.Offsetof(Table{}.inlineSlots)) + n*int(unsafe.Sizeof(Value{}))
@@ -268,7 +282,11 @@ func (s *State) tryCompactGenericArrToFloat(t *Table) bool {
 	for i := range vals {
 		dst[i] = math.Float64frombits(vals[i].bits)
 	}
-	s.arena.Free(t.arrRef)
+	if !t.hasInlineArr() {
+		s.arena.Free(t.arrRef)
+	} else {
+		t.extraFlags &^= tblExtraInlineArr
+	}
 	t.arrRef = newRef
 	t.arrKind = arrFloat
 	t.hdr.Flags &^= tblFlagMayHaveNil
@@ -312,6 +330,27 @@ func (s *State) NewTable(nseq, nrec int) (*Table, error) {
 		t := s.initSmallRecord(ref)
 		t.slotsCap = uint8(nrec)
 		fillNil(t.inlineValues()[len(t.inlineSlots):])
+		s.armGCCheck()
+		return t, nil
+	}
+	if OptimizeEnabled && nrec == 0 && nseq >= 1 && nseq <= maxInlineRecord && !s.allocCanFail() {
+		sz := int(unsafe.Sizeof(Table{}))
+		if nseq > len(Table{}.inlineSlots) {
+			sz = inlineRecordBytes(nseq)
+		}
+		ref, err := s.collector.Alloc(sz, gcKindTable)
+		if err != nil {
+			return nil, s.memError()
+		}
+		t := arena.AsSmall[Table](s.arena, ref)
+		t.self = ref
+		t.shapeRef = s.shapes.rootRef
+		t.arrRef = ref + arena.ObjRef(inlineSlotsWordOff)
+		t.arrCap = uint32(nseq)
+		t.arrKind = arrGeneric
+		t.slotsCap = 0
+		t.extraFlags = tblExtraInlineArr
+		fillNil(arena.SliceFast[Value](s.arena, t.arrRef, 0, nseq))
 		s.armGCCheck()
 		return t, nil
 	}
@@ -953,6 +992,7 @@ func (t *Table) rehash(s *State, key, val Value) {
 
 func (t *Table) resizeTable(s *State, recomputeArr bool, newArrCap uint32, newHashCap int, demoteShape bool, key, val Value) bool {
 	oldArrRef := t.arrRef
+	oldInlineArr := t.hasInlineArr()
 	oldArrKind := t.arrKind
 	oldArrLen := t.arrLen
 	oldArrCap := t.arrCap
@@ -1071,11 +1111,11 @@ func (t *Table) resizeTable(s *State, recomputeArr bool, newArrCap uint32, newHa
 					return false
 				}
 				newSizes = append(newSizes, int(newArrCap)*int(arrElemSize))
-				if oldArrRef != arena.NullRef {
+				if oldArrRef != arena.NullRef && !oldInlineArr {
 					oldRefs = append(oldRefs, oldArrRef)
 				}
 			case arrActionFree:
-				if oldArrRef != arena.NullRef {
+				if oldArrRef != arena.NullRef && !oldInlineArr {
 					oldRefs = append(oldRefs, oldArrRef)
 				}
 			}
@@ -1169,16 +1209,18 @@ func (t *Table) resizeTable(s *State, recomputeArr bool, newArrCap uint32, newHa
 					t.insertKeyChecked(s, IntValue(int64(j)+1), v)
 				}
 			}
-			s.arena.Free(oldArrRef)
+			if !oldInlineArr {
+				s.arena.Free(oldArrRef)
+			}
 		}
 		t.arrRef = arena.NullRef
 		t.arrLen = 0
 		t.arrCap = 0
 		t.arrKind = arrEmpty
-		t.extraFlags &^= tblExtraAutoSpec
+		t.extraFlags &^= tblExtraAutoSpec | tblExtraInlineArr
 	case arrActionAlloc:
-		// Any array re-layout ends the table.create auto-specialization window.
-		t.extraFlags &^= tblExtraAutoSpec
+		// Any array re-layout ends the table.create auto-specialization and inline-array windows.
+		t.extraFlags &^= tblExtraAutoSpec | tblExtraInlineArr
 		if newArrKind != arrGeneric {
 			if oldArrRef != arena.NullRef && oldArrLen > 0 {
 				switch newArrKind {
@@ -1193,7 +1235,7 @@ func (t *Table) resizeTable(s *State, recomputeArr bool, newArrCap uint32, newHa
 						arena.SliceFast[bool](s.arena, oldArrRef, 0, int(oldArrLen)))
 				}
 			}
-			if oldArrRef != arena.NullRef {
+			if oldArrRef != arena.NullRef && !oldInlineArr {
 				s.arena.Free(oldArrRef)
 			}
 			t.arrRef = newArrRef
@@ -1220,7 +1262,7 @@ func (t *Table) resizeTable(s *State, recomputeArr bool, newArrCap uint32, newHa
 			for curLen > 0 && newArr[curLen-1].IsNil() {
 				curLen--
 			}
-			if oldArrRef != arena.NullRef {
+			if oldArrRef != arena.NullRef && !oldInlineArr {
 				s.arena.Free(oldArrRef)
 			}
 			t.arrRef = newArrRef
@@ -2244,7 +2286,7 @@ func (t *Table) promoteArrToGeneric(s *State, val Value) bool {
 		s.memExceeded = true
 		return false
 	}
-	if oldRef != arena.NullRef && s.arena.SlotSize(oldRef) >= capN*16 {
+	if oldRef != arena.NullRef && (t.hasInlineArr() || s.arena.SlotSize(oldRef) >= capN*16) {
 		g := arena.SliceFast[Value](s.arena, oldRef, 0, capN)
 		switch oldKind {
 		case arrInt:
@@ -2323,9 +2365,10 @@ func (t *Table) promoteArrToGeneric(s *State, val Value) bool {
 	if capN > n {
 		fillNil(g[n:])
 	}
-	if oldRef != arena.NullRef {
+	if oldRef != arena.NullRef && !t.hasInlineArr() {
 		s.arena.Free(oldRef)
 	}
+	t.extraFlags &^= tblExtraInlineArr
 	t.arrRef = newRef
 	t.arrCap = uint32(capN)
 	t.arrKind = arrGeneric
@@ -2450,7 +2493,7 @@ func (t *Table) RawSetInt(s *State, i int64, val Value) error {
 					s.tableBarrier(t, val)
 					return s.consumeMemErr()
 				}
-			} else if n == 1 && t.arrKind == arrInt && val.IsInt() && !t.hasHash() {
+			} else if n == 1 && t.arrKind == arrInt && val.IsInt() && !t.hasHash() && !t.hasInlineArr() {
 				// Arena's minimum 16-byte slab slot already holds 2 int64s.
 				t.arrLen = 2
 				t.arrCap = 2
@@ -2470,7 +2513,46 @@ func (s *State) allocTableArrSlow(t *Table, size int, val Value) (arena.ObjRef, 
 
 //go:noinline
 func (s *State) reallocTableArrSlow(t *Table, oldUsed, newSize int, val Value) (arena.ObjRef, error) {
+	if t.hasInlineArr() {
+		newRef, err := s.allocArenaRootedSlow(newSize, false, TableValue(t), val, NilValue(), nil)
+		if err != nil {
+			return arena.NullRef, err
+		}
+		if oldUsed > 0 {
+			copy(unsafe.Slice((*byte)(s.arena.PtrFast(newRef)), oldUsed),
+				unsafe.Slice((*byte)(s.arena.PtrFast(t.arrRef)), oldUsed))
+		}
+		t.extraFlags &^= tblExtraInlineArr
+		return newRef, nil
+	}
 	return s.reallocArenaRootedSlow(t.arrRef, oldUsed, newSize, false, TableValue(t), val, NilValue(), nil)
+}
+
+func (s *State) growTableArr(t *Table, oldUsed, newSize int, val Value) (arena.ObjRef, error) {
+	if t.hasInlineArr() {
+		var (
+			newRef arena.ObjRef
+			err    error
+		)
+		if !s.allocCanFail() {
+			newRef, err = s.arena.Alloc(newSize)
+		} else {
+			newRef, err = s.allocTableArrSlow(t, newSize, val)
+		}
+		if err != nil {
+			return arena.NullRef, err
+		}
+		if oldUsed > 0 {
+			copy(unsafe.Slice((*byte)(s.arena.PtrFast(newRef)), oldUsed),
+				unsafe.Slice((*byte)(s.arena.PtrFast(t.arrRef)), oldUsed))
+		}
+		t.extraFlags &^= tblExtraInlineArr
+		return newRef, nil
+	}
+	if !s.allocCanFail() {
+		return s.arena.Realloc(t.arrRef, oldUsed, newSize, false)
+	}
+	return s.reallocTableArrSlow(t, oldUsed, newSize, val)
 }
 
 //go:noinline
@@ -2585,15 +2667,7 @@ func (t *Table) rawSetIntSlow(s *State, i int64, val Value) {
 							return
 						}
 						nc := int(ncU64)
-						var (
-							newRef arena.ObjRef
-							err    error
-						)
-						if !s.allocCanFail() {
-							newRef, err = s.arena.Realloc(t.arrRef, int(n)*8, nc*8, false)
-						} else {
-							newRef, err = s.reallocTableArrSlow(t, int(n)*8, nc*8, val)
-						}
+						newRef, err := s.growTableArr(t, int(n)*8, nc*8, val)
 						if err != nil {
 							s.memExceeded = true
 							return
@@ -2639,7 +2713,7 @@ func (t *Table) rawSetIntSlow(s *State, i int64, val Value) {
 					}
 					if !t.hasHash() {
 						ncU64 := nextPow2ArrCap(uint32(n + 1))
-						if ncU64 == 2 {
+						if ncU64 == 2 && !t.hasInlineArr() {
 							// Arena's minimum 16-byte slab slot already holds 2 float64s.
 							t.arrLen = 2
 							t.arrCap = 2
@@ -2651,15 +2725,7 @@ func (t *Table) rawSetIntSlow(s *State, i int64, val Value) {
 							return
 						}
 						nc := int(ncU64)
-						var (
-							newRef arena.ObjRef
-							err    error
-						)
-						if !s.allocCanFail() {
-							newRef, err = s.arena.Realloc(t.arrRef, int(n)*8, nc*8, false)
-						} else {
-							newRef, err = s.reallocTableArrSlow(t, int(n)*8, nc*8, val)
-						}
+						newRef, err := s.growTableArr(t, int(n)*8, nc*8, val)
 						if err != nil {
 							s.memExceeded = true
 							return
@@ -2705,7 +2771,7 @@ func (t *Table) rawSetIntSlow(s *State, i int64, val Value) {
 					}
 					if !t.hasHash() {
 						ncU64 := nextPow2ArrCap(uint32(n + 1))
-						if ncU64 <= 16 {
+						if ncU64 <= 16 && !t.hasInlineArr() {
 							// Arena's minimum 16-byte slab slot already holds up to 16 bools.
 							t.arrLen = uint32(n + 1)
 							t.arrCap = uint32(ncU64)
@@ -2717,15 +2783,7 @@ func (t *Table) rawSetIntSlow(s *State, i int64, val Value) {
 							return
 						}
 						nc := int(ncU64)
-						var (
-							newRef arena.ObjRef
-							err    error
-						)
-						if !s.allocCanFail() {
-							newRef, err = s.arena.Realloc(t.arrRef, int(n), nc, false)
-						} else {
-							newRef, err = s.reallocTableArrSlow(t, int(n), nc, val)
-						}
+						newRef, err := s.growTableArr(t, int(n), nc, val)
 						if err != nil {
 							s.memExceeded = true
 							return
@@ -2763,15 +2821,7 @@ func (t *Table) rawSetIntSlow(s *State, i int64, val Value) {
 						return
 					}
 					nc := int(ncU64)
-					var (
-						newRef arena.ObjRef
-						err    error
-					)
-					if !s.allocCanFail() {
-						newRef, err = s.arena.Realloc(t.arrRef, int(n)*int(unsafe.Sizeof(Value{})), nc*int(unsafe.Sizeof(Value{})), false)
-					} else {
-						newRef, err = s.reallocTableArrSlow(t, int(n)*int(unsafe.Sizeof(Value{})), nc*int(unsafe.Sizeof(Value{})), val)
-					}
+					newRef, err := s.growTableArr(t, int(n)*int(unsafe.Sizeof(Value{})), nc*int(unsafe.Sizeof(Value{})), val)
 					if err != nil {
 						s.memExceeded = true
 						return
@@ -2799,7 +2849,7 @@ func (t *Table) rawSetIntSlow(s *State, i int64, val Value) {
 				if !t.hasHash() && !s.allocCanFail() && idx < 4096 && ((idx < max(64, int64(t.arrCap)*2) && t.arrGenericAllNonNil(s.arena)) || t.slotsLen > 0) {
 					nc := int(nextPow2ArrCap(uint32(idx + 1)))
 					oldLen := int(t.arrLen)
-					newRef, err := s.reallocArenaWithRoots(t.arrRef, oldLen*int(unsafe.Sizeof(Value{})), nc*int(unsafe.Sizeof(Value{})), false, TableValue(t), val, NilValue())
+					newRef, err := s.growTableArr(t, oldLen*int(unsafe.Sizeof(Value{})), nc*int(unsafe.Sizeof(Value{})), val)
 					if err != nil {
 						s.memExceeded = true
 						return
