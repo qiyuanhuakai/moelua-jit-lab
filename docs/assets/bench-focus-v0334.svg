@@ -1,0 +1,116 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1350" height="1215" viewBox="0 0 1350 1215" font-family="Segoe UI,Microsoft YaHei,Arial,sans-serif"><rect width="100%" height="100%" fill="#f6f8fb"/>
+<rect x="0" y="0" width="1350" height="159" rx="0" fill="#102942"/>
+<text x="48" y="43" text-anchor="start" font-weight="650" font-size="20" fill="#7ae2c8" style="font-variant-numeric:tabular-nums">MOELUA  /  JIT LAB      •      v0.3.34</text>
+<text x="48" y="97" text-anchor="start" font-weight="650" font-size="40" fill="white" style="font-variant-numeric:tabular-nums">Traditional workloads    /    AMD64 &amp; ARM64 QEMU</text>
+<text x="48" y="135" text-anchor="start" font-weight="400" font-size="21" fill="#c8d8e5" style="font-variant-numeric:tabular-nums">Median wall time per batch in ms    •    lower is faster    •    v0.3.33 time ÷ v0.3.34 time</text>
+<text x="50" y="211" text-anchor="start" font-weight="650" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">Platform</text>
+<text x="380" y="211" text-anchor="start" font-weight="650" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">Workload</text>
+<text x="632" y="211" text-anchor="end" font-weight="650" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">Pairs</text>
+<text x="861" y="211" text-anchor="end" font-weight="650" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">v0.3.33</text>
+<text x="1065" y="211" text-anchor="end" font-weight="650" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">v0.3.34</text>
+<text x="1292" y="211" text-anchor="end" font-weight="650" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">Speed ratio</text>
+<rect x="36" y="230" width="1278" height="52" rx="0" fill="white"/>
+<rect x="36" y="230" width="1278" height="1" rx="0" fill="#c6d4df"/>
+<text x="50" y="264" text-anchor="start" font-weight="600" font-size="20" fill="#1e60be" style="font-variant-numeric:tabular-nums">Windows  /  AMD64 native</text>
+<text x="380" y="264" text-anchor="start" font-weight="600" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">Havlak</text>
+<text x="632" y="264" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">4</text>
+<text x="861" y="264" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">2,056.33</text>
+<text x="1065" y="264" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">1,005.38</text>
+<text x="1292" y="264" text-anchor="end" font-weight="700" font-size="21" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.045×</text>
+<rect x="36" y="282" width="1278" height="52" rx="0" fill="white"/>
+<text x="50" y="316" text-anchor="start" font-weight="600" font-size="20" fill="#047662" style="font-variant-numeric:tabular-nums">ARM64  /  QEMU 8.2.2</text>
+<text x="380" y="316" text-anchor="start" font-weight="600" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">Havlak</text>
+<text x="632" y="316" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">3</text>
+<text x="861" y="316" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">11,062.62</text>
+<text x="1065" y="316" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">7,473.42</text>
+<text x="1292" y="316" text-anchor="end" font-weight="700" font-size="21" fill="#047662" style="font-variant-numeric:tabular-nums">1.480×</text>
+<rect x="36" y="334" width="1278" height="1" rx="0" fill="#c6d4df"/>
+<text x="50" y="368" text-anchor="start" font-weight="600" font-size="20" fill="#1e60be" style="font-variant-numeric:tabular-nums">Windows  /  AMD64 native</text>
+<text x="380" y="368" text-anchor="start" font-weight="600" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">binarytrees</text>
+<text x="632" y="368" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">4</text>
+<text x="861" y="368" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">40.91</text>
+<text x="1065" y="368" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">19.99</text>
+<text x="1292" y="368" text-anchor="end" font-weight="700" font-size="21" fill="#1e60be" style="font-variant-numeric:tabular-nums">2.047×</text>
+<text x="50" y="420" text-anchor="start" font-weight="600" font-size="20" fill="#047662" style="font-variant-numeric:tabular-nums">ARM64  /  QEMU 8.2.2</text>
+<text x="380" y="420" text-anchor="start" font-weight="600" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">binarytrees</text>
+<text x="632" y="420" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">3</text>
+<text x="861" y="420" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">405.43</text>
+<text x="1065" y="420" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">247.20</text>
+<text x="1292" y="420" text-anchor="end" font-weight="700" font-size="21" fill="#047662" style="font-variant-numeric:tabular-nums">1.640×</text>
+<rect x="36" y="438" width="1278" height="52" rx="0" fill="white"/>
+<rect x="36" y="438" width="1278" height="1" rx="0" fill="#c6d4df"/>
+<text x="50" y="472" text-anchor="start" font-weight="600" font-size="20" fill="#1e60be" style="font-variant-numeric:tabular-nums">Windows  /  AMD64 native</text>
+<text x="380" y="472" text-anchor="start" font-weight="600" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">Richards</text>
+<text x="632" y="472" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">4</text>
+<text x="861" y="472" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">82.91</text>
+<text x="1065" y="472" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">52.75</text>
+<text x="1292" y="472" text-anchor="end" font-weight="700" font-size="21" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.572×</text>
+<rect x="36" y="490" width="1278" height="52" rx="0" fill="white"/>
+<text x="50" y="524" text-anchor="start" font-weight="600" font-size="20" fill="#047662" style="font-variant-numeric:tabular-nums">ARM64  /  QEMU 8.2.2</text>
+<text x="380" y="524" text-anchor="start" font-weight="600" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">Richards</text>
+<text x="632" y="524" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">3</text>
+<text x="861" y="524" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">731.11</text>
+<text x="1065" y="524" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">664.59</text>
+<text x="1292" y="524" text-anchor="end" font-weight="700" font-size="21" fill="#047662" style="font-variant-numeric:tabular-nums">1.100×</text>
+<rect x="36" y="542" width="1278" height="1" rx="0" fill="#c6d4df"/>
+<text x="50" y="576" text-anchor="start" font-weight="600" font-size="20" fill="#1e60be" style="font-variant-numeric:tabular-nums">Windows  /  AMD64 native</text>
+<text x="380" y="576" text-anchor="start" font-weight="600" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">CD</text>
+<text x="632" y="576" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">4</text>
+<text x="861" y="576" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">362.74</text>
+<text x="1065" y="576" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">234.31</text>
+<text x="1292" y="576" text-anchor="end" font-weight="700" font-size="21" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.548×</text>
+<text x="50" y="628" text-anchor="start" font-weight="600" font-size="20" fill="#047662" style="font-variant-numeric:tabular-nums">ARM64  /  QEMU 8.2.2</text>
+<text x="380" y="628" text-anchor="start" font-weight="600" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">CD</text>
+<text x="632" y="628" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">3</text>
+<text x="861" y="628" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">3,168.82</text>
+<text x="1065" y="628" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">2,401.97</text>
+<text x="1292" y="628" text-anchor="end" font-weight="700" font-size="21" fill="#047662" style="font-variant-numeric:tabular-nums">1.319×</text>
+<rect x="36" y="646" width="1278" height="52" rx="0" fill="white"/>
+<rect x="36" y="646" width="1278" height="1" rx="0" fill="#c6d4df"/>
+<text x="50" y="680" text-anchor="start" font-weight="600" font-size="20" fill="#1e60be" style="font-variant-numeric:tabular-nums">Windows  /  AMD64 native</text>
+<text x="380" y="680" text-anchor="start" font-weight="600" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">DeltaBlue</text>
+<text x="632" y="680" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">4</text>
+<text x="861" y="680" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">31.90</text>
+<text x="1065" y="680" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">22.99</text>
+<text x="1292" y="680" text-anchor="end" font-weight="700" font-size="21" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.387×</text>
+<rect x="36" y="698" width="1278" height="52" rx="0" fill="white"/>
+<text x="50" y="732" text-anchor="start" font-weight="600" font-size="20" fill="#047662" style="font-variant-numeric:tabular-nums">ARM64  /  QEMU 8.2.2</text>
+<text x="380" y="732" text-anchor="start" font-weight="600" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">DeltaBlue</text>
+<text x="632" y="732" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">3</text>
+<text x="861" y="732" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">461.75</text>
+<text x="1065" y="732" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">428.51</text>
+<text x="1292" y="732" text-anchor="end" font-weight="700" font-size="21" fill="#047662" style="font-variant-numeric:tabular-nums">1.078×</text>
+<rect x="36" y="750" width="1278" height="1" rx="0" fill="#c6d4df"/>
+<text x="50" y="784" text-anchor="start" font-weight="600" font-size="20" fill="#1e60be" style="font-variant-numeric:tabular-nums">Windows  /  AMD64 native</text>
+<text x="380" y="784" text-anchor="start" font-weight="600" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">Permute</text>
+<text x="632" y="784" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">4</text>
+<text x="861" y="784" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">8.76</text>
+<text x="1065" y="784" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">7.00</text>
+<text x="1292" y="784" text-anchor="end" font-weight="700" font-size="21" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.252×</text>
+<text x="50" y="836" text-anchor="start" font-weight="600" font-size="20" fill="#047662" style="font-variant-numeric:tabular-nums">ARM64  /  QEMU 8.2.2</text>
+<text x="380" y="836" text-anchor="start" font-weight="600" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">Permute</text>
+<text x="632" y="836" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">3</text>
+<text x="861" y="836" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">148.93</text>
+<text x="1065" y="836" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">143.59</text>
+<text x="1292" y="836" text-anchor="end" font-weight="700" font-size="21" fill="#047662" style="font-variant-numeric:tabular-nums">1.037×</text>
+<rect x="36" y="854" width="1278" height="52" rx="0" fill="white"/>
+<rect x="36" y="854" width="1278" height="1" rx="0" fill="#c6d4df"/>
+<text x="50" y="888" text-anchor="start" font-weight="600" font-size="20" fill="#1e60be" style="font-variant-numeric:tabular-nums">Windows  /  AMD64 native</text>
+<text x="380" y="888" text-anchor="start" font-weight="600" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">Queens</text>
+<text x="632" y="888" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">4</text>
+<text x="861" y="888" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">4.74</text>
+<text x="1065" y="888" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">4.08</text>
+<text x="1292" y="888" text-anchor="end" font-weight="700" font-size="21" fill="#1e60be" style="font-variant-numeric:tabular-nums">1.162×</text>
+<rect x="36" y="906" width="1278" height="52" rx="0" fill="white"/>
+<text x="50" y="940" text-anchor="start" font-weight="600" font-size="20" fill="#047662" style="font-variant-numeric:tabular-nums">ARM64  /  QEMU 8.2.2</text>
+<text x="380" y="940" text-anchor="start" font-weight="600" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">Queens</text>
+<text x="632" y="940" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">3</text>
+<text x="861" y="940" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">141.95</text>
+<text x="1065" y="940" text-anchor="end" font-weight="450" font-size="21" fill="#102942" style="font-variant-numeric:tabular-nums">136.70</text>
+<text x="1292" y="940" text-anchor="end" font-weight="700" font-size="21" fill="#047662" style="font-variant-numeric:tabular-nums">1.038×</text>
+<rect x="36" y="979" width="1278" height="2" rx="0" fill="#c6d4df"/>
+<text x="50" y="1030" text-anchor="start" font-weight="400" font-size="19" fill="#526579" style="font-variant-numeric:tabular-nums">Windows AMD64 runs natively on pinned logical CPU 15 (high priority, GOMAXPROCS=1) interleaved across 4 rounds.</text>
+<text x="50" y="1072" text-anchor="start" font-weight="400" font-size="19" fill="#526579" style="font-variant-numeric:tabular-nums">ARM64 QEMU 8.2.2 runs in WSL2 Ubuntu on pinned Linux CPU 9 (GOMAXPROCS=1), alternating v0.3.33 and v0.3.34 across 3 rounds.</text>
+<text x="50" y="1114" text-anchor="start" font-weight="400" font-size="19" fill="#526579" style="font-variant-numeric:tabular-nums">QEMU translates Linux ARM64 guest code on an x64 host. These simulated timings cannot predict native ARM hardware speed.</text>
+<text x="50" y="1156" text-anchor="start" font-weight="400" font-size="19" fill="#526579" style="font-variant-numeric:tabular-nums">All timings include Lua compilation and execution and verify exact PUC Lua 5.5.1 output SHA-256 hashes. Amber marks &lt; 1×.</text>
+</svg>

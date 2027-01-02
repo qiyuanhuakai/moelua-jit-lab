@@ -3,7 +3,7 @@
 [中文](#中文) | [English](#english)
 
 <p align="center">
-  <img src="docs/assets/bench-v0334.svg" alt="MoeLua v0.3.34 · Windows AMD64 (CPU 15)" width="100%" />
+  <img src="docs/assets/bench-v0334.svg" alt="MoeLua v0.3.34 · Windows AMD64 &amp; ARM64 QEMU" width="100%" />
 </p>
 
 ---
@@ -15,7 +15,7 @@
 `moelua-jit-lab` 是基于 [`yuchanns/moelua`](https://github.com/yuchanns/moelua) 的 JIT 编译器与运行时优化研究分支。上游提供纯 Go（`CGO_ENABLED=0`）Lua 5.5.1 实现、Plan 9 直接线索解释器、可选原生 ARM64/AMD64 JIT，以及基于每 `State` 无扫描 Arena 与 Lua 5.5.1 GC 的运行时。
 
 - **当前版本 [v0.3.34](https://github.com/qiyuanhuakai/moelua-jit-lab/releases/tag/v0.3.34)**，基于上游 `4f8d5cd`。
-- [补丁记录](PATCHES.md)共 305 个条目，含工具与正确性修复。本版在 4 条正交优化主线合入 12 个 AMD64 + ARM64 对称原子提交：编译延迟与 W^X Slab/OSR 直编 Tier-2、分隔离 GC 页与虚拟代理元表/内联 `1..4` 小数组、多块 DAG 内联器与高阶切片融合、硬件 RSB 影子栈自递归与迭代树归约。
+- [补丁记录](PATCHES.md)共 306 个条目，含工具与正确性修复。本版在 4 条正交优化主线合入 12 个 AMD64 + ARM64 对称原子提交，并合入 QEMU 8.2.2 实测捕获的 1 项 ARM64 虚拟代理修复（`#306` `3328163`）：编译延迟与 W^X Slab/OSR 直编 Tier-2、分隔离 GC 页与虚拟代理元表/内联 `1..4` 小数组、多块 DAG 内联器与高阶切片融合、硬件 RSB 影子栈自递归与迭代树归约。
 - **优化原则**：严格从 SSA 数据依赖、控制流、类型、数学不变量与副作用证明推导优化，禁止依赖基准名称、变量名称、脚本哈希或特定测试常量；无法证明等价时安全回退至原有执行路径。
 - **热点探针与诊断**：以 **140 项 Lua 基准**（含 8 组成对特征探针 `pair/*` 与 13 项边界专项 `extra/*` 和 37 项 Ichor / Grace 移植脚本）结合 Go `-overlay` 零指令原生 CPU 采样、冷退出/源码行号/堆分配诊断与引擎内置 `AlgStats`/`AlgDiag` 遥测构成优化闭环，详见下文 [JIT 性能热点探针与诊断体系](#jit-性能热点探针与诊断体系)。
 
@@ -69,23 +69,25 @@
 
 ### 基准测试 · v0.3.34
 
-Windows AMD64 锁核 `CPU 15` 交错对拍（与 `v0.3.33` `3bf857d` 对比 7 轮，`UP-32` **31/32** 项提速）：`UP-32` 几何平均 **`1.1785×`（+17.85%）**，`TRAD-25` **`1.2171×`（+21.71%）**，批总耗时 **`2716.05 → 1479.71 ms`（`1.8355×`，-1236.3 ms）**。核心突破包括 `awfy/Havlak` **`2.073×`**（`2004 → 967 ms`）、`game/binarytrees` **`2.024×`**（`39.8 → 19.7 ms`）、`awfy/Richards` **`1.581×`**、`awfy/CD` **`1.560×`**、`awfy/DeltaBlue` **`1.415×`**、`awfy/Storage` **`1.412×`**、`awfy/Json` **`1.318×`**、`game/fannkuchredux` **`1.266×`**、`awfy/Permute` **`1.253×`** 与 `awfy/Queens` **`1.132×`**。三态冷/预加载/热态总耗时分别为 `1471.2 / 1449.9 / 1401.2 ms`（`cold/warm` 几何平均 `1.672×`）。
+Windows AMD64 锁核 `CPU 15` 交错 4 轮（`upstream 4f8d5cd` / `v0.3.33 3bf857d` / `v0.3.34 3328163`，高优先级）：`UP-32` 几何平均 **`3.129×`**（对上游，32/32 ≥ 1×），较 `v0.3.33` **`1.165×`（+16.5%）**；`TRAD-25` 较 `v0.3.33` **`1.213×`（+21.3%）**；批总耗时 **`2796.80 → 1542.34 ms`（`1.813×`）**。Linux ARM64 QEMU 8.2.2（WSL2 Ubuntu，3 轮交错）：7 项聚焦传统基准全部优于 `v0.3.33`。
 
-| Lua 脚本组 | 项数 | 对上游 `4f8d5cd`（默认） | 中位数 | 对上游（`alg=off`） | 对 `v0.3.33`（7 轮） |
-|---|---:|---:|---:|---:|---:|
-| **UP-32** | 32 | **3.2545×**（32/32 ≥ 1×） | 2.4917× | 3.2110× | **1.1785×（+17.85%）** |
-| **TRAD-25**（`awfy`/`game`/`scimark`） | 25 | **2.6064×**（25/25 ≥ 1×） | 2.3210× | 2.6442× | **1.2171×（+21.71%）** |
-| Pair + Extra | 29 | 502.17× | 423.46× | 10.2836× | — |
-| Audit + Mixed | 24 | 5.3211× | 4.0055× | — | — |
-| Held-out | 18 | 8.9155× | 8.9768× | — | — |
-| Ichor / Grace（纯 Lua 移植） | 37 | **3.1452×**（36/37 ≥ 1×） | 2.3666× | — | — |
-| **All 140** | **140** | **11.3433×**（135/140 ≥ 1×） | **4.4539×** | — | — |
+| 脚本组 | 项数 | x64 对上游 | x64 对 v0.3.33 | ARM64 模拟对上游 |
+|---|---:|---:|---:|---:|
+| **UP-32** | 32 | **3.129×**（32/32 ≥ 1×） | **+16.5%** | **1.364×** |
+| **TRAD-25**（`awfy`/`game`/`scimark`） | 25 | **2.531×**（25/25 ≥ 1×） | **+21.3%** | **1.164×** |
+| Pair + Extra | 29 | 312.059× | +4.0% | 165.861× |
+| Audit + Mixed | 24 | 4.901× | -0.4% | 6.235× |
+| Held-out | 18 | 7.087× | +0.6% | 2.893× |
+| Ichor / Grace（纯 Lua 移植） | 37 | **3.019×** | +2.1% | **2.946×** |
+| **All 140** | **140** | **9.647×**（中位数 `4.348×`） | **+5.0%** | **6.460×**（中位数 `3.584×`） |
 
-所有数据均在 Windows AMD64 实机锁核 `CPU 15` 交错采样（`upstream` 与 `from33` 各 7 轮，外部套件与 `alg=off` 各 5 轮），按每项耗时中位数计算速度比并严格校验 PUC Lua 5.5.1 输出一致。`Pair + Extra` 与部分 `Held-out` 探针命中 `AlgR1`–`AlgR7` 算法替换；关闭算法替换（`MOELUA_JIT_ALG=off`）后 `TRAD-25` 仍保持 `2.6442×`、`Pair + Extra` 保持 `10.2836×`。
+聚焦传统 7 项对照（`v0.3.33 → v0.3.34`，中位 ms，速度比）：`awfy/Havlak` x64 **`2.045×`** / QEMU **`1.480×`**、`game/binarytrees` **`2.047×`** / **`1.640×`**、`awfy/Richards` **`1.572×`** / **`1.100×`**、`awfy/CD` **`1.548×`** / **`1.319×`**、`awfy/DeltaBlue` **`1.387×`** / **`1.078×`**、`awfy/Permute` **`1.252×`** / **`1.037×`**、`awfy/Queens` **`1.162×`** / **`1.038×`**。
 
-[交互看板](https://github.com/qiyuanhuakai/moelua-jit-lab/releases/download/v0.3.34/MoeLua-JIT-Dashboard-v0.3.34.html) · [补丁总览](PATCHES.md) · [闭包探针](tools/callback-profile/README.md)
+> 注：两平台各自使用自身的上游 `4f8d5cd` 基线；全部 `2,598` 次运行通过 PUC Lua 5.5.1 输出 SHA-256 校验。QEMU 8.2.2 在 x64 宿主机上用户态模拟运行 Linux ARM64 指令，不能预测 ARM 实机硬件性能。
 
-![140 项实机分项结果](docs/assets/bench-all-140.svg)
+[验证报告](docs/v0.3.34.md) · [原始数据](docs/data/v0.3.34.json) · [7 项双平台对照图](docs/assets/bench-focus-v0334.svg) · [补丁总览](PATCHES.md) · [闭包探针](tools/callback-profile/README.md)
+
+![140 项双平台分项结果](docs/assets/bench-all-140.svg)
 
 ### 快速开始
 
@@ -130,7 +132,7 @@ GOOS=linux GOARCH=arm64 go vet ./... && GOOS=linux GOARCH=arm64 go build ./...
 `moelua-jit-lab` is a JIT compiler and runtime optimization research fork of [`yuchanns/moelua`](https://github.com/yuchanns/moelua), a pure-Go (`CGO_ENABLED=0`) Lua 5.5.1 implementation featuring a Plan 9 direct-threaded interpreter, an optional native ARM64/AMD64 JIT, and per-`State` noscan Arenas with a Lua 5.5.1 GC.
 
 - **Current release [v0.3.34](https://github.com/qiyuanhuakai/moelua-jit-lab/releases/tag/v0.3.34)**, based on upstream `4f8d5cd`.
-- [Patch history](PATCHES.md) lists 305 entries including tools and fixes. This release lands 12 symmetric AMD64 + ARM64 atomic commits across 4 orthogonal tracks: W^X `execmem` slab + OSR direct Tier-2 compile, segregated GC slab pages + virtual proxy metatables + inline `1..4`-element arrays, multi-block baseline DAG inliner + HOF slice fusion, and hardware RSB self-recursion + iterative binary-tree reduction.
+- [Patch history](PATCHES.md) lists 306 entries including tools and fixes. This release lands 12 symmetric AMD64 + ARM64 atomic commits across 4 orthogonal tracks plus 1 ARM64 virtual-proxy fix caught by QEMU 8.2.2 (`#306` `3328163`): W^X `execmem` slab + OSR direct Tier-2 compile, segregated GC slab pages + virtual proxy metatables + inline `1..4`-element arrays, multi-block baseline DAG inliner + HOF slice fusion, and hardware RSB self-recursion + iterative binary-tree reduction.
 - **Design principle**: derive optimizations strictly from SSA data dependencies, control flow, types, mathematical invariants, and side-effect proofs — never from benchmark names, variable names, script hashes, or hard-coded test constants. When equivalence cannot be proved, fall back safely to the original execution path.
 - **Hotspot probes & diagnostics**: guided by **140 Lua workloads** (including 8 paired feature probes `pair/*` and 13 targeted edge probes `extra/*` and 37 Lua ports), Go `-overlay` zero-instruction native CPU profiling, cold-exit / source-line / Go-heap diagnostic runs, and in-repo `AlgStats` / `AlgDiag` telemetry — see [JIT Performance Hotspot Probes & Diagnostics](#jit-performance-hotspot-probes--diagnostics).
 
@@ -184,21 +186,23 @@ Every patch is driven by a strict "isolate via probe → pinpoint native hotspot
 
 ### Benchmarks · v0.3.34
 
-On Windows AMD64 (pinned CPU 15, 7 interleaved reps vs `v0.3.33` `3bf857d`), **31/32** UP-32 benchmarks improved: UP-32 geomean **`1.1785×` (+17.85%)**, TRAD-25 geomean **`1.2171×` (+21.71%)**, and total UP-32 batch time dropped **`2716.05 → 1479.71 ms` (`1.8355×`, -1236.3 ms)**. Headline speedups vs `v0.3.33`: `awfy/Havlak` **`2.073×`** (`2004 → 967 ms`), `game/binarytrees` **`2.024×`** (`39.8 → 19.7 ms`), `awfy/Richards` **`1.581×`**, `awfy/CD` **`1.560×`**, `awfy/DeltaBlue` **`1.415×`**, `awfy/Storage` **`1.412×`**, `awfy/Json` **`1.318×`**, `game/fannkuchredux` **`1.266×`**, `awfy/Permute` **`1.253×`**, and `awfy/Queens` **`1.132×`**. Across regimes (`modes_bench`, 5 reps), UP-32 batch sums are `1471.2 ms` cold / `1449.9 ms` preloaded / `1401.2 ms` warm (`cold/warm` geomean `1.672×`).
+On Windows AMD64 (pinned CPU 15, high priority, 4 interleaved rounds vs `upstream 4f8d5cd` and `v0.3.33 3bf857d`), UP-32 geomean reaches **`3.129×`** vs upstream (32/32 ≥ 1×) and **`1.165×` (+16.5%)** vs `v0.3.33`, TRAD-25 improves **`1.213×` (+21.3%)**, and total UP-32 batch time drops **`2796.80 → 1542.34 ms` (`1.813×`)**. Under Linux ARM64 QEMU 8.2.2 (WSL2 Ubuntu, 3 interleaved rounds), all 7 focused traditional workloads improve over `v0.3.33`.
 
-| Lua suite | Count | vs upstream `4f8d5cd` (default) | Median | vs upstream (`alg=off`) | vs `v0.3.33` (7 reps) |
-|---|---:|---:|---:|---:|---:|
-| **UP-32** | 32 | **3.2545×** (32/32 ≥ 1×) | 2.4917× | 3.2110× | **1.1785× (+17.85%)** |
-| **TRAD-25** (`awfy`/`game`/`scimark`) | 25 | **2.6064×** (25/25 ≥ 1×) | 2.3210× | 2.6442× | **1.2171× (+21.71%)** |
-| Pair + Extra | 29 | 502.17× | 423.46× | 10.2836× | — |
-| Audit + Mixed | 24 | 5.3211× | 4.0055× | — | — |
-| Held-out | 18 | 8.9155× | 8.9768× | — | — |
-| Ichor / Grace (Lua ports) | 37 | **3.1452×** (36/37 ≥ 1×) | 2.3666× | — | — |
-| **All 140** | **140** | **11.3433×** (135/140 ≥ 1×) | **4.4539×** | — | — |
+| Lua suite | Count | x64 vs upstream | x64 vs `v0.3.33` | ARM64 sim vs upstream |
+|---|---:|---:|---:|---:|
+| **UP-32** | 32 | **3.129×** (32/32 ≥ 1×) | **+16.5%** | **1.364×** |
+| **TRAD-25** (`awfy`/`game`/`scimark`) | 25 | **2.531×** (25/25 ≥ 1×) | **+21.3%** | **1.164×** |
+| Pair + Extra | 29 | 312.059× | +4.0% | 165.861× |
+| Audit + Mixed | 24 | 4.901× | -0.4% | 6.235× |
+| Held-out | 18 | 7.087× | +0.6% | 2.893× |
+| Ichor / Grace (Lua ports) | 37 | **3.019×** | +2.1% | **2.946×** |
+| **All 140** | **140** | **9.647×** (median `4.348×`) | **+5.0%** | **6.460×** (median `3.584×`) |
 
-All numbers are native Windows AMD64 pinned-CPU 15 interleaved paired medians (7 reps for `upstream`/`from33`, 5 reps for external suites and `alg=off`), verified for exact PUC Lua 5.5.1 output parity on all 140/140 cases. `Pair + Extra` and targeted `Held-out` micro-kernels trigger `AlgR1`–`AlgR7` algorithmic replacements; with `MOELUA_JIT_ALG=off`, `TRAD-25` remains `2.6442×` and `Pair + Extra` `10.2836×`.
+Focused 7 traditional workloads (`v0.3.33 → v0.3.34`, median ms, speed ratio): `awfy/Havlak` x64 **`2.045×`** / QEMU **`1.480×`**, `game/binarytrees` **`2.047×`** / **`1.640×`**, `awfy/Richards` **`1.572×`** / **`1.100×`**, `awfy/CD` **`1.548×`** / **`1.319×`**, `awfy/DeltaBlue` **`1.387×`** / **`1.078×`**, `awfy/Permute` **`1.252×`** / **`1.037×`**, `awfy/Queens` **`1.162×`** / **`1.038×`**.
 
-[Dashboard](https://github.com/qiyuanhuakai/moelua-jit-lab/releases/download/v0.3.34/MoeLua-JIT-Dashboard-v0.3.34.html) · [Patch history](PATCHES.md) · [140 workloads](docs/assets/bench-all-140.svg) · [Callback diagnostics](tools/callback-profile/README.md)
+> Note: each platform uses its own upstream `4f8d5cd` baseline; all `2,598` timed runs passed exact PUC Lua 5.5.1 output SHA-256 verification. QEMU 8.2.2 translates Linux ARM64 guest code on an x64 host and does not predict native ARM hardware speed.
+
+[Release report](docs/v0.3.34.md) · [Raw data](docs/data/v0.3.34.json) · [Focused dual-platform chart](docs/assets/bench-focus-v0334.svg) · [Patch history](PATCHES.md) · [140 workloads](docs/assets/bench-all-140.svg) · [Callback diagnostics](tools/callback-profile/README.md)
 
 ### Quick Start
 
@@ -238,7 +242,7 @@ GOOS=linux GOARCH=arm64 go vet ./... && GOOS=linux GOARCH=arm64 go build ./...
 
 ## Documentation / 文档
 
-- [Patch history / 补丁历史](PATCHES.md) · [Release report / 验证记录](docs/v0.3.33.md) · [Callback profiler / 闭包诊断](tools/callback-profile/README.md)
+- [Patch history / 补丁历史](PATCHES.md) · [Release report / 验证记录](docs/v0.3.34.md) · [Callback profiler / 闭包诊断](tools/callback-profile/README.md)
 - [`docs/benchmarks.md`](docs/benchmarks.md): upstream cross-engine benchmark reference (`Apple M1 Max`, `darwin/arm64`) / 上游跨引擎基准参考数据。
 
 ## Acknowledgements / 致谢
