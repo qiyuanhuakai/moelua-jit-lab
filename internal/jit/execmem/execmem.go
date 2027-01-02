@@ -12,6 +12,7 @@ import (
 	"errors"
 	"os"
 	"runtime"
+	"sync"
 	"sync/atomic"
 )
 
@@ -31,12 +32,98 @@ type regionHandle struct {
 	size int
 }
 
-// Region owns one page-aligned OS virtual memory mapping that transitions once from
+// execSlab owns one page-aligned multi-page OS RW virtual memory mapping from which
+// disjoint page-aligned Regions are carved. Each carved Region seals its own disjoint
+// page range once (RW -> RX) so strict W^X and concurrent cross-State execution are
+// preserved while amortizing OS VirtualAlloc/mmap and VirtualFree/munmap syscalls.
+type execSlab struct {
+	mem     []byte
+	addr    uintptr
+	size    int
+	used    int
+	live    atomic.Int32 // active Regions + 1 while held as curSlab
+	cleanup runtime.Cleanup
+}
+
+func (s *execSlab) releaseRef() {
+	if s.live.Add(-1) == 0 {
+		s.cleanup.Stop()
+		mem, addr, size := s.mem, s.addr, s.size
+		s.mem = nil
+		s.addr = 0
+		freeMapping(mem, addr, size)
+	}
+}
+
+var (
+	slabMu  sync.Mutex
+	curSlab *execSlab
+)
+
+func execSlabBytes() int {
+	ps := os.Getpagesize()
+	if ps <= 0 {
+		ps = 4096
+	}
+	const target = 256 * 1024
+	if ps*4 > target {
+		return ps * 4
+	}
+	return roundUpPage(target)
+}
+
+func allocFromSlab(size int) ([]byte, uintptr, *execSlab, error) {
+	slabSize := execSlabBytes()
+	if size >= slabSize {
+		return nil, 0, nil, nil
+	}
+	slabMu.Lock()
+	if curSlab == nil || curSlab.used+size > curSlab.size {
+		old := curSlab
+		curSlab = nil
+		slabMu.Unlock()
+		if old != nil {
+			old.releaseRef()
+		}
+		mem, addr, err := allocRW(slabSize)
+		if err != nil {
+			return nil, 0, nil, err
+		}
+		fresh := &execSlab{
+			mem:  mem,
+			addr: addr,
+			size: slabSize,
+		}
+		fresh.live.Store(2) // 1 for curSlab + 1 for this allocation
+		fresh.used = size
+		fresh.cleanup = runtime.AddCleanup(fresh, func(h regionHandle) {
+			freeMapping(h.mem, h.addr, h.size)
+		}, regionHandle{mem: mem, addr: addr, size: slabSize})
+		slabMu.Lock()
+		if curSlab == nil {
+			curSlab = fresh
+		} else {
+			// Another goroutine installed a fresh slab concurrently; keep fresh for this alloc only.
+			fresh.live.Add(-1)
+		}
+		slabMu.Unlock()
+		return mem[:size:size], addr, fresh, nil
+	}
+	off := curSlab.used
+	curSlab.used = off + size
+	curSlab.live.Add(1)
+	s := curSlab
+	slabMu.Unlock()
+	return s.mem[off : off+size : off+size], s.addr + uintptr(off), s, nil
+}
+
+// Region owns one page-aligned OS virtual memory range that transitions once from
 // writable (RW) to immutable executable (RX) via Seal, and is released via Free.
 type Region struct {
 	mem     []byte
 	addr    uintptr
 	size    int
+	slab    *execSlab
 	sealed  atomic.Bool
 	freed   atomic.Bool
 	cleanup runtime.Cleanup
@@ -73,18 +160,37 @@ func Alloc(minBytes int) (*Region, error) {
 	if size <= 0 {
 		return nil, ErrInvalidSize
 	}
-	mem, addr, err := allocRW(size)
+	var (
+		mem  []byte
+		addr uintptr
+		slab *execSlab
+		err  error
+	)
+	mem, addr, slab, err = allocFromSlab(size)
 	if err != nil {
 		return nil, err
+	}
+	if slab == nil {
+		mem, addr, err = allocRW(size)
+		if err != nil {
+			return nil, err
+		}
 	}
 	r := &Region{
 		mem:  mem,
 		addr: addr,
 		size: size,
+		slab: slab,
 	}
-	r.cleanup = runtime.AddCleanup(r, func(h regionHandle) {
-		freeMapping(h.mem, h.addr, h.size)
-	}, regionHandle{mem: mem, addr: addr, size: size})
+	if slab != nil {
+		r.cleanup = runtime.AddCleanup(r, func(s *execSlab) {
+			s.releaseRef()
+		}, slab)
+	} else {
+		r.cleanup = runtime.AddCleanup(r, func(h regionHandle) {
+			freeMapping(h.mem, h.addr, h.size)
+		}, regionHandle{mem: mem, addr: addr, size: size})
+	}
 	return r, nil
 }
 
@@ -163,7 +269,13 @@ func (r *Region) Free() {
 	mem := r.mem
 	addr := r.addr
 	size := r.size
+	slab := r.slab
 	r.mem = nil
 	r.addr = 0
+	r.slab = nil
+	if slab != nil {
+		slab.releaseRef()
+		return
+	}
 	freeMapping(mem, addr, size)
 }

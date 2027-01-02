@@ -8,11 +8,12 @@ import (
 )
 
 const (
-	memCommit       = 0x1000
-	memReserve      = 0x2000
-	memRelease      = 0x8000
-	pageReadWrite   = 0x04
-	pageExecuteRead = 0x20
+	memCommit            = 0x1000
+	memReserve           = 0x2000
+	memRelease           = 0x8000
+	pageReadWrite        = 0x04
+	pageExecuteRead      = 0x20
+	currentProcessHandle = ^uintptr(0) // Win32 GetCurrentProcess() pseudo-handle (-1)
 )
 
 var (
@@ -21,7 +22,6 @@ var (
 	procVirtualProtect        = modKernel32.NewProc("VirtualProtect")
 	procVirtualFree           = modKernel32.NewProc("VirtualFree")
 	procFlushInstructionCache = modKernel32.NewProc("FlushInstructionCache")
-	procGetCurrentProcess     = modKernel32.NewProc("GetCurrentProcess")
 )
 
 // Supported reports whether strict W^X executable code allocation is supported.
@@ -62,8 +62,7 @@ func protectRX(_ []byte, addr uintptr, size int) error {
 		}
 		return ErrUnsupported
 	}
-	curProc, _, _ := procGetCurrentProcess.Call()
-	_, _, _ = procFlushInstructionCache.Call(curProc, addr, uintptr(size))
+	_, _, _ = procFlushInstructionCache.Call(currentProcessHandle, addr, uintptr(size))
 	return nil
 }
 
