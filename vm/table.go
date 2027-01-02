@@ -36,6 +36,8 @@ const (
 const (
 	tblExtraAutoSpecBit       = 0                        // bit index of tblExtraAutoSpec (TBL_EXTRA_AUTOSPEC_BIT in asm_offsets.h)
 	tblExtraAutoSpec    uint8 = 1 << tblExtraAutoSpecBit // pre-allocated empty arrGeneric from table.create; specialize on first write
+	tblExtraVirtualProxyBit   = 1                        // metaRef directly holds prototype Table for unmaterialized {__index = proto} proxy
+	tblExtraVirtualProxy uint8 = 1 << tblExtraVirtualProxyBit
 )
 
 // hashNode is a 40-byte noscan Brent chained hash slot stored inside State.arena.
@@ -530,9 +532,68 @@ func fillNil(vs []Value) {
 	}
 }
 
+func (t *Table) hasVirtualProxy() bool {
+	return t.extraFlags&tblExtraVirtualProxy != 0
+}
+
+// tableTM looks up metamethod tm on table t without materializing a virtual
+// {__index = proto} proxy metatable.
+func (s *State) tableTM(t *Table, tm TM) Value {
+	if t == nil || t.metaRef == arena.NullRef {
+		return NilValue()
+	}
+	if t.extraFlags&tblExtraVirtualProxy != 0 {
+		if tm == TMIndex {
+			return TableValue(arena.AsSmall[Table](s.arena, t.metaRef))
+		}
+		return NilValue()
+	}
+	return s.getTM(arena.AsSmall[Table](s.arena, t.metaRef), tm)
+}
+
+// materializeVirtualProxy allocates a fresh distinct {__index = proto} metatable
+// on demand when user or host code observes t's metatable via getmetatable.
+//
+//go:noinline
+func (s *State) materializeVirtualProxy(t *Table) *Table {
+	protoRef := t.metaRef
+	if protoRef == arena.NullRef {
+		t.extraFlags &^= tblExtraVirtualProxy
+		return nil
+	}
+	proto := arena.AsSmall[Table](s.arena, protoRef)
+	pin := s.pinTempValues(TableValue(t), TableValue(proto), NilValue())
+	mt, err := s.NewTable(0, 1)
+	if err != nil {
+		pin.unpin(s)
+		s.memExceeded = true
+		return nil
+	}
+	pin2 := s.pinTempValues(TableValue(mt), NilValue(), NilValue())
+	err = mt.RawSet(s, StringValue(s.intern.tms[TMIndex]), TableValue(proto))
+	pin2.unpin(s)
+	pin.unpin(s)
+	if err != nil {
+		s.memExceeded = true
+		return nil
+	}
+	mt.markProto(s)
+	mt.hdr.Flags |= tblFlagIndexProxy
+	mt.tmFlags |= 1 << TMEq
+	t.extraFlags &^= tblExtraVirtualProxy
+	t.metaRef = mt.self
+	if t.hdr.IsBlack() {
+		s.collector.BarrierBack(t.self)
+	}
+	return mt
+}
+
 func (t *Table) Metatable(s *State) *Table {
 	if t == nil || t.metaRef == arena.NullRef {
 		return nil
+	}
+	if t.extraFlags&tblExtraVirtualProxy != 0 {
+		return s.materializeVirtualProxy(t)
 	}
 	return arena.AsSmall[Table](s.arena, t.metaRef)
 }
@@ -645,6 +706,7 @@ func (s *State) commitMetatable(t, mt, proxyProto *Table, mtRef, newShapeRef are
 		}
 	}
 	t.metaRef = mtRef
+	t.extraFlags &^= tblExtraVirtualProxy
 	t.tmFlags = 0
 	if OptimizeEnabled {
 		if newShapeRef != arena.NullRef {

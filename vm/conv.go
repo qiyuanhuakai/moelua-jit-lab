@@ -80,7 +80,7 @@ func (s *State) StringToNumber(str string) (Value, bool) {
 // slot (when argSlot >= 0) after getMetafieldTMIn's GC check before invoking __tostring
 // or returning the updated live value for fallback formatting.
 func (s *State) callToStringMetaSlot(v Value, argSlot int) (Value, Value, bool, error) {
-	mt := s.getMetatableOf(v)
+	mt := s.nonIndexMetatableOf(v)
 	if mt == nil {
 		return NilValue(), v, false, nil
 	}
@@ -163,7 +163,7 @@ func (s *State) toStringSlot(v Value, argSlot int) (string, Value, error) {
 		return s.internPushStrRooted("false", NilValue(), NilValue())
 	}
 	nm := NilValue()
-	if mt := s.getMetatableOf(liveV); mt != nil {
+	if mt := s.nonIndexMetatableOf(liveV); mt != nil {
 		var pin tempPin
 		if argSlot < 0 && s.allocCanFail() {
 			pin = s.pinTempValues(liveV, TableValue(mt), NilValue())

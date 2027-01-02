@@ -463,7 +463,7 @@ func (s *State) isClearedWeak(c *arena.Collector, v Value) bool {
 }
 
 func (s *State) weakModeOf(t *Table) (weakK, weakV bool) {
-	if t.metaRef == arena.NullRef {
+	if t.metaRef == arena.NullRef || t.hasVirtualProxy() {
 		return false, false
 	}
 	mt := arena.AsSmall[Table](s.arena, t.metaRef)
@@ -603,7 +603,9 @@ func (s *State) gcTraverseTable(c *arena.Collector, t *Table) int64 {
 		} else {
 			c.MarkObject(ref)
 		}
-		weakK, weakV = s.weakModeOf(t)
+		if !t.hasVirtualProxy() {
+			weakK, weakV = s.weakModeOf(t)
+		}
 	}
 	var work int64 = 1
 	if !weakK && !weakV {
@@ -1744,6 +1746,9 @@ func (s *State) gcRunFinalizer(_ *arena.Collector, ref arena.ObjRef) bool {
 	switch (*arena.GCHeader)(ptr).Kind {
 	case gcKindTable:
 		t := (*Table)(ptr)
+		if t.hasVirtualProxy() {
+			return false
+		}
 		obj = TableValue(t)
 		mt = t.Metatable(s)
 	case gcKindUserdata:

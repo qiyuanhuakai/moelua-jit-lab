@@ -90,7 +90,7 @@ func makeStringArith(op ArithOp, name string) func(*State, []Value) ([]Value, er
 			}
 		}
 		if !b.IsString() {
-			if mt := st.getMetatableOf(b); mt != nil {
+			if mt := st.nonIndexMetatableOf(b); mt != nil {
 				other, gerr := st.getMetafieldTMIn(b, mt, tm)
 				if gerr != nil {
 					return nil, gerr
@@ -528,13 +528,15 @@ func nativeSetMetatable(s *State, args []Value) (Value, error) {
 		return NilValue(), s.typeArgErr(2, "nil or table", args[1], true)
 	}
 	t := s.asTable(tblVal)
-	if mt := t.Metatable(s); mt != nil {
-		prot, err := s.getMetafieldIn(tblVal, mt, "__metatable")
-		if err != nil {
-			return NilValue(), err
-		}
-		if !prot.IsNil() {
-			return NilValue(), fmt.Errorf("cannot change a protected metatable")
+	if !t.hasVirtualProxy() {
+		if mt := t.Metatable(s); mt != nil {
+			prot, err := s.getMetafieldIn(tblVal, mt, "__metatable")
+			if err != nil {
+				return NilValue(), err
+			}
+			if !prot.IsNil() {
+				return NilValue(), fmt.Errorf("cannot change a protected metatable")
+			}
 		}
 	}
 	if args[1].IsNil() {
@@ -559,6 +561,9 @@ func nativeGetMetatable(s *State, args []Value) ([]Value, error) {
 		return nil, err
 	}
 	mt := s.getMetatableOf(v)
+	if err := s.consumeMemErr(); err != nil {
+		return nil, err
+	}
 	if mt == nil {
 		return []Value{NilValue()}, nil
 	}

@@ -1610,8 +1610,11 @@ func (c *a64Baseline) emitEQ(ipc int, w bytecode.Instruction) {
 	for _, ref := range [...]arm64.Reg{arm64.X0, arm64.X2} {
 		next := c.a.NewLabel()
 		c.emitResolveSmall(ref, arm64.X4, arm64.X5)
-		c.a.LDRW(arm64.X4, arm64.X4, jitTblMetaRef)
-		c.a.CBZ(arm64.X4, next)
+		c.a.LDRW(arm64.X5, arm64.X4, jitTblMetaRef)
+		c.a.CBZ(arm64.X5, next)
+		c.a.LDRB(arm64.X4, arm64.X4, jitTblExtraFlags)
+		c.a.TBNZ(arm64.X4, jitTblExtraVirtualProxyBit, next)
+		c.a.MOV(arm64.X4, arm64.X5)
 		c.emitResolveSmall(arm64.X4, arm64.X4, arm64.X5)
 		c.a.LDRB(arm64.X4, arm64.X4, jitTblTMFlags)
 		c.a.TSTImm(arm64.X4, 1<<TMEq)
@@ -3477,6 +3480,14 @@ func (c *a64Baseline) emitNewTable(ipc int, w bytecode.Instruction) {
 	} else {
 		c.a.B(c.cold(ipc))
 		return
+	}
+
+	if bufElems == 0 {
+		if vmMatch, ok := matchVirtualProxySetMeta(c.bp, c.jumpTargets, ipc); ok {
+			lNormal := c.a.NewLabel()
+			c.emitVirtualProxySetMeta(ipc, vmMatch, lNormal)
+			c.a.Bind(lNormal)
+		}
 	}
 
 	if bufElems == 0 || (isArr == 0 && bufElems == maxInlineRecord) {
@@ -6198,6 +6209,114 @@ func (c *a64Baseline) emitCall(ipc int, w bytecode.Instruction) {
 	}
 }
 
+// emitVirtualProxySetMeta fuses an anonymous {__index = proto} literal passed
+// directly to setmetatable(obj, {__index = proto}) into a zero-allocation
+// virtual proxy update via jitCtxHelperCallSetMeta.
+func (c *a64Baseline) emitVirtualProxySetMeta(ipc int, m virtualProxySetMetaMatch, lNormal arm64.Label) {
+	c.a.LDR(arm64.X4, a64Ctx, jitCtxArenaPtr)
+	c.a.CBZ(arm64.X4, lNormal)
+	c.loadReg(m.fnReg, arm64.X5, arm64.X6)
+	c.a.CMPImm(arm64.X6, uint32(tagStaticNative))
+	c.a.BCond(arm64.NE, lNormal)
+	c.a.LDRW(arm64.X7, a64Ctx, jitCtxSetMetaIdx)
+	c.a.CBZ(arm64.X7, lNormal)
+	c.a.CMPW(arm64.X5, arm64.X7)
+	c.a.BCond(arm64.NE, lNormal)
+
+	c.a.LDR(arm64.X4, a64Ctx, jitCtxIC)
+	c.a.CBZ(arm64.X4, lNormal)
+	if off := m.icSlot * jitICSize; off != 0 {
+		if off < 4096 {
+			c.a.ADDImm(arm64.X4, arm64.X4, uint32(off))
+		} else {
+			c.a.MOVImm32(arm64.X11, uint32(off))
+			c.a.ADD(arm64.X4, arm64.X4, arm64.X11)
+		}
+	}
+	c.a.LDRB(arm64.X11, arm64.X4, jitICKind)
+	c.a.CMPImm(arm64.X11, uint32(icTailSetMeta))
+	c.a.BCond(arm64.NE, lNormal)
+
+	// Load proto (X7 = protoRef) from closed upvalue or local register.
+	if m.protoIsUpval {
+		c.a.LDR(arm64.X9, a64Ctx, jitCtxClUpvals)
+		c.a.CBZ(arm64.X9, lNormal)
+		c.a.LDRW(arm64.X7, arm64.X9, int32(m.protoSrc)*4)
+		c.a.CBZ(arm64.X7, lNormal)
+		c.emitResolveSmall(arm64.X7, arm64.X9, arm64.X11)
+		c.a.LDRW(arm64.X11, arm64.X9, jitUvOwnerRef)
+		c.a.CBNZ(arm64.X11, lNormal)
+		c.a.LDP(arm64.X7, arm64.X11, arm64.X9, jitUvClosed)
+		c.a.CMPImm(arm64.X11, uint32(tagTable))
+		c.a.BCond(arm64.NE, lNormal)
+	} else {
+		c.loadReg(m.protoSrc, arm64.X7, arm64.X11)
+		c.a.CMPImm(arm64.X11, uint32(tagTable))
+		c.a.BCond(arm64.NE, lNormal)
+	}
+
+	c.loadReg(m.objReg, arm64.X5, arm64.X11)
+	c.a.CMPImm(arm64.X11, uint32(tagTable))
+	c.a.BCond(arm64.NE, lNormal)
+	c.a.CMPW(arm64.X5, arm64.X7)
+	c.a.BCond(arm64.EQ, lNormal)
+
+	if m.isTail {
+		c.a.LDR(arm64.X13, a64Ctx, jitCtxCurCF)
+		c.a.LDR(arm64.X11, arm64.X13, jitCFNResults)
+		lNResOK := c.a.NewLabel()
+		c.a.CMPImm(arm64.X11, 1)
+		c.a.BCond(arm64.EQ, lNResOK)
+		c.a.CMNImm(arm64.X11, 1)
+		c.a.BCond(arm64.NE, lNormal)
+		c.a.Bind(lNResOK)
+		c.a.LDR(arm64.X8, a64Ctx, jitCtxTh)
+		c.a.LDR(arm64.X14, arm64.X13, jitCFFuncIdx)
+		c.a.ADDImm(arm64.X11, arm64.X14, 5+stackSlack)
+		c.a.LDR(arm64.X12, arm64.X8, jitThStackLen)
+		c.a.CMP(arm64.X11, arm64.X12)
+		c.a.BCond(arm64.GT, lNormal)
+	}
+
+	flags := uint32(1<<31) | (uint32(c.bp.maxStack) << 16) | uint32(m.fnReg+3)
+	if m.isTail {
+		flags |= 1 << 30
+	}
+	c.a.MOVImm32(arm64.X13, flags)
+	c.loadExtraHelper(arm64.X16, jitCtxHelperCallSetMeta)
+	c.a.BLR(arm64.X16)
+	lHit := c.a.NewLabel()
+	c.a.CBZ(arm64.X11, lHit)
+	c.a.CMPImm(arm64.X11, 2)
+	c.a.BCond(arm64.EQ, c.poll(ipc))
+	c.a.B(lNormal)
+
+	c.a.Bind(lHit)
+	if m.isTail {
+		c.a.LDR(arm64.X13, a64Ctx, jitCtxCurCF)
+		c.a.LDR(arm64.X8, a64Ctx, jitCtxTh)
+		c.a.LDR(arm64.X14, arm64.X13, jitCFFuncIdx)
+		c.a.ADDShift(arm64.X11, a64Stack, arm64.X14, arm64.ShiftLSL, 4)
+		c.a.MOVZ(arm64.X12, uint16(tagTable), 0)
+		c.a.STP(arm64.X5, arm64.X12, arm64.X11, 0)
+		c.a.ADDImm(arm64.X14, arm64.X14, 1)
+		c.a.STR(arm64.X14, arm64.X8, jitThTop)
+		c.a.MOV(arm64.X4, arm64.X13)
+		c.a.LDR(arm64.X9, a64Ctx, jitCtxCI)
+		c.a.STR(arm64.X9, arm64.X8, jitThNFrame)
+		c.a.LDR(arm64.X10, a64Ctx, jitCtxEntryDepth)
+		c.a.CMP(arm64.X9, arm64.X10)
+		c.a.BCond(arm64.LE, c.doneLabel())
+		c.a.B(c.retRestoreLabel())
+	} else {
+		if m.callC == 2 {
+			c.a.MOVZ(arm64.X6, uint16(tagTable), 0)
+			c.storeReg(m.fnReg, arm64.X5, arm64.X6)
+		}
+		c.a.B(c.pcLabels[m.callIPC+1])
+	}
+}
+
 // emitCallSetMeta calls the shared trampoline helper for OP_CALL setmetatable(obj, {__index = Proto})
 // backed by an icTailSetMeta cache entry. Entry: X5 = fn.bits (tagStaticNative already checked).
 func (c *a64Baseline) emitCallSetMeta(ipc, a, cArg int, lDone arm64.Label) {
@@ -6267,8 +6386,14 @@ func (c *a64Baseline) emitCallSetMetaHelper() {
 
 	// Validate t (X5 -> X2).
 	c.emitResolveSmall(arm64.X5, arm64.X2, arm64.X11)
+	lMetaOK := c.a.NewLabel()
 	c.a.LDRW(arm64.X11, arm64.X2, jitTblMetaRef)
-	c.a.CBNZ(arm64.X11, lMiss)
+	c.a.CBZ(arm64.X11, lMetaOK)
+	// Virtual proxy mode (bit 31 of X13) may replace an existing virtual proxy.
+	c.a.TBZ(arm64.X13, 31, lMiss)
+	c.a.LDRB(arm64.X11, arm64.X2, jitTblExtraFlags)
+	c.a.TBZ(arm64.X11, jitTblExtraVirtualProxyBit, lMiss)
+	c.a.Bind(lMetaOK)
 	c.a.LDRB(arm64.X11, arm64.X2, jitTblFlags)
 	c.branchBitSet(arm64.X11, jitTblFlagIsProtoBit, lMiss)
 	c.branchBitSet(arm64.X11, jitTblFlagIndexProxyBit, lMiss)
@@ -6303,7 +6428,11 @@ func (c *a64Baseline) emitCallSetMetaHelper() {
 	c.a.B(lMiss)
 	c.a.Bind(lShapeHit)
 
-	// Validate mt (X7 -> X3).
+	// Validate mt (X7 -> X3), or validate proto directly in virtual proxy mode (bit 31 of X13).
+	lVirtProxy := c.a.NewLabel()
+	lCommitCommon := c.a.NewLabel()
+	c.a.TBNZ(arm64.X13, 31, lVirtProxy)
+
 	c.emitResolveSmall(arm64.X7, arm64.X3, arm64.X11)
 	c.a.LDRW(arm64.X11, arm64.X3, jitTblMetaRef)
 	c.a.CBNZ(arm64.X11, lMiss)
@@ -6348,6 +6477,25 @@ func (c *a64Baseline) emitCallSetMetaHelper() {
 	c.a.ORR(arm64.X11, arm64.X11, arm64.X12)
 	c.a.STRB(arm64.X11, arm64.X3, jitTblTMFlags)
 	c.a.STRW(arm64.X7, arm64.X2, jitTblMetaRef)
+	c.a.B(lCommitCommon)
+
+	c.a.Bind(lVirtProxy)
+	c.a.LDRW(arm64.X12, arm64.X4, jitICHolderRef)
+	c.a.CMPW(arm64.X7, arm64.X12)
+	c.a.BCond(arm64.NE, lMiss)
+	c.emitResolveSmall(arm64.X7, arm64.X15, arm64.X12)
+	c.a.LDRB(arm64.X11, arm64.X15, jitTblFlags)
+	c.branchBitSet(arm64.X11, jitTblFlagProxyPoisonedBit, lMiss)
+	c.a.TSTImm(arm64.X11, uint64(1)<<jitTblFlagIsProtoBit)
+	c.a.BCond(arm64.EQ, lMiss)
+	c.a.SUBSImm(a64Poll, a64Poll, 1)
+	c.a.BCond(arm64.LE, lPoll)
+	c.a.STRW(arm64.X7, arm64.X2, jitTblMetaRef)
+	c.a.LDRB(arm64.X11, arm64.X2, jitTblExtraFlags)
+	c.a.ORRImm(arm64.X11, arm64.X11, 1<<jitTblExtraVirtualProxyBit)
+	c.a.STRB(arm64.X11, arm64.X2, jitTblExtraFlags)
+
+	c.a.Bind(lCommitCommon)
 	c.a.STRB(arm64.XZR, arm64.X2, jitTblTMFlags)
 	c.a.LDRW(arm64.X11, a64Ctx, jitCtxOptVecTmp)
 	c.a.STRW(arm64.X11, arm64.X2, jitTblShapeRef)
@@ -6366,7 +6514,7 @@ func (c *a64Baseline) emitCallSetMetaHelper() {
 	c.a.LDR(arm64.X9, arm64.X8, jitThNFrame)
 	c.a.Bind(lCallSkipBB)
 
-	// Update high-water marks (base + a + 3, nframe + 1) and th.top = base + maxStack.
+	// Update high-water marks (base + a + 3, nframe + 1) and th.top = base + maxStack (unless bit 30 set).
 	c.a.ANDImm(arm64.X11, arm64.X13, 0xFFFF)
 	c.a.ADD(arm64.X11, arm64.X10, arm64.X11)
 	c.a.LDR(arm64.X12, arm64.X8, jitThHighStack)
@@ -6374,9 +6522,13 @@ func (c *a64Baseline) emitCallSetMetaHelper() {
 	c.a.BCond(arm64.LE, lHSOK)
 	c.a.STR(arm64.X11, arm64.X8, jitThHighStack)
 	c.a.Bind(lHSOK)
+	lSkipTop := c.a.NewLabel()
+	c.a.TBNZ(arm64.X13, 30, lSkipTop)
 	c.a.LSRImm(arm64.X11, arm64.X13, 16)
+	c.a.ANDImm(arm64.X11, arm64.X11, 0x3FFF)
 	c.a.ADD(arm64.X11, arm64.X10, arm64.X11)
 	c.a.STR(arm64.X11, arm64.X8, jitThTop)
+	c.a.Bind(lSkipTop)
 	c.a.ADDImm(arm64.X11, arm64.X9, 1)
 	c.a.LDR(arm64.X12, arm64.X8, jitThHighFrames)
 	c.a.CMP(arm64.X11, arm64.X12)
@@ -6533,6 +6685,9 @@ func (c *a64Baseline) emitGetFieldDictHelper() {
 	c.a.LDRW(arm64.X5, arm64.X2, jitTblMetaRef)
 	c.a.CBZ(arm64.X5, lMiss)
 	c.a.TBNZ(arm64.X5, jitArenaLargeBit, lMiss)
+	lGWHaveProto := c.a.NewLabel()
+	c.a.LDRB(arm64.X8, arm64.X2, jitTblExtraFlags)
+	c.a.TBNZ(arm64.X8, jitTblExtraVirtualProxyBit, lGWHaveProto)
 	c.emitResolveSmall(arm64.X5, arm64.X10, arm64.X9) // X10 = *meta Table
 	c.a.LDRB(arm64.X8, arm64.X10, jitTblFlags)
 	c.a.TBZ(arm64.X8, jitTblFlagIndexProxyBit, lMiss)
@@ -6548,6 +6703,7 @@ func (c *a64Baseline) emitGetFieldDictHelper() {
 	c.a.BCond(arm64.NE, lMiss)
 	c.a.CBZ(arm64.X5, lMiss)
 	c.a.TBNZ(arm64.X5, jitArenaLargeBit, lMiss)
+	c.a.Bind(lGWHaveProto)
 	c.emitResolveSmall(arm64.X5, arm64.X2, arm64.X9) // X2 = *proto Table
 	c.a.LDRW(arm64.X8, arm64.X2, jitTblMetaRef)
 	c.a.CBNZ(arm64.X8, lMiss)
@@ -6621,6 +6777,8 @@ func (c *a64Baseline) emitGetFieldDictHelper() {
 	c.a.BCond(arm64.NE, lSWWrite)
 	c.a.LDRW(arm64.X5, arm64.X2, jitTblMetaRef)
 	c.a.CBZ(arm64.X5, lSWWrite)
+	c.a.LDRB(arm64.X8, arm64.X2, jitTblExtraFlags)
+	c.a.TBNZ(arm64.X8, jitTblExtraVirtualProxyBit, lSWWrite)
 	c.a.TBNZ(arm64.X5, jitArenaLargeBit, lMiss)
 	c.emitResolveSmall(arm64.X5, arm64.X5, arm64.X8)
 	c.a.LDRB(arm64.X8, arm64.X5, jitTblTMFlags)
@@ -6665,6 +6823,8 @@ func (c *a64Baseline) emitGetFieldDictHelper() {
 	c.a.BCond(arm64.NE, lMiss)
 	c.a.LDRW(arm64.X5, arm64.X2, jitTblMetaRef)
 	c.a.CBZ(arm64.X5, lSWNoNewIdxOK)
+	c.a.LDRB(arm64.X8, arm64.X2, jitTblExtraFlags)
+	c.a.TBNZ(arm64.X8, jitTblExtraVirtualProxyBit, lSWNoNewIdxOK)
 	c.a.TBNZ(arm64.X5, jitArenaLargeBit, lMiss)
 	c.emitResolveSmall(arm64.X5, arm64.X5, arm64.X8)
 	c.a.LDRB(arm64.X8, arm64.X5, jitTblTMFlags)
@@ -7701,6 +7861,8 @@ func (c *a64Baseline) emitTailCall(ipc int, w bytecode.Instruction) {
 		c.a.Bind(lTMOldMTOK)
 		c.deferred = append(c.deferred, func() {
 			c.a.Bind(lTMCheckOldMT)
+			c.a.LDRB(arm64.X15, arm64.X2, jitTblExtraFlags)
+			c.a.TBNZ(arm64.X15, jitTblExtraVirtualProxyBit, lTMOldMTOK)
 			c.emitResolveSmall(arm64.X11, arm64.X12, arm64.X15)
 			c.a.LDRW(arm64.X11, arm64.X12, jitTblMetaRef)
 			c.a.CBNZ(arm64.X11, c.cold(ipc))
@@ -7806,6 +7968,9 @@ func (c *a64Baseline) emitTailCall(ipc int, w bytecode.Instruction) {
 		c.a.ORR(arm64.X11, arm64.X11, arm64.X12)
 		c.a.STRB(arm64.X11, arm64.X3, jitTblTMFlags)
 		c.a.STRW(arm64.X7, arm64.X2, jitTblMetaRef)
+		c.a.LDRB(arm64.X11, arm64.X2, jitTblExtraFlags)
+		c.a.ANDImm(arm64.X11, arm64.X11, ^uint64(1<<jitTblExtraVirtualProxyBit))
+		c.a.STRB(arm64.X11, arm64.X2, jitTblExtraFlags)
 		c.a.STRB(arm64.XZR, arm64.X2, jitTblTMFlags)
 		c.a.LDRW(arm64.X11, a64Ctx, jitCtxOptVecTmp)
 		c.a.STRW(arm64.X11, arm64.X2, jitTblShapeRef)

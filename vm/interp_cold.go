@@ -1147,6 +1147,12 @@ func (s *State) resolvePoisonedProxyShape(t *Table, sh *Shape) (*Shape, bool) {
 	if !sh.isMetaProxyPoisoned() {
 		return sh, true
 	}
+	if t.hasVirtualProxy() {
+		if t.Metatable(s) == nil {
+			s.memExceeded = false
+			return sh, false
+		}
+	}
 	if newRef, ok := s.shapes.WithMeta(s, t.shapeRef, t.metaRef, false, TableValue(t), tableRefValue(t.metaRef)); ok {
 		t.shapeRef = newRef
 		if t.hdr.IsBlack() {
@@ -1300,11 +1306,15 @@ func (s *State) walkIndexChainOrFn(orig *Table, key *LuaString) (val Value, fnTM
 			if !t.hasMeta() {
 				return NilValue(), NilValue(), NilValue(), true, nil
 			}
-			mt := t.Metatable(s)
-			mt.markProto(s)
-			tm = s.getTM(mt, TMIndex)
-			if tm.IsNil() {
-				return NilValue(), NilValue(), NilValue(), true, nil
+			if t.hasVirtualProxy() {
+				tm = TableValue(arena.AsSmall[Table](s.arena, t.metaRef))
+			} else {
+				mt := t.Metatable(s)
+				mt.markProto(s)
+				tm = s.getTM(mt, TMIndex)
+				if tm.IsNil() {
+					return NilValue(), NilValue(), NilValue(), true, nil
+				}
 			}
 		} else {
 			if mt := s.getMetatableOf(cur); mt != nil {
@@ -1359,7 +1369,7 @@ func (s *State) setFieldSlow(th *Thread, ev *frameEnv, ipc int, w bytecode.Instr
 				ic.polySavePrimaryFor(s)
 			}
 			if t.hasMeta() {
-				firstTM = s.getTM(t.Metatable(s), TMNewIndex)
+				firstTM = s.tableTM(t, TMNewIndex)
 			}
 			noNewIdx := firstTM.IsNil()
 			if slot := sh.lookup(s, key); slot >= 0 {
@@ -2337,7 +2347,7 @@ func (s *State) dispatchFlatSlow(th *Thread, intr uint8, slot, nargs, nresults, 
 		obj := st[slot+1]
 		childSlot := slot + 1 + nargs
 		tm := NilValue()
-		if mt := s.getMetatableOf(obj); mt != nil {
+		if mt := s.nonIndexMetatableOf(obj); mt != nil {
 			var gerr error
 			tm, gerr = s.getMetafieldTMIn(obj, mt, TMPairs)
 			if gerr != nil {
@@ -4575,7 +4585,7 @@ func cStringPrefix(s string) string {
 // luaL_getmetafield.
 func (s *State) objTypeNameVal(v Value) (string, Value, error) {
 	metaVal := NilValue()
-	if mt := s.getMetatableOf(v); mt != nil {
+	if mt := s.nonIndexMetatableOf(v); mt != nil {
 		nm, err := s.getMetafieldIn(v, mt, "__name")
 		if err != nil {
 			return "", NilValue(), err
@@ -4598,7 +4608,10 @@ func (s *State) objTypeNameVal(v Value) (string, Value, error) {
 func (s *State) vmObjTypeName(v Value) string {
 	var mt *Table
 	if v.IsTable() {
-		mt = s.asTable(v).Metatable(s)
+		t := s.asTable(v)
+		if !t.hasVirtualProxy() {
+			mt = t.Metatable(s)
+		}
 	} else if v.IsUserdata() {
 		mt = s.UserdataMeta(s.asUserdata(v))
 	}
@@ -4614,7 +4627,7 @@ func (s *State) vmObjTypeName(v Value) string {
 
 // objTypeName returns Lua 5.5's human-readable type name, honoring mt.__name and "light userdata".
 func (s *State) objTypeName(v Value) string {
-	if mt := s.getMetatableOf(v); mt != nil {
+	if mt := s.nonIndexMetatableOf(v); mt != nil {
 		if key, ok := s.LookupString("__name"); ok {
 			if nm := mt.RawGetStr(s, key); nm.IsString() {
 				return cStringPrefix(s.strVal(nm))

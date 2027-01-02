@@ -89,3 +89,122 @@ func matchPreShapedNewTable(bp *boundProto, jumpTargets []bool, ipc, bufElems in
 	}
 	return nFields, icSlots, ops, nFields > 0
 }
+
+type virtualProxySetMetaMatch struct {
+	callIPC      int
+	fnReg        int
+	objReg       int
+	protoIsUpval bool
+	protoSrc     int
+	isTail       bool
+	callC        int
+	icSlot       int32
+}
+
+// matchVirtualProxySetMeta detects anonymous {__index = proto} metatable literals
+// passed directly as argument 2 of setmetatable(obj, {__index = proto}):
+//
+//	NEWTABLE R_mt, vB=1, vC=0, k=0
+//	EXTRAARG 0
+//	[GETUPVAL R_mt+1, U_proto | MOVE R_mt+1, R_src]
+//	SETFIELD R_mt, K("__index"), R_proto
+//	TAILCALL R_mt-2, B=3, C=0  |  CALL R_mt-2, B=3, C=1|2
+//
+// When matched, the JIT skips allocating the throwaway proxy table and attaches a
+// virtual {__index = proto} proxy directly on obj (materialized lazily if observed).
+func matchVirtualProxySetMeta(bp *boundProto, jumpTargets []bool, ipc int) (m virtualProxySetMetaMatch, ok bool) {
+	if bp == nil || bp.proto == nil || len(bp.icSlots) == 0 {
+		return m, false
+	}
+	code := bp.proto.Code
+	w := code[ipc]
+	if w.Op() != bytecode.OP_NEWTABLE || w.K() || w.VB() != 1 || w.VC() != 0 {
+		return m, false
+	}
+	mtReg := w.A()
+	if mtReg < 2 || ipc+3 >= len(code) {
+		return m, false
+	}
+	if code[ipc+1].Op() != bytecode.OP_EXTRAARG {
+		return m, false
+	}
+	if jumpTargets != nil && jumpTargets[ipc+1] {
+		return m, false
+	}
+	p := ipc + 2
+	if jumpTargets != nil && jumpTargets[p] {
+		return m, false
+	}
+	hasLoader := false
+	switch code[p].Op() {
+	case bytecode.OP_GETUPVAL:
+		if code[p].A() == mtReg+1 {
+			m.protoIsUpval = true
+			m.protoSrc = code[p].B()
+			hasLoader = true
+			p++
+		}
+	case bytecode.OP_MOVE:
+		if code[p].A() == mtReg+1 {
+			m.protoIsUpval = false
+			m.protoSrc = code[p].B()
+			hasLoader = true
+			p++
+		}
+	}
+	if p+1 >= len(code) {
+		return m, false
+	}
+	if jumpTargets != nil && (jumpTargets[p] || jumpTargets[p+1]) {
+		return m, false
+	}
+	ws := code[p]
+	if ws.Op() != bytecode.OP_SETFIELD || ws.A() != mtReg || ws.K() {
+		return m, false
+	}
+	kb := ws.B()
+	if kb < 0 || kb >= len(bp.proto.Consts) {
+		return m, false
+	}
+	if kc := bp.proto.Consts[kb]; kc.Kind != bytecode.ConstString || kc.Str != "__index" {
+		return m, false
+	}
+	if hasLoader {
+		if ws.C() != mtReg+1 {
+			return m, false
+		}
+	} else {
+		if ws.C() == mtReg {
+			return m, false
+		}
+		m.protoSrc = ws.C()
+	}
+	callIPC := p + 1
+	if callIPC >= len(bp.icSlots) || bp.icSlots[callIPC] < 0 {
+		return m, false
+	}
+	wc := code[callIPC]
+	fnReg := mtReg - 2
+	if wc.A() != fnReg || wc.B() != 3 {
+		return m, false
+	}
+	switch wc.Op() {
+	case bytecode.OP_TAILCALL:
+		if wc.C() != 0 || wc.K() {
+			return m, false
+		}
+		m.isTail = true
+	case bytecode.OP_CALL:
+		if wc.C() != 1 && wc.C() != 2 {
+			return m, false
+		}
+		m.callC = wc.C()
+	default:
+		return m, false
+	}
+	m.callIPC = callIPC
+	m.fnReg = fnReg
+	m.objReg = mtReg - 1
+	m.icSlot = bp.icSlots[callIPC]
+	return m, true
+}

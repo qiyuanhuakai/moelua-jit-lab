@@ -2099,43 +2099,76 @@ func (s *State) tryFastReplaceProxySetMetatable(th *Thread, ev *frameEnv, ipc in
 		t.hdr.Flags&(tblFlagIsProto|tblFlagIndexProxy) != 0 || t.hdr.IsBlack() {
 		return false
 	}
-	oldMT := arena.AsSmall[Table](s.arena, t.metaRef)
-	if oldMT.metaRef != arena.NullRef || oldMT.arrLen != 0 || oldMT.storageRef != arena.NullRef ||
-		oldMT.slotsLen != 1 || oldMT.hdr.Flags&tblFlagHasHash != 0 ||
-		oldMT.hdr.Flags&(tblFlagIsProto|tblFlagIndexProxy) != (tblFlagIsProto|tblFlagIndexProxy) {
-		return false
-	}
-	if s.pureIndexProxyProto(oldMT) == nil {
-		return false
-	}
-	proxy := s.pureIndexProxyProto(mt)
-	if proxy == nil || mt.storageRef != arena.NullRef || mt.slotsLen != 1 || oldMT.shapeRef != mt.shapeRef {
-		return false
-	}
-	shape, _, _, _ := s.shapes.cachedMetaShape(s.arena, t.shapeRef, proxy.self, true)
-	if shape == arena.NullRef {
-		return false
-	}
-	origShape := t.shapeRef
-	s.commitMetatable(t, mt, proxy, mt.self, shape)
-	if ipc < len(ev.bp.icSlots) {
-		if ic := icAt(ev.bp.ic, ev.bp.icSlots[ipc]); ic != nil {
-			if ic.kind == icTailSetMeta && ic.holderRef == proxy.self && ic.slot == int32(mt.shapeRef) {
-				if ic.shapeRef != origShape {
-					ic.polySavePrimary(s)
+	if !t.hasVirtualProxy() {
+		oldMT := arena.AsSmall[Table](s.arena, t.metaRef)
+		if oldMT.metaRef != arena.NullRef || oldMT.arrLen != 0 || oldMT.storageRef != arena.NullRef ||
+			oldMT.slotsLen != 1 || oldMT.hdr.Flags&tblFlagHasHash != 0 ||
+			oldMT.hdr.Flags&(tblFlagIsProto|tblFlagIndexProxy) != (tblFlagIsProto|tblFlagIndexProxy) {
+			return false
+		}
+		if s.pureIndexProxyProto(oldMT) == nil {
+			return false
+		}
+		proxy := s.pureIndexProxyProto(mt)
+		if proxy == nil || mt.storageRef != arena.NullRef || mt.slotsLen != 1 || oldMT.shapeRef != mt.shapeRef {
+			return false
+		}
+		shape, _, _, _ := s.shapes.cachedMetaShape(s.arena, t.shapeRef, proxy.self, true)
+		if shape == arena.NullRef {
+			return false
+		}
+		origShape := t.shapeRef
+		s.commitMetatable(t, mt, proxy, mt.self, shape)
+		if ipc < len(ev.bp.icSlots) {
+			if ic := icAt(ev.bp.ic, ev.bp.icSlots[ipc]); ic != nil {
+				if ic.kind == icTailSetMeta && ic.holderRef == proxy.self && ic.slot == int32(mt.shapeRef) {
+					if ic.shapeRef != origShape {
+						ic.polySavePrimary(s)
+					}
+				} else {
+					ic.polyRef = arena.NullRef
+					ic.polyCount = 0
 				}
-			} else {
-				ic.polyRef = arena.NullRef
-				ic.polyCount = 0
+				ic.kind = icTailSetMeta
+				ic.shapeRef = origShape
+				ic.targetShapeRef = shape
+				ic.holderRef = proxy.self
+				ic.slot = int32(mt.shapeRef)
+				ic.noMeta = true
+				ic.protoAbsent = false
+				ic.epoch = 0
 			}
-			ic.kind = icTailSetMeta
-			ic.shapeRef = origShape
-			ic.targetShapeRef = shape
-			ic.holderRef = proxy.self
-			ic.slot = int32(mt.shapeRef)
-			ic.noMeta = true
-			ic.protoAbsent = false
-			ic.epoch = 0
+		}
+	} else {
+		proxy := s.pureIndexProxyProto(mt)
+		if proxy == nil || mt.storageRef != arena.NullRef || mt.slotsLen != 1 {
+			return false
+		}
+		shape, _, _, _ := s.shapes.cachedMetaShape(s.arena, t.shapeRef, proxy.self, true)
+		if shape == arena.NullRef {
+			return false
+		}
+		origShape := t.shapeRef
+		s.commitMetatable(t, mt, proxy, mt.self, shape)
+		if ipc < len(ev.bp.icSlots) {
+			if ic := icAt(ev.bp.ic, ev.bp.icSlots[ipc]); ic != nil {
+				if ic.kind == icTailSetMeta && ic.holderRef == proxy.self && ic.slot == int32(mt.shapeRef) {
+					if ic.shapeRef != origShape {
+						ic.polySavePrimary(s)
+					}
+				} else {
+					ic.polyRef = arena.NullRef
+					ic.polyCount = 0
+				}
+				ic.kind = icTailSetMeta
+				ic.shapeRef = origShape
+				ic.targetShapeRef = shape
+				ic.holderRef = proxy.self
+				ic.slot = int32(mt.shapeRef)
+				ic.noMeta = true
+				ic.protoAbsent = false
+				ic.epoch = 0
+			}
 		}
 	}
 	cf.pc = ipc + 1

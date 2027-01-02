@@ -184,3 +184,173 @@ func TestAllocGCBatchedSweepMemoryLedgerExact(t *testing.T) {
 		assert(#keep == 100)
 	`)
 }
+
+func TestVirtualProxyMetatableSemantics(t *testing.T) {
+	for _, jitOn := range []bool{false, true} {
+		if jitOn && !JITSupported() {
+			continue
+		}
+		name := "interp"
+		if jitOn {
+			name = "jit"
+		}
+		t.Run(name, func(t *testing.T) {
+			s, err := NewStateWithLibs(LibBase|LibTable|LibString|LibDebug, true, 0, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			s.SetJITEnabled(jitOn)
+			runAllocGCLua(t, s, `
+				local Base = {}
+				function Base:get() return self.x end
+				function Base.new(x)
+					return setmetatable({ x = x }, { __index = Base })
+				end
+
+				local Sub = {}
+				setmetatable(Sub, { __index = Base })
+				function Sub:get() return self.x * 10 end
+				function Sub.new(x)
+					local obj = Base.new(x)
+					return setmetatable(obj, { __index = Sub })
+				end
+
+				-- Warm JIT virtual proxy fast path.
+				local objs = {}
+				for i = 1, 200 do
+					objs[i] = Base.new(i)
+					assert(objs[i]:get() == i)
+				end
+
+				-- Distinct materialized metatables per instance (exact Lua 5.5 semantics).
+				local a, b = Base.new(7), Base.new(8)
+				assert(a ~= b and not (a == b))
+				assert(#a == 0)
+				local ma, mb = getmetatable(a), getmetatable(b)
+				assert(type(ma) == "table" and type(mb) == "table")
+				assert(not rawequal(ma, mb))
+				assert(ma.__index == Base and mb.__index == Base)
+
+				-- Mutating one materialized proxy must not affect siblings.
+				ma.__index = { get = function() return 999 end }
+				ma.__eq = function() return true end
+				assert(a:get() == 999)
+				assert(b:get() == 8)
+				assert(a == b)
+
+				-- Clearing metatable and subclass replacement.
+				assert(setmetatable(b, nil) == b)
+				assert(getmetatable(b) == nil and b.get == nil)
+				local sub = Sub.new(5)
+				assert(sub:get() == 50)
+				assert(getmetatable(sub).__index == Sub)
+
+				-- GC must keep proto alive when only referenced via virtual proxy metaRef.
+				local holder
+				do
+					local Ephemeral = { tag = "alive" }
+					local function make(v)
+						return setmetatable({ v = v }, { __index = Ephemeral })
+					end
+					for i = 1, 50 do holder = make(i) end
+				end
+				collectgarbage("collect")
+				collectgarbage("collect")
+				assert(holder.tag == "alive" and holder.v == 50)
+				assert(getmetatable(holder).__index.tag == "alive")
+			`)
+
+			// Audit regression #1 & #2:
+			// (a) pairs() / tostring() on warmed virtual proxies must not materialize wrappers
+			//     (0 B retained growth after full GC) and must not poison memExceeded under tight memLimit.
+			// (b) debug.getmetatable() and getmetatable() under tight memLimit must surface OOM cleanly
+			//     without leaving s.memExceeded poisoned for subsequent zero-alloc operations.
+			runAllocGCLua(t, s, `
+				do
+					local C = {}
+					function C:val() return self.v end
+					function C.new(v) return setmetatable({ v = v }, { __index = C }) end
+					assert(C.new(0):val() == 0)
+					_G._vp_new = C.new
+				end
+				_G._vp_objs = {}
+				for i = 1, 500 do _G._vp_objs[i] = _G._vp_new(i) end
+				_G._vp_arr = { 1, 2, 3 }
+				function _G._vp_probe(n)
+					local sum = 0
+					for i = 1, n do
+						local o = _G._vp_objs[i]
+						for k, v in pairs(o) do
+							if k == "v" then sum = sum + v end
+						end
+						local str = tostring(o)
+						assert(type(str) == "string")
+					end
+					return sum
+				end
+				function _G._vp_oom_test()
+					-- pairs() on virtual proxy must succeed without materialization or memExceeded poisoning.
+					local n = 0
+					for k, v in pairs(_G._vp_objs[200]) do n = n + v end
+					assert(n == 200)
+					-- debug.getmetatable() and getmetatable() must report OOM cleanly without poisoning subsequent rawset.
+					local ok1 = pcall(debug.getmetatable, _G._vp_objs[200])
+					assert(not ok1, "expected debug.getmetatable OOM under tight memLimit")
+					rawset(_G._vp_arr, 1, 99)
+					assert(_G._vp_arr[1] == 99)
+					local ok2 = pcall(getmetatable, _G._vp_objs[201])
+					assert(not ok2, "expected getmetatable OOM under tight memLimit")
+					rawset(_G._vp_arr, 2, 88)
+					assert(_G._vp_arr[2] == 88)
+					return true
+				end
+				assert(_G._vp_probe(1) == 1)
+			`)
+			probeFn := GetGlobalRaw(s, "_vp_probe")
+			oomFn := GetGlobalRaw(s, "_vp_oom_test")
+			if err := s.CollectFull(); err != nil {
+				t.Fatalf("CollectFull before pairs/tostring: %v", err)
+			}
+			beforeLive := s.arena.AllocBytes()
+			res, err := s.Call(probeFn, IntValue(500))
+			if err != nil || len(res) != 1 || res[0].Int() != 125250 {
+				t.Fatalf("_vp_probe(500) = %v, %v", res, err)
+			}
+			if err := s.CollectFull(); err != nil {
+				t.Fatalf("CollectFull after pairs/tostring #1: %v", err)
+			}
+			if err := s.CollectFull(); err != nil {
+				t.Fatalf("CollectFull after pairs/tostring #2: %v", err)
+			}
+			// 500 materialized proxies would retain ~40 KiB; exact non-materializing delta is 0 B
+			// (allow only <= 1 KiB transient intern-bucket slack if buckets grew during 500 tostring calls).
+			if got := s.arena.AllocBytes(); got-beforeLive > 1024 {
+				t.Fatalf("pairs/tostring materialized virtual proxies: live bytes %d -> %d (+%d B)", beforeLive, got, got-beforeLive)
+			}
+			if jitOn {
+				objsTbl := s.asTable(GetGlobalRaw(s, "_vp_objs"))
+				for i := int64(200); i <= 500; i++ {
+					if !s.asTable(objsTbl.RawGetInt(s, i)).hasVirtualProxy() {
+						t.Fatalf("_vp_objs[%d] lost virtual proxy flag after pairs/tostring", i)
+					}
+				}
+				// Verify tight memLimit on pairs, debug.getmetatable, and getmetatable.
+				// First trigger an OOM probe to flush any evictable emergency-GC caches (e.g. JIT/spare),
+				// then set the limit to MemoryUsage()+16 so an 80B Table allocation is guaranteed to OOM.
+				s.SetMemoryLimit(1)
+				_, _ = s.NewTable(0, 1)
+				_ = s.consumeMemErr()
+				s.SetMemoryLimit(s.MemoryUsage() + 16)
+				oomRes, oomErr := s.Call(oomFn)
+				s.SetMemoryLimit(0)
+				if oomErr != nil || len(oomRes) != 1 || !oomRes[0].IsTrue() {
+					t.Fatalf("_vp_oom_test under tight memLimit failed: res=%v err=%v", oomRes, oomErr)
+				}
+				if !s.asTable(objsTbl.RawGetInt(s, 200)).hasVirtualProxy() {
+					t.Fatalf("_vp_objs[200] should remain virtual proxy after OOM in debug.getmetatable")
+				}
+			}
+		})
+	}
+}

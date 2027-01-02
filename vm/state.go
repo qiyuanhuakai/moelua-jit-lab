@@ -4889,6 +4889,20 @@ func (s *State) getMetatableOf(v Value) *Table {
 	}
 }
 
+// nonIndexMetatableOf returns v's metatable for non-__index metamethod lookups
+// (__pairs, __tostring, __name, arithmetic, __gc) without materializing a virtual
+// {__index = Proto} proxy metatable, which is guaranteed to have no other metamethods.
+func (s *State) nonIndexMetatableOf(v Value) *Table {
+	if v.IsTable() {
+		t := s.asTable(v)
+		if t.hasVirtualProxy() {
+			return nil
+		}
+		return t.Metatable(s)
+	}
+	return s.getMetatableOf(v)
+}
+
 func (s *State) attachUserdataMeta(u *Userdata, mt *Table) {
 	if mt == nil {
 		u.metaRef = arena.NullRef
@@ -5144,5 +5158,8 @@ func (s *State) SetGlobalMM(name string, val Value) error {
 }
 
 func (s *State) getTMByObj(v Value, tm TM) Value {
+	if v.IsTable() {
+		return s.tableTM(s.asTable(v), tm)
+	}
 	return s.getTM(s.getMetatableOf(v), tm)
 }

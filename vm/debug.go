@@ -2287,6 +2287,9 @@ func nativeDebugGetMetatable(s *State, args []Value) ([]Value, error) {
 		return nil, err
 	}
 	mt := s.getMetatableOf(v)
+	if err := s.consumeMemErr(); err != nil {
+		return nil, err
+	}
 	if mt == nil {
 		return []Value{NilValue()}, nil
 	}

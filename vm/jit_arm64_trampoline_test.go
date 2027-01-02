@@ -151,8 +151,9 @@ func TestARM64LogicalImmediatesEncodable(t *testing.T) {
 		"jitTblFlagHashBit":       uint64(jitTblFlagHashBit),
 		"jitTblFlagIsProtoBit":    uint64(jitTblFlagIsProtoBit),
 		"jitTblFlagMayHaveNilBit": uint64(jitTblFlagMayHaveNilBit),
-		"jitTblExtraAutoSpecBit":  uint64(jitTblExtraAutoSpecBit),
-		"TMEq":                    uint64(TMEq),
+		"jitTblExtraAutoSpecBit":     uint64(jitTblExtraAutoSpecBit),
+		"jitTblExtraVirtualProxyBit": uint64(jitTblExtraVirtualProxyBit),
+		"TMEq":                       uint64(TMEq),
 	}
 
 	files := []string{"jit_compile_arm64.go", "jit_opt_arm64.go"}

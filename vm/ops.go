@@ -168,7 +168,7 @@ func (s *State) walkIndexChain(obj, key Value) indexStep {
 	for loop := range 2000 {
 		var tm Value
 		if cur.IsTable() {
-			tm = s.getTM(s.asTable(cur).Metatable(s), TMIndex)
+			tm = s.tableTM(s.asTable(cur), TMIndex)
 			if tm.IsNil() {
 				return indexStep{val: NilValue(), kind: indexResolved}
 			}
@@ -222,7 +222,7 @@ func (s *State) walkNewIndexChain(obj, key, val, firstTM Value) newIndexStep {
 			tm = firstTM
 		} else if cur.IsTable() {
 			t := s.asTable(cur)
-			tm = s.getTM(t.Metatable(s), TMNewIndex)
+			tm = s.tableTM(t, TMNewIndex)
 			if tm.IsNil() {
 				return newIndexStep{target: t, kind: newIndexRawSet}
 			}
@@ -1067,7 +1067,7 @@ func (s *State) objLenMode(v Value, rooted bool) (Value, error) {
 		if !t.hasMeta() {
 			return IntValue(t.Len(s)), nil
 		}
-		if tm := s.getTM(t.Metatable(s), TMLen); !tm.IsNil() {
+		if tm := s.tableTM(t, TMLen); !tm.IsNil() {
 			if rooted {
 				return s.call1Unprotected2(tm, v, v)
 			}
