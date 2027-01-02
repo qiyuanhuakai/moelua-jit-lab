@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="680" viewBox="0 0 1280 680" font-family="Segoe UI,Microsoft YaHei,Arial,sans-serif">
+<rect width="100%" height="100%" fill="#f6f8fb"/>
+<rect x="0" y="0" width="1280" height="118" fill="#102942"/>
+<text x="43" y="41" font-weight="650" font-size="19" fill="#7ae2c8">MOELUA  /  JIT LAB      •      v0.3.34</text>
+<text x="43" y="88" font-weight="650" font-size="36" fill="white">Release results   /   12 atomic commits across 4 tracks</text>
+<text x="44" y="162" font-weight="650" font-size="23" fill="#102942">01    Against upstream 4f8d5cd (Windows AMD64, pinned CPU 15)</text>
+<rect x="43" y="186" width="386" height="176" rx="10" fill="white"/>
+<text x="61" y="220" font-weight="650" font-size="22" fill="#102942">UP-32  ·  32</text>
+<text x="61" y="268" font-weight="700" font-size="36" fill="#1e60be">3.25×</text>
+<text x="61" y="305" font-weight="600" font-size="16" fill="#047662">TRAD-25: 2.61×  (alg=off 2.64×)</text>
+<text x="61" y="339" font-weight="500" font-size="16" fill="#526579">vs v0.3.33  +17.85% geo · 1.84× batch</text>
+<rect x="445" y="186" width="386" height="176" rx="10" fill="white"/>
+<text x="463" y="220" font-weight="650" font-size="22" fill="#102942">Ichor / Grace  ·  37</text>
+<text x="463" y="268" font-weight="700" font-size="36" fill="#1e60be">3.15×</text>
+<text x="463" y="305" font-weight="600" font-size="16" fill="#047662">Median: 2.37×  ·  36/37 ≥ 1×</text>
+<text x="463" y="339" font-weight="500" font-size="16" fill="#526579">Audit+Mixed 5.32× · Held-out 8.92×</text>
+<rect x="847" y="186" width="386" height="176" rx="10" fill="white"/>
+<text x="865" y="220" font-weight="650" font-size="22" fill="#102942">All 140 Workloads</text>
+<text x="865" y="268" font-weight="700" font-size="36" fill="#1e60be">11.34×</text>
+<text x="865" y="305" font-weight="600" font-size="16" fill="#047662">Median: 4.45×  ·  135/140 ≥ 1×</text>
+<text x="865" y="339" font-weight="500" font-size="16" fill="#526579">Pair+Extra 502× (alg=off 10.3×)</text>
+<text x="44" y="411" font-weight="650" font-size="23" fill="#102942">02    Direct Paired A/B vs v0.3.33 (3bf857d · 7 reps · CPU 15)</text>
+<rect x="43" y="434" width="288" height="133" rx="8" fill="#e7eef7"/>
+<text x="58" y="465" font-weight="650" font-size="19" fill="#102942">awfy/Havlak</text>
+<text x="58" y="510" font-weight="700" font-size="28" fill="#1e60be">2.07×</text>
+<text x="58" y="545" font-weight="400" font-size="15.5" fill="#526579">HOF + Virtual Proxy + GC</text>
+<rect x="345" y="434" width="288" height="133" rx="8" fill="#e7eef7"/>
+<text x="360" y="465" font-weight="650" font-size="19" fill="#102942">game/binarytrees</text>
+<text x="360" y="510" font-weight="700" font-size="28" fill="#1e60be">2.02×</text>
+<text x="360" y="545" font-weight="400" font-size="15.5" fill="#526579">Inline Arr + Iter Tree + GC</text>
+<rect x="647" y="434" width="288" height="133" rx="8" fill="#e7eef7"/>
+<text x="662" y="465" font-weight="650" font-size="19" fill="#102942">awfy/Richards & CD</text>
+<text x="662" y="510" font-weight="700" font-size="28" fill="#1e60be">1.58× / 1.56×</text>
+<text x="662" y="545" font-weight="400" font-size="15.5" fill="#526579">DAG Inline + Direct T2 + GC</text>
+<rect x="949" y="434" width="288" height="133" rx="8" fill="#e7eef7"/>
+<text x="964" y="465" font-weight="650" font-size="19" fill="#102942">Permute & Queens</text>
+<text x="964" y="510" font-weight="700" font-size="28" fill="#1e60be">1.25× / 1.13×</text>
+<text x="964" y="545" font-weight="400" font-size="15.5" fill="#526579">RSB Self-Rec + Fused SELF</text>
+<text x="44" y="611" font-size="18.5" fill="#526579">UP-32 vs v0.3.33: +17.85% geo (TRAD-25 +21.71%), batch 2716 → 1480 ms (1.84×, -1236 ms).</text>
+<text x="44" y="644" font-size="18.5" fill="#526579">All 12 commits symmetric AMD64 + ARM64 · 15/15 pkgs + -race + 4 tags + 16/16 build_check + 168/168 emit_check PASS.</text>
+</svg>
