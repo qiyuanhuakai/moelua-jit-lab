@@ -249,6 +249,7 @@ type a64TblSetSite struct {
 type a64Baseline struct {
 	assertCalls      map[int]bool
 	baseCallSelf     map[int]*ir.SelfCall
+	hofCalls          map[int]*ir.HOFCall
 	callHints         staticCallHints
 	usesExtraHelpers  bool
 	usesClosureHelper bool
@@ -320,6 +321,7 @@ func compileBaselineNativeWithBudget(bp *boundProto, fb *ir.Feedback, canPublish
 	if fb != nil {
 		c.assertCalls = fb.AssertCalls
 		c.baseCallSelf = fb.BaseCallSelf
+		c.hofCalls = fb.HOFCalls
 		c.algFlags = fb.AlgFlags
 		c.algSink = fb.AlgSink
 	}
@@ -728,6 +730,9 @@ func (c *a64Baseline) emitOp(ipc int, w bytecode.Instruction) {
 		c.emitGetField(ipc, w, false)
 
 	case bytecode.OP_SELF:
+		if hof := c.hofCalls[ipc]; hof != nil {
+			c.emitHOFCall(ipc, w, hof)
+		}
 		c.emitGetField(ipc, w, true)
 
 	case bytecode.OP_SETFIELD:

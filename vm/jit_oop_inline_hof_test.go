@@ -299,3 +299,385 @@ return tostring(sum) .. "|" .. tostring(defaultHits)
 	}
 }
 
+func TestJITOOPHOFFusionParity(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+	}{
+		{
+			name: "hof_has_some_direct_and_delegator_arr_kinds",
+			src: `
+local Vec = {}
+Vec.__index = Vec
+function Vec.new(has_storage)
+	return setmetatable({
+		storage = has_storage and {} or nil,
+		first_idx = 1,
+		last_idx = 1,
+	}, Vec)
+end
+function Vec:append(v)
+	if self.storage == nil then
+		self.storage = {}
+	end
+	self.storage[self.last_idx] = v
+	self.last_idx = self.last_idx + 1
+end
+function Vec:has_some(fn)
+	for i = self.first_idx, self.last_idx - 1 do
+		if fn(self.storage[i]) then
+			return true
+		end
+	end
+	return false
+end
+function Vec:each(fn)
+	for i = self.first_idx, self.last_idx - 1 do
+		fn(self.storage[i])
+	end
+end
+
+local Set = {}
+Set.__index = Set
+function Set.new(has_storage)
+	return setmetatable({ items = Vec.new(has_storage) }, Set)
+end
+function Set:has_some(fn)
+	return self.items:has_some(fn)
+end
+function Set:each(fn)
+	self.items:each(fn)
+end
+function Set:contains(obj)
+	return self:has_some(function(it) return it == obj end)
+end
+
+-- Test arrInt, arrFloat, arrGeneric (tables), empty-no-storage shape, and int==float parity.
+local vInt = Vec.new(true)
+local vFlt = Vec.new(true)
+local vTbl = Set.new(true)
+local vEmpty = Set.new(false)
+local objs = {}
+for i = 1, 8 do
+	vInt:append(i * 10)
+	vFlt:append(i * 1.5)
+	objs[i] = { id = i }
+	vTbl.items:append(objs[i])
+end
+
+local hits = 0
+local eachSum = 0
+for i = 1, 4500 do
+	local targetInt = (i % 10) * 10
+	if vInt:has_some(function(x) return x == targetInt end) then
+		hits = hits + 1
+	end
+	local targetFlt = ((i % 10) * 1.5)
+	if vFlt:has_some(function(x) return x == targetFlt end) then
+		hits = hits + 1
+	end
+	local targetObj = objs[(i % 10) + 1] or { id = 999 }
+	if vTbl:contains(targetObj) then
+		hits = hits + 1
+	end
+	if vEmpty:contains(targetObj) then
+		hits = hits + 1000
+	end
+	vEmpty:each(function(x) eachSum = eachSum + 1 end)
+	if i % 500 == 0 then
+		vInt:each(function(x) eachSum = eachSum + x end)
+	end
+end
+
+-- int == float cross-type equality fallback must match PUC Lua 5.5 (10.0 == 10 is true!).
+local cross1 = vInt:has_some(function(x) return x == 20.0 end)
+local cross2 = vFlt:has_some(function(x) return x == 3 end)
+
+-- Table with __eq metatable must NOT be bypassed by raw identity comparison!
+local eqMT = { __eq = function(a, b) return a.id == b.id end }
+local vEq = Set.new(true)
+vEq.items:append(setmetatable({ id = 42 }, eqMT))
+local probe = setmetatable({ id = 42 }, eqMT)
+local eqHits = 0
+for i = 1, 4500 do
+	if vEq:contains(probe) then
+		eqHits = eqHits + 1
+	end
+end
+
+return tostring(hits) .. "|" .. tostring(eachSum) .. "|" .. tostring(cross1) .. "|" .. tostring(cross2) .. "|" .. tostring(eqHits)
+`,
+		},
+		{
+			name: "hof_tailcall_tbc_and_open_upval_safety",
+			src: `
+local Vec = {}
+Vec.__index = Vec
+function Vec.new()
+	return setmetatable({ storage = { 10, 20, 30 }, first_idx = 1, last_idx = 4 }, Vec)
+end
+function Vec:has_some(fn)
+	for i = self.first_idx, self.last_idx - 1 do
+		if fn(self.storage[i]) then
+			return true
+		end
+	end
+	return false
+end
+
+local closed = 0
+local tbcMT = { __close = function() closed = closed + 1 end }
+
+-- Function with <close> local + OP_TAILCALL(K=1) into HOF: must still run __close!
+local function check_with_tbc(v, target)
+	local guard <close> = setmetatable({}, tbcMT)
+	return v:has_some(function(it) return it == target end)
+end
+
+-- Function with another open upvalue escaped before OP_TAILCALL(K=1): must close it!
+local getters = {}
+local function check_with_open_uv(v, target, idx)
+	local captured = idx * 7
+	getters[idx] = function() return captured end
+	return v:has_some(function(it) return it == target end)
+end
+
+local v = Vec.new()
+local hits = 0
+for i = 1, 4500 do
+	if check_with_tbc(v, (i % 4) * 10) then
+		hits = hits + 1
+	end
+	if i <= 10 then
+		if check_with_open_uv(v, 20, i) then
+			hits = hits + 1
+		end
+	end
+end
+local uvSum = 0
+for i = 1, 10 do
+	uvSum = uvSum + getters[i]()
+end
+return tostring(hits) .. "|" .. tostring(closed) .. "|" .. tostring(uvSum)
+`,
+		},
+		{
+			name: "hof_method_replacement_invalidation",
+			src: `
+local Vec = {}
+Vec.__index = Vec
+function Vec.new()
+	return setmetatable({ storage = { 1, 2, 3 }, first_idx = 1, last_idx = 4 }, Vec)
+end
+function Vec:has_some(fn)
+	for i = self.first_idx, self.last_idx - 1 do
+		if fn(self.storage[i]) then
+			return true
+		end
+	end
+	return false
+end
+function Vec:each(fn)
+	for i = self.first_idx, self.last_idx - 1 do
+		fn(self.storage[i])
+	end
+end
+
+local v = Vec.new()
+local vEmpty = setmetatable({ storage = nil, first_idx = 1, last_idx = 1 }, Vec)
+local hits = 0
+local calls = 0
+for i = 1, 5000 do
+	if i == 4000 then
+		Vec.has_some = function(self, fn) return false end
+		Vec.each = function(self, fn) calls = calls + 1 end
+	end
+	if v:has_some(function(x) return x == 2 end) then
+		hits = hits + 1
+	end
+	vEmpty:each(function(x) calls = calls + 100 end)
+end
+return tostring(hits) .. "|" .. tostring(calls)
+`,
+		},
+		{
+			name: "hof_extra_slice_subclass_override_and_plain_table_error",
+			src: `
+local Vec = {}
+Vec.__index = Vec
+function Vec.new()
+	return setmetatable({ storage = nil, first_idx = 1, last_idx = 1 }, Vec)
+end
+function Vec:each(fn)
+	for i = self.first_idx, self.last_idx - 1 do
+		fn(self.storage[i])
+	end
+end
+
+local subHits = 0
+local SubVec = setmetatable({}, { __index = Vec })
+SubVec.__index = SubVec
+function SubVec.new()
+	return setmetatable({ storage = nil, first_idx = 1, last_idx = 1, extra = 1 }, SubVec)
+end
+function SubVec:each(fn)
+	subHits = subHits + 1
+	return Vec.each(self, fn)
+end
+
+local plain = { storage = nil, first_idx = 1, last_idx = 1, p = 2 }
+local v = Vec.new()
+local sv = SubVec.new()
+
+-- Record SubVec and plain shapes in Vec.each's first GETFIELD IC!
+for i = 1, 10 do
+	sv:each(function(x) end)
+	Vec.each(plain, function(x) end)
+end
+subHits = 0
+
+local function driver(obj)
+	obj:each(function(x) end)
+end
+
+for i = 1, 4500 do
+	driver(v)
+end
+for i = 1, 10 do
+	driver(sv)
+end
+local okPlain = pcall(driver, plain)
+return tostring(subHits) .. "|" .. tostring(okPlain)
+`,
+		},
+		{
+			name: "hof_delegator_return_arity_parity",
+			src: `
+local Vec = {}
+Vec.__index = Vec
+function Vec.new(vals)
+	return setmetatable({ storage = vals, first_idx = 1, last_idx = (vals and #vals + 1 or 1) }, Vec)
+end
+function Vec:has_some(fn)
+	for i = self.first_idx, self.last_idx - 1 do
+		if fn(self.storage[i]) then
+			return true
+		end
+	end
+	return false
+end
+function Vec:each(fn)
+	for i = self.first_idx, self.last_idx - 1 do
+		fn(self.storage[i])
+	end
+end
+
+local Set = {}
+Set.__index = Set
+function Set.new(vals)
+	return setmetatable({ vec = Vec.new(vals) }, Set)
+end
+function Set:check_void(fn)
+	self.vec:has_some(fn)
+end
+function Set:run_ret1(fn)
+	local r = self.vec:each(fn)
+	return r
+end
+
+local function call_void(s, target)
+	return s:check_void(function(x) return x == target end)
+end
+local function call_ret1(s)
+	return s:run_ret1(function(x) end)
+end
+
+local s1 = Set.new({ 1, 2, 3 })
+local sEmpty = Set.new(nil)
+local nVoid, vVoid, nRet1 = 0, nil, 0
+for i = 1, 4500 do
+	nVoid = select("#", call_void(s1, 2))
+	vVoid = call_void(s1, 2)
+	nRet1 = select("#", call_ret1(sEmpty))
+end
+return tostring(nVoid) .. "|" .. tostring(vVoid) .. "|" .. tostring(nRet1)
+`,
+		},
+		{
+			name: "cross_track_virtual_proxy_and_inline_arr",
+			src: `
+local Node = {}
+function Node.new(id)
+	return setmetatable({ id = id }, { __index = Node })
+end
+function Node:same_or_gt(other)
+	if self == other then
+		return 1
+	elseif self.id > other.id then
+		return 2
+	else
+		return 0
+	end
+end
+
+local Vec = {}
+function Vec.new(arr)
+	if arr then
+		return setmetatable({ first_idx = 1, last_idx = #arr + 1, storage = arr }, { __index = Vec })
+	end
+	return setmetatable({ first_idx = 1, last_idx = 1 }, { __index = Vec })
+end
+function Vec:has_some(fn)
+	for i = self.first_idx, self.last_idx - 1 do
+		if fn(self.storage[i]) then
+			return true
+		end
+	end
+	return false
+end
+function Vec:set_and_get(idx, v)
+	local old = self.storage[idx]
+	self.storage[idx] = v
+	return old
+end
+
+local SubVec = setmetatable({}, { __index = Vec })
+function SubVec.new(arr)
+	return setmetatable({ first_idx = 1, last_idx = #arr + 1, storage = arr }, { __index = SubVec })
+end
+
+local function contains(v, target)
+	return v:has_some(function(x) return x == target end)
+end
+
+local n1, n2, n3 = Node.new(1), Node.new(2), Node.new(3)
+local vNodes = Vec.new({ n1, n2 })
+local vInlineInt = SubVec.new({ 10, 20, 30 })
+local vInlineFlt = Vec.new({ 1.5, 2.5 })
+
+local sum, hits = 0, 0
+for i = 1, 5000 do
+	sum = sum + n1:same_or_gt(n1) + n2:same_or_gt(n1) + n1:same_or_gt(n3)
+	if contains(vNodes, n2) then hits = hits + 1 end
+	if contains(vNodes, n3) then hits = hits + 100 end
+	if contains(vInlineInt, 20) then hits = hits + 1 end
+	if contains(vInlineInt, 99) then hits = hits + 100 end
+	if contains(vInlineFlt, 2.5) then hits = hits + 1 end
+	local prev = vInlineInt:set_and_get(2, 20)
+	sum = sum + prev
+end
+return tostring(sum) .. "|" .. tostring(hits)
+`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			want := runLeafInlineLua(t, false, tc.src)
+			got := runLeafInlineLua(t, true, tc.src)
+			if got != want {
+				t.Fatalf("JIT mismatch:\n got: %s\nwant: %s", got, want)
+			}
+		})
+	}
+}

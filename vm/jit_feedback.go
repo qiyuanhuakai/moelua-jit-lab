@@ -48,8 +48,15 @@ candidates:
 					continue
 				}
 			} else if op == bytecode.OP_TAILCALL {
-				if w.K() || w.B() < 1 {
+				if w.B() < 1 {
 					continue
+				}
+				if w.K() {
+					// Allow OP_SELF + OP_CLOSURE + OP_TAILCALL(K=1) for HOF fusion.
+					if pc < 2 || p.Code[pc-1].Op() != bytecode.OP_CLOSURE || p.Code[pc-2].Op() != bytecode.OP_SELF || p.Code[pc-2].A() != w.A() {
+						continue
+					}
+					return true
 				}
 			} else {
 				continue
@@ -1523,6 +1530,20 @@ func collectJITFeedback(s *State, cl *Closure, bp *boundProto, regs *[256]Value,
 		fb.BaseCallSelf[pc] = sc
 	}
 
+	// 6. Harvest higher-order OP_SELF + OP_CLOSURE + OP_CALL/TAILCALL callback-loop sites
+	// (e.g. `has_some(function(x) return x == y end)` native scan & `each(fn)` pre-closure empty-skip).
+	for pc := 0; pc+2 < len(p.Code); pc++ {
+		if p.Code[pc].Op() != bytecode.OP_SELF || p.Code[pc+1].Op() != bytecode.OP_CLOSURE {
+			continue
+		}
+		if hof := s.collectHOFCall(bp, pc, isJmpTgt); hof != nil {
+			if fb.HOFCalls == nil {
+				fb.HOFCalls = make(map[int]*ir.HOFCall, 2)
+			}
+			fb.HOFCalls[pc] = hof
+		}
+	}
+
 	if s.jit != nil && s.jit.pgoRecord != nil {
 		s.jit.pgoRecord.recordProto(p, fb.ObservedNatives, fb.ArrKinds, fb.UpvalArrs, false, true)
 	}
@@ -2310,7 +2331,7 @@ func tier2HasEffectWithLoop(bp *boundProto, fb *ir.Feedback, algFlags ir.AlgFlag
 	if fb == nil || bp == nil || bp.proto == nil {
 		return false, false, false
 	}
-	if (fb.ObservedNatives != 0 && bp.nativeCallHits >= jitNativeHintThreshold) || len(fb.AssertCalls) > 0 {
+	if (fb.ObservedNatives != 0 && bp.nativeCallHits >= jitNativeHintThreshold) || len(fb.AssertCalls) > 0 || len(fb.HOFCalls) > 0 {
 		hasEffect = true
 	}
 	if !hasEffect {

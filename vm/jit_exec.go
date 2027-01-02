@@ -352,7 +352,7 @@ func (s *State) compileAndInstallTier2(bp *boundProto, fb *ir.Feedback, hasOptLo
 		}
 	}
 	var depShapes []arena.ObjRef
-	if len(fb.FieldICs) > 0 || len(fb.SelfCalls) > 0 || len(fb.BaseCallSelf) > 0 {
+	if len(fb.FieldICs) > 0 || len(fb.SelfCalls) > 0 || len(fb.BaseCallSelf) > 0 || len(fb.HOFCalls) > 0 {
 		var cands []ir.LoopCandidate
 		if len(fb.FieldICs) > 0 && bp.proto != nil {
 			cands = ir.DiscoverLoops(bp.proto)
@@ -419,10 +419,25 @@ func (s *State) compileAndInstallTier2(bp *boundProto, fb *ir.Feedback, hasOptLo
 		for _, sc := range fb.BaseCallSelf {
 			addBaseCallShapes(sc)
 		}
+		for _, hof := range fb.HOFCalls {
+			if hof == nil {
+				continue
+			}
+			for i := range int(hof.OuterCount) {
+				if shRef := arena.ObjRef(hof.OuterShapes[i].ShapeRef); shRef != arena.NullRef && !slices.Contains(deps, shRef) {
+					deps = append(deps, shRef)
+				}
+			}
+			for i := range int(hof.SliceCount) {
+				if shRef := arena.ObjRef(hof.SliceShapes[i].ShapeRef); shRef != arena.NullRef && !slices.Contains(deps, shRef) {
+					deps = append(deps, shRef)
+				}
+			}
+		}
 		depShapes = slices.Clip(deps)
 	}
 	var depCallees []uint32
-	if len(fb.InlineCalls) > 0 || len(fb.SelfCalls) > 0 || len(fb.BaseCallSelf) > 0 {
+	if len(fb.InlineCalls) > 0 || len(fb.SelfCalls) > 0 || len(fb.BaseCallSelf) > 0 || len(fb.HOFCalls) > 0 {
 		deps := make([]uint32, 0, len(fb.InlineCalls)+len(fb.SelfCalls)+len(fb.BaseCallSelf))
 		for _, it := range fb.InlineCalls {
 			if it != nil && it.ProtoIdx != 0 && !slices.Contains(deps, it.ProtoIdx) {
@@ -451,6 +466,17 @@ func (s *State) compileAndInstallTier2(bp *boundProto, fb *ir.Feedback, hasOptLo
 		}
 		for _, sc := range fb.BaseCallSelf {
 			addBaseCallCallees(sc)
+		}
+		for _, hof := range fb.HOFCalls {
+			if hof == nil {
+				continue
+			}
+			if hof.OuterMethodProtoIdx != 0 && !slices.Contains(deps, hof.OuterMethodProtoIdx) {
+				deps = append(deps, hof.OuterMethodProtoIdx)
+			}
+			if hof.InnerMethodProtoIdx != 0 && !slices.Contains(deps, hof.InnerMethodProtoIdx) {
+				deps = append(deps, hof.InnerMethodProtoIdx)
+			}
 		}
 		depCallees = slices.Clip(deps)
 	}

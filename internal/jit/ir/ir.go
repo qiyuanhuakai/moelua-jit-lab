@@ -759,6 +759,59 @@ type SelfCall struct {
 	AltShapeCount  uint8
 }
 
+// HOFKind classifies a verified higher-order OP_SELF + OP_CLOSURE + OP_CALL/TAILCALL site.
+type HOFKind uint8
+
+const (
+	HOFNone HOFKind = iota
+	HOFHasSomeEq // recv:m(function(x) return x == target end) -> native scan, 0 closure alloc
+	HOFEachEmpty // recv:m(function(x) ... end) -> skip OP_CLOSURE+OP_CALL when slice is empty
+)
+
+// HOFOuterShape maps a 1-hop delegator receiver shape to its inner slice field slot.
+type HOFOuterShape struct {
+	ShapeRef  uint32
+	InnerSlot uint16
+	NoMeta    bool
+}
+
+// HOFSliceShape maps a slice table shape to its start/end/array own-slot indices.
+type HOFSliceShape struct {
+	ShapeRef  uint32
+	StartSlot uint16
+	EndSlot   uint16
+	ArrSlot   uint16
+	HasArr    bool // false when backing array field is absent from this shape (empty-only fast path)
+	NoMeta    bool
+}
+
+// HOFCall captures a verified higher-order OP_SELF + OP_CLOSURE + OP_CALL/TAILCALL site
+// targeting a counted-slice loop method (direct or 1-hop field delegator).
+type HOFCall struct {
+	Kind        HOFKind
+	CallPC      int   // PC of OP_CALL or OP_TAILCALL (selfPC+2)
+	IsTail      bool  // true when CallPC is OP_TAILCALL
+	CloseUpvals bool  // true when OP_TAILCALL has K=1 (close any open upvals before returning)
+	CallC       uint8 // w.C() of OP_CALL (1 or 2)
+	EndDelta    int8  // 0 or -1 (`for i = self.first, self.last - 1`)
+
+	HasDelegator bool
+	OuterCount   uint8
+	OuterShapes  [4]HOFOuterShape
+	OuterEpoch   uint64
+
+	SliceCount  uint8
+	SliceShapes [4]HOFSliceShape
+	SliceEpoch  uint64
+
+	// For HOFHasSomeEq: caller capture source for the 1-upvalue equality predicate.
+	TargetInStack bool
+	TargetIdx     uint8
+
+	OuterMethodProtoIdx uint32
+	InnerMethodProtoIdx uint32 // 0 when !HasDelegator
+}
+
 // Feedback provides optional runtime type, shape IC, and callee feedback for Tier-2 recompilation.
 type Feedback struct {
 	AssertCalls     map[int]bool          // hot single-result assert sites, still guarded at run time
@@ -776,6 +829,7 @@ type Feedback struct {
 	IntrinsicCalls map[int]IntrinsicCall // bytecode PC -> observed math.sqrt / math.abs
 	SelfCalls      map[int]*SelfCall     // OP_SELF bytecode PC -> monomorphic method inline target
 	BaseCallSelf   map[int]*SelfCall     // OP_CALL bytecode PC -> baseline monomorphic leaf-method inline target
+	HOFCalls       map[int]*HOFCall      // OP_SELF bytecode PC -> higher-order callback-loop fusion target
 	HasPreOpt      bool                  // true when PreOptRegs holds cached OptimizeProto output
 	PreOptRegs     map[int]*LoopRegion   // cached OptimizeProto output when HasPreOpt is true
 }
