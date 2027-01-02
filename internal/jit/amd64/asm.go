@@ -226,8 +226,9 @@ func (a *Assembler) Bind(l Label) {
 	a.labels[l] = int32(len(a.code))
 }
 
-// Finish resolves all rel32 branch fixups and returns a copy of the encoded machine code.
-func (a *Assembler) Finish() ([]byte, error) {
+// FinishBytes resolves all rel32 branch fixups in place and returns a direct view of
+// the assembler's internal buffer (valid until Reset or Release).
+func (a *Assembler) FinishBytes() ([]byte, error) {
 	if a.err != nil {
 		return nil, a.err
 	}
@@ -245,8 +246,17 @@ func (a *Assembler) Finish() ([]byte, error) {
 		}
 		binary.LittleEndian.PutUint32(a.code[p.dispOff:], uint32(int32(rel)))
 	}
-	out := make([]byte, len(a.code))
-	copy(out, a.code)
+	return a.code, nil
+}
+
+// Finish resolves all rel32 branch fixups and returns a copy of the encoded machine code.
+func (a *Assembler) Finish() ([]byte, error) {
+	b, err := a.FinishBytes()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, len(b))
+	copy(out, b)
 	return out, nil
 }
 

@@ -89,6 +89,22 @@ func runUniformDynShapeBCE(reg *LoopRegion) {
 	if reg == nil || reg.Kind != LoopForInt || len(reg.Blocks) == 0 {
 		return
 	}
+	hasSelfShape := false
+	hasGenArr := false
+	for i := range reg.Preheader {
+		in := &reg.Preheader[i]
+		if in.Dead {
+			continue
+		}
+		if in.Op == OpGuardSelfShape {
+			hasSelfShape = true
+		} else if in.Op == OpGuardTableArr && in.Type == TArrGeneric {
+			hasGenArr = true
+		}
+	}
+	if !hasSelfShape || !hasGenArr {
+		return
+	}
 	// Reject any loop that mutates arrays, writes float slots, allocates/mutates shapes,
 	// or writes closed upvalues so uniform shapes and tagInt slots remain invariant.
 	for _, blk := range reg.Blocks {
@@ -1204,6 +1220,17 @@ func sinkSelectCmps(reg *LoopRegion) {
 // once in the preheader and written back on loop exit, poll, and post-mutation deopt.
 func promoteClosedUpvals(reg *LoopRegion) {
 	if reg == nil || len(reg.Blocks) == 0 {
+		return
+	}
+	hasClosedUV := false
+	for i := range reg.Preheader {
+		in := &reg.Preheader[i]
+		if !in.Dead && in.Op == OpGuardCalleeClosedInt {
+			hasClosedUV = true
+			break
+		}
+	}
+	if !hasClosedUV {
 		return
 	}
 	preUV := make(map[ValID]bool, 4)
@@ -4677,6 +4704,17 @@ func detectBoundedInnerWhile(reg *LoopRegion) {
 // like NBody and Bounce can compile cleanly with zero mid-loop deopts or per-element tag checks.
 func runUniformShapeBCE(reg *LoopRegion) {
 	if reg == nil || reg.NoUniformShape || reg.Kind != LoopForInt || !reg.HasConstStep || reg.ConstStep != 1 || reg.HasInnerFor {
+		return
+	}
+	hasGenArr := false
+	for i := range reg.Preheader {
+		in := &reg.Preheader[i]
+		if !in.Dead && (in.Op == OpGuardTableArr || in.Op == OpGuardValArr) && in.Type == TArrGeneric {
+			hasGenArr = true
+			break
+		}
+	}
+	if !hasGenArr {
 		return
 	}
 	isPre := make(map[ValID]bool, len(reg.Preheader))

@@ -411,6 +411,25 @@ func runStrByteBCE(reg *LoopRegion) {
 	if reg == nil || len(reg.Blocks) == 0 {
 		return
 	}
+	hasStrByte := false
+	for _, blk := range reg.Blocks {
+		if blk == nil {
+			continue
+		}
+		for i := range blk.Insts {
+			in := &blk.Insts[i]
+			if !in.Dead && in.Op == OpLoadStrByte && !in.BCE {
+				hasStrByte = true
+				break
+			}
+		}
+		if hasStrByte {
+			break
+		}
+	}
+	if !hasStrByte {
+		return
+	}
 	preStr := make(map[ValID]bool, 4)
 	consts := make(map[ValID]int64, 16)
 	defs := make(map[ValID]*Inst, 32)

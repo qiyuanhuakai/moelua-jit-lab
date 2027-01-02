@@ -3,7 +3,6 @@
 package vm
 
 import (
-	"crypto/sha256"
 	"encoding/binary"
 	"math"
 	"runtime"
@@ -379,73 +378,89 @@ func clearSharedJITCodeCache() {
 	}
 }
 
+// fingerprintProto computes a fast zero-allocation 128-bit structural hash of p.
+// Exact equality is always verified by sigMatchesProto on hash lookup.
 func fingerprintProto(p *bytecode.Proto, simd bool, algFlags ir.AlgFlags) [16]byte {
-	h := sha256.New()
-	var buf [8]byte
-	putU8 := func(v uint8) {
-		buf[0] = v
-		h.Write(buf[:1])
+	const (
+		p1 = uint64(0x9e3779b97f4a7c15)
+		p2 = uint64(0xbf58476d1ce4e5b9)
+		p3 = uint64(0x94d049bb133111eb)
+	)
+	h1 := uint64(14695981039346656037)
+	h2 := uint64(0x6c62272e07bb0142)
+	mix := func(v uint64) {
+		h1 ^= v
+		h1 *= p2
+		h1 ^= h1 >> 31
+		h2 ^= v + p1
+		h2 *= p3
+		h2 ^= h2 >> 29
 	}
-	putU32 := func(v uint32) {
-		binary.LittleEndian.PutUint32(buf[:4], v)
-		h.Write(buf[:4])
-	}
-	putU64 := func(v uint64) {
-		binary.LittleEndian.PutUint64(buf[:8], v)
-		h.Write(buf[:8])
+	mixStr := func(s string) {
+		mix(uint64(len(s)))
+		i := 0
+		for ; i+8 <= len(s); i += 8 {
+			w := uint64(s[i]) | uint64(s[i+1])<<8 | uint64(s[i+2])<<16 | uint64(s[i+3])<<24 |
+				uint64(s[i+4])<<32 | uint64(s[i+5])<<40 | uint64(s[i+6])<<48 | uint64(s[i+7])<<56
+			mix(w)
+		}
+		if i < len(s) {
+			var tail uint64
+			for shift := uint(0); i < len(s); i, shift = i+1, shift+8 {
+				tail |= uint64(s[i]) << shift
+			}
+			mix(tail)
+		}
 	}
 
+	var hdr uint64 = uint64(algFlags) << 32
 	if simd {
-		putU8(1)
-	} else {
-		putU8(0)
+		hdr |= 1
 	}
-	putU32(uint32(algFlags))
-	putU8(p.NumParams)
-	putU8(p.MaxStackSize)
 	if p.IsVararg() {
-		putU8(1)
-	} else {
-		putU8(0)
+		hdr |= 2
 	}
-	putU32(uint32(len(p.Code)))
+	hdr |= uint64(p.NumParams)<<8 | uint64(p.MaxStackSize)<<16
+	mix(hdr)
+
+	mix(uint64(len(p.Code)))
 	for _, w := range p.Code {
-		putU32(uint32(w))
+		mix(uint64(w))
 	}
-	putU32(uint32(len(p.Consts)))
+	mix(uint64(len(p.Consts)))
 	for _, k := range p.Consts {
-		putU8(uint8(k.Kind))
 		switch k.Kind {
 		case bytecode.ConstInt:
-			putU64(uint64(k.Int))
+			mix(uint64(k.Kind))
+			mix(uint64(k.Int))
 		case bytecode.ConstFloat:
-			putU64(math.Float64bits(k.Float))
+			mix(uint64(k.Kind))
+			mix(math.Float64bits(k.Float))
 		case bytecode.ConstString:
-			putU32(uint32(len(k.Str)))
-			h.Write([]byte(k.Str))
+			mix(uint64(k.Kind))
+			mixStr(k.Str)
+		default:
+			mix(uint64(k.Kind))
 		}
 	}
-	putU32(uint32(len(p.ICSlot)))
+	mix(uint64(len(p.ICSlot)))
 	for _, s := range p.ICSlot {
-		putU32(uint32(s))
+		mix(uint64(uint32(s)))
 	}
-	putU32(uint32(len(p.Upvalues)))
+	mix(uint64(len(p.Upvalues)))
 	for _, uv := range p.Upvalues {
-		putU32(uint32(len(uv.Name)))
-		h.Write([]byte(uv.Name))
+		mixStr(uv.Name)
 	}
-	putU32(uint32(len(p.Protos)))
+	mix(uint64(len(p.Protos)))
 	for _, sub := range p.Protos {
-		putU32(uint32(len(sub.Upvalues)))
+		mix(uint64(len(sub.Upvalues)))
 		for _, uv := range sub.Upvalues {
-			putU8(uv.InStack)
-			putU8(uv.Idx)
-			putU8(uv.Kind)
+			mix(uint64(uv.InStack) | uint64(uv.Idx)<<8 | uint64(uv.Kind)<<16)
 		}
 	}
-	sum := h.Sum(nil)
 	var out [16]byte
-	copy(out[:], sum[:16])
+	binary.LittleEndian.PutUint64(out[0:8], h1)
+	binary.LittleEndian.PutUint64(out[8:16], h2)
 	return out
 }
 

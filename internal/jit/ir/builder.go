@@ -14,16 +14,8 @@ func BuildLoopRegion(p *bytecode.Proto, cand LoopCandidate, fb *Feedback) *LoopR
 		code:       p.Code,
 		cand:       cand,
 		fb:         fb,
-		upvalType:  make(map[int]Type, 8),
+		upvalType:  make(map[int]Type, 4),
 		upvArrKind: make(map[int]Type, 4),
-		written:    make(map[uint8]bool, 16),
-		invarVal:    make(map[uint8]ValID, 16),
-		upvalVal:    make(map[int]ValID, 8),
-		calleeVal:   make(map[calleeKey]ValID, 4),
-		calleeUvVal: make(map[calleeUvKey]ValID, 8),
-		arrHoist:    make(map[arrKey]ValID, 8),
-		arrLenVal:   make(map[ValID]ValID, 8),
-		varIdx:      make(map[uint8]int, 16),
 	}
 	return b.build()
 }
@@ -67,7 +59,7 @@ type loopBuilder struct {
 	upvArrKind map[int]Type   // Upval holding table -> TArrInt/Float/Bool/Generic
 	protoFloat bool           // Heuristic hint: proto uses floating-point arithmetic
 
-	written      map[uint8]bool
+	written      [256]bool
 	readMask     uint64
 	liveOut      [256]bool
 	exitLiveMask uint64
@@ -137,6 +129,14 @@ func (b *loopBuilder) build() *LoopRegion {
 	if !b.scanAndInferTypes() {
 		return nil
 	}
+	// Allocate SSA-lowering maps only after scanAndInferTypes accepts the loop.
+	b.invarVal = make(map[uint8]ValID, 16)
+	b.upvalVal = make(map[int]ValID, 4)
+	b.calleeVal = make(map[calleeKey]ValID, 4)
+	b.calleeUvVal = make(map[calleeUvKey]ValID, 4)
+	b.arrHoist = make(map[arrKey]ValID, 8)
+	b.arrLenVal = make(map[ValID]ValID, 8)
+	b.varIdx = make(map[uint8]int, 16)
 
 	if b.cand.Inner != nil {
 		return b.buildNestedFor()
@@ -396,8 +396,10 @@ func (b *loopBuilder) loopTouchedSlotMask() uint64 {
 			mask |= 1 << slot
 		}
 	}
-	for s := range b.written {
-		mark(s)
+	for s := 0; s < 64; s++ {
+		if b.written[s] {
+			mask |= 1 << uint(s)
+		}
 	}
 	if b.cand.Kind == LoopForInt {
 		mark(b.cand.ForBase)
@@ -1985,12 +1987,16 @@ func (b *loopBuilder) computeLiveOut() {
 			}
 		}
 		b.exitLiveMask = exitLive
-		for slot := range b.written {
+		for slotIdx := range 64 {
+			if !b.written[slotIdx] {
+				continue
+			}
+			slot := uint8(slotIdx)
 			if b.cand.Kind == LoopForInt {
-				if slot < b.cand.ForBase && slot < 64 && ((exitLive>>slot)&1) != 0 {
+				if slot < b.cand.ForBase && ((exitLive>>slot)&1) != 0 {
 					b.liveOut[slot] = true
 				}
-			} else if slot < 64 && ((exitLive>>slot)&1) != 0 {
+			} else if ((exitLive >> slot) & 1) != 0 {
 				b.liveOut[slot] = true
 			}
 		}
@@ -2170,7 +2176,15 @@ func (b *loopBuilder) computeLiveOut() {
 			}
 		}
 	}
-	for slot := range b.written {
+	maxSlot := int(b.p.MaxStackSize)
+	if maxSlot == 0 || maxSlot > 256 {
+		maxSlot = 256
+	}
+	for slotIdx := range maxSlot {
+		if !b.written[slotIdx] {
+			continue
+		}
+		slot := uint8(slotIdx)
 		if b.cand.Kind == LoopForInt {
 			// In Lua 5.5, registers >= ForBase are scoped strictly inside the `for` loop body
 			// and are never live after OP_FORLOOP exits.
@@ -2573,12 +2587,24 @@ func (b *loopBuilder) computeCrossBlockSlots(blockStarts []int) map[uint8]bool {
 				}
 				break
 			}
-				for slot := range b.written {
+			maxSlot := int(b.p.MaxStackSize)
+			if maxSlot == 0 || maxSlot > 256 {
+				maxSlot = 256
+			}
+			for slotIdx := range maxSlot {
+				if !b.written[slotIdx] {
+					continue
+				}
+				slot := uint8(slotIdx)
 				if !defHere[slot] && b.instReadsSlot(w, slot) {
 					cross[slot] = true
 				}
 			}
-				for slot := range b.written {
+			for slotIdx := range maxSlot {
+				if !b.written[slotIdx] {
+					continue
+				}
+				slot := uint8(slotIdx)
 				if b.instWritesSlot(w, slot) {
 					defHere[slot] = true
 				}
@@ -6730,12 +6756,24 @@ func (b *loopBuilder) buildNestedFor() *LoopRegion {
 			if isMMBinOp(w.Op()) {
 				continue
 			}
-				for slot := range b.written {
+			maxSlot := int(b.p.MaxStackSize)
+			if maxSlot == 0 || maxSlot > 256 {
+				maxSlot = 256
+			}
+			for slotIdx := range maxSlot {
+				if !b.written[slotIdx] {
+					continue
+				}
+				slot := uint8(slotIdx)
 				if !defHere[slot] && b.instReadsSlot(w, slot) {
 					crossSeg[slot] = true
 				}
 			}
-				for slot := range b.written {
+			for slotIdx := range maxSlot {
+				if !b.written[slotIdx] {
+					continue
+				}
+				slot := uint8(slotIdx)
 				if b.instWritesSlot(w, slot) {
 					defHere[slot] = true
 				}

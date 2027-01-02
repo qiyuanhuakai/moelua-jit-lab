@@ -150,6 +150,7 @@ type Assembler struct {
 	insns  []uint32
 	labels []int32 // instruction index per label (-1 if unbound)
 	patch  []patch
+	outBuf []byte
 	err    error
 }
 
@@ -193,7 +194,7 @@ func Release(a *Assembler) {
 	if a == nil {
 		return
 	}
-	if cap(a.insns) > maxPooledInsns || cap(a.labels) > maxPooledLabels || cap(a.patch) > maxPooledPatches {
+	if cap(a.insns) > maxPooledInsns || cap(a.labels) > maxPooledLabels || cap(a.patch) > maxPooledPatches || cap(a.outBuf) > maxPooledInsns*4 {
 		return
 	}
 	a.Reset()
@@ -257,8 +258,9 @@ func (a *Assembler) Bind(l Label) {
 	a.labels[l] = int32(len(a.insns))
 }
 
-// Finish resolves all label fixups and returns the encoded little-endian machine code.
-func (a *Assembler) Finish() ([]byte, error) {
+// FinishBytes resolves all label fixups and returns the encoded little-endian machine
+// code reusing an internal scratch buffer when possible (valid until Reset or Release).
+func (a *Assembler) FinishBytes() ([]byte, error) {
 	if a.err != nil {
 		return nil, a.err
 	}
@@ -291,10 +293,26 @@ func (a *Assembler) Finish() ([]byte, error) {
 			return nil, errors.New("arm64: unknown patch kind")
 		}
 	}
-	out := make([]byte, len(a.insns)*4)
-	for i, w := range a.insns {
-		binary.LittleEndian.PutUint32(out[i*4:], w)
+	n := len(a.insns) * 4
+	if cap(a.outBuf) < n {
+		a.outBuf = make([]byte, n)
+	} else {
+		a.outBuf = a.outBuf[:n]
 	}
+	for i, w := range a.insns {
+		binary.LittleEndian.PutUint32(a.outBuf[i*4:], w)
+	}
+	return a.outBuf, nil
+}
+
+// Finish resolves all label fixups and returns a copy of the encoded little-endian machine code.
+func (a *Assembler) Finish() ([]byte, error) {
+	b, err := a.FinishBytes()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, len(b))
+	copy(out, b)
 	return out, nil
 }
 

@@ -3,6 +3,7 @@ package ir
 import (
 	"math"
 	"math/bits"
+	"sync"
 )
 
 // RelStats records proofs and eliminations performed by the relational abstract interpreter.
@@ -36,6 +37,25 @@ type dbmSlab struct {
 	pos int
 }
 
+var dbmSlabPool = sync.Pool{
+	New: func() any {
+		b := make([]int64, 4096)
+		return &b
+	},
+}
+
+func acquireDBMSlab() (dbmSlab, *[]int64) {
+	p := dbmSlabPool.Get().(*[]int64)
+	return dbmSlab{buf: *p}, p
+}
+
+func releaseDBMSlab(s *dbmSlab, p *[]int64) {
+	if cap(s.buf) <= 65536 {
+		*p = s.buf[:cap(s.buf)]
+		dbmSlabPool.Put(p)
+	}
+}
+
 func (s *dbmSlab) alloc(n int) []int64 {
 	sz := n * n
 	if s.pos+sz > len(s.buf) {
@@ -51,8 +71,14 @@ func (s *dbmSlab) alloc(n int) []int64 {
 	return sl
 }
 
-func newDBM(n int) *dbm {
-	m := &dbm{n: n, d: make([]int64, n*n), active: 1}
+func newDBMWith(n int, slab *dbmSlab) *dbm {
+	var d []int64
+	if slab != nil {
+		d = slab.alloc(n)
+	} else {
+		d = make([]int64, n*n)
+	}
+	m := &dbm{n: n, d: d, active: 1}
 	for i := range m.d {
 		m.d[i] = relInf
 	}
@@ -60,6 +86,10 @@ func newDBM(n int) *dbm {
 		m.d[i*n+i] = 0
 	}
 	return m
+}
+
+func newDBM(n int) *dbm {
+	return newDBMWith(n, nil)
 }
 
 func (m *dbm) cloneWith(slab *dbmSlab) *dbm {
@@ -465,7 +495,8 @@ func runRelOpt(reg *LoopRegion) RelStats {
 		return n
 	}
 
-	// Collect definitions and allocate nodes for preheader constants, arrays, and LoopVars.
+	// Collect definitions and allocate nodes for preheader arrays and LoopVars;
+	// defer OpConstInt node allocation until we know which constants are actually interesting.
 	for i := range reg.Preheader {
 		in := &reg.Preheader[i]
 		if in.Dead {
@@ -476,8 +507,6 @@ func runRelOpt(reg *LoopRegion) RelStats {
 			constInt[in.ID] = in.ImmI
 			if in.ImmI == 0 {
 				valToNode[in.ID] = 0
-			} else if relConstOK(in.ImmI) {
-				getValNode(in.ID)
 			}
 		} else if in.Op == OpGuardTableArr || in.Op == OpGuardValArr {
 			getArrLenNode(in.ID)
@@ -519,7 +548,6 @@ func runRelOpt(reg *LoopRegion) RelStats {
 			switch in.Op {
 			case OpConstInt:
 				constInt[in.ID] = in.ImmI
-				markInteresting(in.ID)
 			case OpGetVar:
 				if in.Type == TInt {
 					markInteresting(in.ID)
@@ -573,11 +601,11 @@ func runRelOpt(reg *LoopRegion) RelStats {
 						changed = true
 					}
 				case OpAddI, OpSubI, OpAndI, OpShrI:
-					if !interesting[in.Args[0]] {
+					if _, isC := constInt[in.Args[0]]; !isC && !interesting[in.Args[0]] {
 						interesting[in.Args[0]] = true
 						changed = true
 					}
-					if !interesting[in.Args[1]] {
+					if _, isC := constInt[in.Args[1]]; !isC && !interesting[in.Args[1]] {
 						interesting[in.Args[1]] = true
 						changed = true
 					}
@@ -593,6 +621,12 @@ func runRelOpt(reg *LoopRegion) RelStats {
 		}
 		if !changed {
 			break
+		}
+	}
+	for i := range reg.Preheader {
+		in := &reg.Preheader[i]
+		if !in.Dead && in.Op == OpConstInt && in.ImmI != 0 && interesting[in.ID] && relConstOK(in.ImmI) {
+			getValNode(in.ID)
 		}
 	}
 	for _, blk := range reg.Blocks {
@@ -620,9 +654,10 @@ func runRelOpt(reg *LoopRegion) RelStats {
 		return stats
 	}
 
-	// Build initial preheader DBM.
-	var slab dbmSlab
-	pre := newDBM(nextNode)
+	// Build initial preheader DBM using pooled slab storage.
+	slab, slabPtr := acquireDBMSlab()
+	defer releaseDBMSlab(&slab, slabPtr)
+	pre := newDBMWith(nextNode, &slab)
 	for _, ln := range arrLenNode {
 		pre.setBounds(ln, 0, relMaxArrLen)
 	}
