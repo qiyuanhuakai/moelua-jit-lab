@@ -1094,3 +1094,178 @@ func matchLinkedWalk(sc *ir.SelfCall) *baselineLeafPlan {
 		walkParamY:     py,
 	}
 }
+
+type fusedLeafArgKind uint8
+
+const (
+	fusedArgReg fusedLeafArgKind = iota
+	fusedArgBool
+	fusedArgInt
+)
+
+type fusedLeafArg struct {
+	kind     fusedLeafArgKind
+	srcReg   int
+	constVal int64
+}
+
+type fusedSelfLeafPlan struct {
+	selfPC  int
+	callPC  int
+	callA   int
+	callB   int
+	callC   int
+	selfReg int
+	sc      *ir.SelfCall
+	plan    *baselineLeafPlan
+	args    [8]fusedLeafArg // args[1..numParams-1] (0 is self)
+}
+
+func leafPlanSupportsCallC(kind leafPlanKind, cArg int) bool {
+	switch kind {
+	case leafPlanBoolAndGetter, leafPlanLinkedWalk, leafPlanSelfFieldBool, leafPlanSelfFieldCmp:
+		return cArg == 2
+	case leafPlanSelfFieldSet:
+		return cArg == 1 || cArg == 2
+	case leafPlanArrMultiStore:
+		return cArg == 1
+	default:
+		return false
+	}
+}
+
+// buildFusedSelfLeafPlans finds monomorphic OP_SELF + pure-arg-setup + OP_CALL
+// sequences targeting an inlinable baselineLeafPlan. On the fast path, execution
+// validates self + method directly at selfPC using the caller's original argument
+// registers/constants without materializing OP_SELF or intermediate MOVE/LOAD*
+// registers; any guard failure bails transactionally to cold(selfPC) and resumes
+// at selfPC+1 via the normal unfused path.
+func buildFusedSelfLeafPlans(code []bytecode.Instruction, baseCallSelf map[int]*ir.SelfCall, jumpTargets []bool, hasOptEntry func(int) bool) map[int]*fusedSelfLeafPlan {
+	if len(baseCallSelf) == 0 {
+		return nil
+	}
+	var out map[int]*fusedSelfLeafPlan
+	for callPC, sc := range baseCallSelf {
+		if sc == nil || sc.ShapeRef == 0 || sc.AltShapeCount != 0 || callPC <= 0 || callPC >= len(code) {
+			continue
+		}
+		if (jumpTargets != nil && jumpTargets[callPC]) || (hasOptEntry != nil && hasOptEntry(callPC)) {
+			continue
+		}
+		cw := code[callPC]
+		if cw.Op() != bytecode.OP_CALL {
+			continue
+		}
+		a := cw.A()
+		b := cw.B()
+		cArg := cw.C()
+		if b < 2 || b-1 > 8 {
+			continue
+		}
+		plan := analyzeBaselineLeafMethod(sc)
+		if plan == nil || b-1 != int(plan.numParams) || !leafPlanSupportsCallC(plan.kind, cArg) {
+			continue
+		}
+		// Locate the immediately preceding OP_SELF R[a], R[selfReg], K[c].
+		selfPC := -1
+		for back := callPC - 1; back >= 0 && back >= callPC-8; back-- {
+			if (jumpTargets != nil && jumpTargets[back+1]) || (hasOptEntry != nil && hasOptEntry(back+1)) {
+				break
+			}
+			bw := code[back]
+			if bw.Op() == bytecode.OP_SELF && bw.A() == a {
+				selfPC = back
+				break
+			}
+			switch bw.Op() {
+			case bytecode.OP_MOVE, bytecode.OP_LOADFALSE, bytecode.OP_LOADTRUE, bytecode.OP_LOADI:
+				if bw.A() <= a+1 {
+					selfPC = -2
+				}
+			default:
+				selfPC = -2
+			}
+			if selfPC == -2 {
+				break
+			}
+		}
+		if selfPC < 0 || (hasOptEntry != nil && hasOptEntry(selfPC)) {
+			continue
+		}
+		sw := code[selfPC]
+		selfReg := sw.B()
+		if selfReg == a || selfReg == a+1 {
+			continue
+		}
+		var fp fusedSelfLeafPlan
+		fp.selfPC = selfPC
+		fp.callPC = callPC
+		fp.callA = a
+		fp.callB = b
+		fp.callC = cArg
+		fp.selfReg = selfReg
+		fp.sc = sc
+		fp.plan = plan
+		for p := 1; p < int(plan.numParams); p++ {
+			fp.args[p] = fusedLeafArg{kind: fusedArgReg, srcReg: a + 1 + p}
+		}
+		var written [256]bool
+		ok := true
+		for k := selfPC + 1; k < callPC; k++ {
+			w := code[k]
+			dst := w.A()
+			if dst < a+2 || dst >= a+1+int(plan.numParams) || dst == selfReg {
+				ok = false
+				break
+			}
+			pIdx := dst - (a + 1)
+			switch w.Op() {
+			case bytecode.OP_MOVE:
+				src := w.B()
+				if src == a || src == a+1 || written[src] {
+					ok = false
+					break
+				}
+				if pIdx >= 1 && pIdx < int(plan.numParams) {
+					fp.args[pIdx] = fusedLeafArg{kind: fusedArgReg, srcReg: src}
+				}
+			case bytecode.OP_LOADFALSE:
+				if pIdx >= 1 && pIdx < int(plan.numParams) {
+					fp.args[pIdx] = fusedLeafArg{kind: fusedArgBool, constVal: 0}
+				}
+			case bytecode.OP_LOADTRUE:
+				if pIdx >= 1 && pIdx < int(plan.numParams) {
+					fp.args[pIdx] = fusedLeafArg{kind: fusedArgBool, constVal: 1}
+				}
+			case bytecode.OP_LOADI:
+				if pIdx >= 1 && pIdx < int(plan.numParams) {
+					fp.args[pIdx] = fusedLeafArg{kind: fusedArgInt, constVal: int64(w.SBx())}
+				}
+			default:
+				ok = false
+			}
+			if !ok {
+				break
+			}
+			written[dst] = true
+		}
+		if !ok {
+			continue
+		}
+		// Reject if any MOVE source register was overwritten by a later arg-setup instruction.
+		for p := 1; p < int(plan.numParams); p++ {
+			if fp.args[p].kind == fusedArgReg && written[fp.args[p].srcReg] {
+				ok = false
+				break
+			}
+		}
+		if !ok {
+			continue
+		}
+		if out == nil {
+			out = make(map[int]*fusedSelfLeafPlan, 4)
+		}
+		out[selfPC] = &fp
+	}
+	return out
+}
