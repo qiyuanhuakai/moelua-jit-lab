@@ -646,7 +646,8 @@ type FieldFeedback struct {
 	NilShapeRef   uint32 // optional secondary shape whose icProtoVal caches nil for this field
 	ProtoEpoch    uint64
 	NoMeta        bool
-	OwnNilSafe    bool // true when icOwnSlot had noMeta || (protoAbsent && epoch == protoEpoch)
+	OwnNilSafe    bool      // true when icOwnSlot had noMeta || (protoAbsent && epoch == protoEpoch)
+	AltSlots      [3]uint16 // for polymorphic SelfCall callees: slot index for SelfCall.AltShapes[0..2]
 	IsMetaIndex    bool
 	IsProtoVal     bool
 	IsMetaNewIndex bool
@@ -750,7 +751,12 @@ type SelfCall struct {
 	HasAbsUpval    bool
 	AbsUpvalIdx    int32
 	CalleeFieldICs map[int]FieldFeedback
-	Alt            *SelfCall // optional 2nd method target for 2-way polymorphic OP_SELF dispatch
+	SubCalls       map[int]*SelfCall // optional depth-2 monomorphic sub-call targets inside MethodProto
+	AssertCallPCs  map[int]bool      // optional observed base assert() call PCs inside MethodProto
+	ConstVals      []uint64          // optional packed (bits, tag) pairs for MethodProto.Consts (2*len(Consts))
+	Alt            *SelfCall         // optional 2nd method target for 2-way polymorphic OP_SELF dispatch
+	AltShapes      [3]uint32         // optional 2nd..4th receiver shapes sharing MethodProtoIdx
+	AltShapeCount  uint8
 }
 
 // Feedback provides optional runtime type, shape IC, and callee feedback for Tier-2 recompilation.

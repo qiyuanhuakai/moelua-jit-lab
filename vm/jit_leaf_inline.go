@@ -22,10 +22,12 @@ const (
 	leafPlanSelfFieldBool
 	leafPlanSelfFieldCmp
 	leafPlanSelfFieldSet
+	leafPlanGeneralDAG
 )
 
 type leafFieldSetOp struct {
 	slot       uint16
+	altSlots   [3]uint16
 	noMeta     bool
 	ownNilSafe bool
 	protoEpoch uint64
@@ -79,9 +81,11 @@ type leafReadOp struct {
 // baselineLeafPlan describes a verified, zero-upvalue monomorphic leaf method
 // that can be transactionally inlined directly at a baseline OP_CALL site.
 type baselineLeafPlan struct {
-	kind      leafPlanKind
-	shapeRef  uint32
-	numParams uint8
+	kind          leafPlanKind
+	shapeRef      uint32
+	altShapes     [3]uint32
+	altShapeCount uint8
+	numParams     uint8
 	fields    []leafFieldRef // distinct self.f_k table fields guarded in Phase 1
 	clauses   []leafClause   // for leafPlanBoolAndGetter
 	reads     []leafReadOp   // for leafPlanArrMultiStore
@@ -103,10 +107,11 @@ type baselineLeafPlan struct {
 	arithSwap bool
 
 	// For leafPlanCallFieldGet (`return t.f`)
-	getFieldSlot   uint16
-	getFieldNoMeta bool
-	getFieldAbsent bool
-	getFieldEpoch  uint64
+	getFieldSlot     uint16
+	getFieldAltSlots [3]uint16
+	getFieldNoMeta   bool
+	getFieldAbsent   bool
+	getFieldEpoch    uint64
 
 	// For leafPlanSelfFieldBool (forward-only DAG of own-slot GETFIELD + bool/test ops)
 	boolFields map[int]ir.FieldFeedback
@@ -120,52 +125,93 @@ type baselineLeafPlan struct {
 	// For leafPlanSelfFieldSet (`self.f1 = v1; ...; [return self]`)
 	setOps        []leafFieldSetOp
 	setReturnSelf bool
+
+	// For leafPlanGeneralDAG (general multi-block forward-CFG inline plan)
+	dag *dagPlan
 }
 
-// analyzeBaselineLeafMethod symbolically verifies a 0-upvalue leaf method prototype
+// analyzeBaselineLeafMethod symbolically verifies a monomorphic small method/function prototype
 // and returns a transactional inline plan (or nil if unsupported).
 func analyzeBaselineLeafMethod(sc *ir.SelfCall) *baselineLeafPlan {
-	if sc == nil || sc.MethodProto == nil || sc.NumParams < 1 || sc.NumParams > 16 {
+	if sc == nil || sc.MethodProto == nil || sc.NumParams < 0 || sc.NumParams > 16 {
 		return nil
 	}
 	p := sc.MethodProto
-	if len(p.Upvalues) != 0 || len(p.Code) == 0 || len(p.Code) > 24 {
+	if len(p.Code) == 0 || len(p.Code) > dagMaxCodeLen {
 		return nil
 	}
-	if plan := matchCallCmp3(sc); plan != nil {
-		return plan
+	if len(p.Upvalues) == 0 && len(p.Code) <= 24 && sc.NumParams >= 1 {
+		if plan := matchCallCmp3(sc); plan != nil {
+			return plan
+		}
+		if plan := matchCallArith2(sc); plan != nil {
+			return plan
+		}
+		if sc.ShapeRef != 0 && len(sc.CalleeFieldICs) > 0 {
+			if plan := matchCallFieldGet(sc); plan != nil {
+				return plan
+			}
+			if plan := matchSelfFieldCmp(sc); plan != nil {
+				return plan
+			}
+			if plan := matchSelfFieldSet(sc); plan != nil {
+				return plan
+			}
+			if plan := matchSelfFieldBool(sc); plan != nil {
+				return plan
+			}
+			if sc.NumParams >= 2 {
+				if plan := matchBoolAndGetter(sc); plan != nil {
+					return plan
+				}
+				if plan := matchArrMultiStore(sc); plan != nil {
+					return plan
+				}
+				if plan := matchLinkedWalk(sc); plan != nil {
+					return plan
+				}
+			}
+		}
 	}
-	if plan := matchCallArith2(sc); plan != nil {
-		return plan
-	}
-	if sc.ShapeRef == 0 || len(sc.CalleeFieldICs) == 0 {
-		return nil
-	}
-	if plan := matchCallFieldGet(sc); plan != nil {
-		return plan
-	}
-	if plan := matchSelfFieldCmp(sc); plan != nil {
-		return plan
-	}
-	if plan := matchSelfFieldSet(sc); plan != nil {
-		return plan
-	}
-	if plan := matchSelfFieldBool(sc); plan != nil {
-		return plan
-	}
-	if sc.NumParams < 2 {
-		return nil
-	}
-	if plan := matchBoolAndGetter(sc); plan != nil {
-		return plan
-	}
-	if plan := matchArrMultiStore(sc); plan != nil {
-		return plan
-	}
-	if plan := matchLinkedWalk(sc); plan != nil {
-		return plan
+	if dag := analyzeGeneralDAG(sc, 0, 0); dag != nil {
+		return &baselineLeafPlan{
+			kind:      leafPlanGeneralDAG,
+			shapeRef:  sc.ShapeRef,
+			numParams: uint8(dag.numParams),
+			dag:       dag,
+		}
 	}
 	return nil
+}
+
+// baselineLeafPlanFitsCall reports whether plan can be emitted at an OP_CALL / OP_TAILCALL site
+// with bytecode B/C operands.
+func baselineLeafPlanFitsCall(plan *baselineLeafPlan, b, cArg int, isTail bool) bool {
+	if plan == nil || b-1 != int(plan.numParams) {
+		return false
+	}
+	if isTail {
+		switch plan.kind {
+		case leafPlanCallCmp3, leafPlanCallArith2, leafPlanCallFieldGet,
+			leafPlanSelfFieldCmp, leafPlanSelfFieldSet, leafPlanSelfFieldBool,
+			leafPlanGeneralDAG:
+			return true
+		default:
+			return false
+		}
+	}
+	switch plan.kind {
+	case leafPlanBoolAndGetter, leafPlanLinkedWalk,
+		leafPlanCallCmp3, leafPlanCallArith2, leafPlanCallFieldGet,
+		leafPlanSelfFieldBool, leafPlanSelfFieldCmp:
+		return cArg == 2
+	case leafPlanSelfFieldSet, leafPlanGeneralDAG:
+		return cArg == 1 || cArg == 2
+	case leafPlanArrMultiStore:
+		return cArg == 1
+	default:
+		return false
+	}
 }
 
 // matchCallCmp3 matches the exact 2-param 3-way numeric comparator:
@@ -231,7 +277,7 @@ func matchCallCmp3(sc *ir.SelfCall) *baselineLeafPlan {
 	}
 }
 
-// matchCallArith2 matches `return a <ADD|SUB|MUL> b` (or reversed for ADD/MUL).
+// matchCallArith2 matches `return a <ADD|SUB|MUL|BAND|BOR|BXOR|SHL|SHR> b` (or reversed).
 func matchCallArith2(sc *ir.SelfCall) *baselineLeafPlan {
 	if sc.NumParams != 2 {
 		return nil
@@ -242,7 +288,10 @@ func matchCallArith2(sc *ir.SelfCall) *baselineLeafPlan {
 	}
 	w0 := code[0]
 	op := w0.Op()
-	if op != bytecode.OP_ADD && op != bytecode.OP_SUB && op != bytecode.OP_MUL {
+	switch op {
+	case bytecode.OP_ADD, bytecode.OP_SUB, bytecode.OP_MUL,
+		bytecode.OP_BAND, bytecode.OP_BOR, bytecode.OP_BXOR, bytecode.OP_SHL, bytecode.OP_SHR:
+	default:
 		return nil
 	}
 	swap := false
@@ -289,13 +338,16 @@ func matchCallFieldGet(sc *ir.SelfCall) *baselineLeafPlan {
 		return nil
 	}
 	return &baselineLeafPlan{
-		kind:           leafPlanCallFieldGet,
-		shapeRef:       sc.ShapeRef,
-		numParams:      1,
-		getFieldSlot:   ff.Slot,
-		getFieldNoMeta: ff.NoMeta,
-		getFieldAbsent: ff.OwnNilSafe,
-		getFieldEpoch:  ff.ProtoEpoch,
+		kind:             leafPlanCallFieldGet,
+		shapeRef:         sc.ShapeRef,
+		altShapes:        sc.AltShapes,
+		altShapeCount:    sc.AltShapeCount,
+		numParams:        1,
+		getFieldSlot:     ff.Slot,
+		getFieldAltSlots: ff.AltSlots,
+		getFieldNoMeta:   ff.NoMeta,
+		getFieldAbsent:   ff.OwnNilSafe,
+		getFieldEpoch:    ff.ProtoEpoch,
 	}
 }
 
@@ -345,13 +397,15 @@ func matchSelfFieldCmp(sc *ir.SelfCall) *baselineLeafPlan {
 		return nil
 	}
 	return &baselineLeafPlan{
-		kind:      leafPlanSelfFieldCmp,
-		shapeRef:  sc.ShapeRef,
-		numParams: 1,
-		cmpOp:     op,
-		cmpInvert: invert,
-		cmpF1:     f1,
-		cmpF2:     f2,
+		kind:          leafPlanSelfFieldCmp,
+		shapeRef:      sc.ShapeRef,
+		altShapes:     sc.AltShapes,
+		altShapeCount: sc.AltShapeCount,
+		numParams:     1,
+		cmpOp:         op,
+		cmpInvert:     invert,
+		cmpF1:         f1,
+		cmpF2:         f2,
 	}
 }
 
@@ -389,6 +443,7 @@ func matchSelfFieldSet(sc *ir.SelfCall) *baselineLeafPlan {
 			}
 			sop := leafFieldSetOp{
 				slot:       ff.Slot,
+				altSlots:   ff.AltSlots,
 				noMeta:     ff.NoMeta,
 				ownNilSafe: ff.OwnNilSafe,
 				protoEpoch: ff.ProtoEpoch,
@@ -453,6 +508,8 @@ func matchSelfFieldSet(sc *ir.SelfCall) *baselineLeafPlan {
 	return &baselineLeafPlan{
 		kind:          leafPlanSelfFieldSet,
 		shapeRef:      sc.ShapeRef,
+		altShapes:     sc.AltShapes,
+		altShapeCount: sc.AltShapeCount,
 		numParams:     uint8(sc.NumParams),
 		setOps:        ops,
 		setReturnSelf: retSelf,
@@ -569,10 +626,12 @@ func matchSelfFieldBool(sc *ir.SelfCall) *baselineLeafPlan {
 		return nil
 	}
 	return &baselineLeafPlan{
-		kind:       leafPlanSelfFieldBool,
-		shapeRef:   sc.ShapeRef,
-		numParams:  1,
-		boolFields: sc.CalleeFieldICs,
+		kind:          leafPlanSelfFieldBool,
+		shapeRef:      sc.ShapeRef,
+		altShapes:     sc.AltShapes,
+		altShapeCount: sc.AltShapeCount,
+		numParams:     1,
+		boolFields:    sc.CalleeFieldICs,
 	}
 }
 

@@ -86,7 +86,7 @@ func (s *State) hasEmptyTableReg(bp *boundProto, regs *[256]Value) bool {
 	n := min(int(bp.maxStack), len(regs))
 	for r := range n {
 		if regs[r].IsTable() {
-			if t := s.asTable(regs[r]); t != nil && t.arrKind == arrEmpty && t.slotsLen == 0 && !t.hasHash() {
+			if t := s.asTable(regs[r]); t != nil && t.arrKind == arrEmpty && t.slotsLen == 0 && !t.hasHash() && t.metaRef == arena.NullRef {
 				return true
 			}
 		}
@@ -391,12 +391,18 @@ func (s *State) compileAndInstallTier2(bp *boundProto, fb *ir.Feedback, hasOptLo
 				}
 			}
 		}
-		for _, sc := range fb.BaseCallSelf {
+		var addBaseCallShapes func(sc *ir.SelfCall)
+		addBaseCallShapes = func(sc *ir.SelfCall) {
 			if sc == nil {
-				continue
+				return
 			}
 			if shRef := arena.ObjRef(sc.ShapeRef); shRef != arena.NullRef && !slices.Contains(deps, shRef) {
 				deps = append(deps, shRef)
+			}
+			for i := range int(sc.AltShapeCount) {
+				if shRef := arena.ObjRef(sc.AltShapes[i]); shRef != arena.NullRef && !slices.Contains(deps, shRef) {
+					deps = append(deps, shRef)
+				}
 			}
 			for _, ff := range sc.CalleeFieldICs {
 				if shRef := arena.ObjRef(ff.ShapeRef); shRef != arena.NullRef && !slices.Contains(deps, shRef) {
@@ -406,6 +412,12 @@ func (s *State) compileAndInstallTier2(bp *boundProto, fb *ir.Feedback, hasOptLo
 					deps = append(deps, shRef)
 				}
 			}
+			for _, sub := range sc.SubCalls {
+				addBaseCallShapes(sub)
+			}
+		}
+		for _, sc := range fb.BaseCallSelf {
+			addBaseCallShapes(sc)
 		}
 		depShapes = slices.Clip(deps)
 	}
@@ -425,10 +437,20 @@ func (s *State) compileAndInstallTier2(bp *boundProto, fb *ir.Feedback, hasOptLo
 				deps = append(deps, sc.Alt.MethodProtoIdx)
 			}
 		}
-		for _, sc := range fb.BaseCallSelf {
-			if sc != nil && sc.MethodProtoIdx != 0 && !slices.Contains(deps, sc.MethodProtoIdx) {
+		var addBaseCallCallees func(sc *ir.SelfCall)
+		addBaseCallCallees = func(sc *ir.SelfCall) {
+			if sc == nil {
+				return
+			}
+			if sc.MethodProtoIdx != 0 && !slices.Contains(deps, sc.MethodProtoIdx) {
 				deps = append(deps, sc.MethodProtoIdx)
 			}
+			for _, sub := range sc.SubCalls {
+				addBaseCallCallees(sub)
+			}
+		}
+		for _, sc := range fb.BaseCallSelf {
+			addBaseCallCallees(sc)
 		}
 		depCallees = slices.Clip(deps)
 	}
@@ -624,6 +646,7 @@ reloadFrame:
 		idx := ev.bp.protoIdx
 		s.jit.hotness[idx]++
 		if s.jit.hotness[idx] >= 3 {
+			s.jit.hotness[idx] = 0
 			jf = s.maybeUpgradeTier2(ev.cl, ev.bp, regs)
 		}
 	}
@@ -802,16 +825,7 @@ reloadFrame:
 								cbp := s.boundProtoOf(ccl)
 								if cbp != nil && cbp != ev.bp && int(cbp.protoIdx) < len(s.jit.funcs) {
 									if cjf := s.jit.funcs[cbp.protoIdx]; cjf != nil && cjf.tier == 1 && cjf.hasFeedbackQ {
-										hasSelf := false
-										for _, sw := range cbp.proto.Code {
-											if sw.Op() == bytecode.OP_SELF {
-												hasSelf = true
-												break
-											}
-										}
-										if !hasSelf {
-											s.maybeUpgradeTier2(ccl, cbp, nil)
-										}
+										s.maybeUpgradeTier2(ccl, cbp, nil)
 									}
 								}
 							}

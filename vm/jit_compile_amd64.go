@@ -5810,7 +5810,7 @@ func (c *x64Baseline) emitCall(ipc int, w bytecode.Instruction) {
 	c.emitResolveSmall(amd64.RAX, amd64.RSI, amd64.RCX)
 	c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.RSI, jitClProtoIdx)) // RCX = calleeProtoIdx
 	if sc := c.baseCallSelf[ipc]; sc != nil {
-		c.tryEmitInlineLeafCall(ipc, a, b, cArg, sc)
+		c.tryEmitInlineLeafCall(ipc, a, b, cArg, false, sc)
 	}
 	c.a.CMPQMem(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxJITProtoCap))
 	c.a.JCC(amd64.AE, c.cold(ipc))
@@ -7451,24 +7451,31 @@ func (c *x64Baseline) evalLeafIdx(a int, ex leafIndexExpr, dst amd64.Reg) {
 	}
 }
 
-func (c *x64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, sc *ir.SelfCall) bool {
+func (c *x64Baseline) emitPolyLeafSlot(tblReg amd64.Reg, plan *baselineLeafPlan, primarySlot uint16, altSlots [3]uint16, dstReg, tmpReg amd64.Reg) {
+	allSame := true
+	for i := range int(plan.altShapeCount) {
+		if altSlots[i] != primarySlot {
+			allSame = false
+			break
+		}
+	}
+	if plan.altShapeCount == 0 || allSame {
+		c.emitFixedTableSlot(tblReg, int(primarySlot), dstReg, tmpReg)
+		return
+	}
+	c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+30*8))
+	c.a.MOVImm32(amd64.RDI, uint32(primarySlot))
+	for i := range int(plan.altShapeCount) {
+		c.a.MOVImm32(tmpReg, uint32(altSlots[i]))
+		c.a.CMPLImm(amd64.RCX, int32(plan.altShapes[i]))
+		c.a.CMOVQ(amd64.E, amd64.RDI, tmpReg)
+	}
+	c.emitTableSlotAddr(tblReg, amd64.RDI, dstReg, tmpReg)
+}
+
+func (c *x64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, isTail bool, sc *ir.SelfCall) bool {
 	plan := analyzeBaselineLeafMethod(sc)
-	if plan == nil || b-1 != int(plan.numParams) {
-		return false
-	}
-	if plan.kind == leafPlanBoolAndGetter || plan.kind == leafPlanLinkedWalk ||
-		plan.kind == leafPlanCallCmp3 || plan.kind == leafPlanCallArith2 || plan.kind == leafPlanCallFieldGet ||
-		plan.kind == leafPlanSelfFieldBool || plan.kind == leafPlanSelfFieldCmp {
-		if cArg != 2 {
-			return false
-		}
-	}
-	if plan.kind == leafPlanSelfFieldSet {
-		if cArg != 1 && cArg != 2 {
-			return false
-		}
-	}
-	if plan.kind == leafPlanArrMultiStore && cArg != 1 {
+	if !baselineLeafPlanFitsCall(plan, b, cArg, isTail) {
 		return false
 	}
 
@@ -7476,6 +7483,50 @@ func (c *x64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, sc *ir.SelfCall
 	lRestore := c.a.NewLabel()
 	c.a.CMPLImm(amd64.RCX, int32(sc.MethodProtoIdx))
 	c.a.JCC(amd64.NE, lNormal)
+
+	finish1 := func(bitsReg, tagReg amd64.Reg) {
+		if isTail {
+			if bitsReg != amd64.R10 {
+				c.a.MOVQ(amd64.R10, bitsReg)
+			}
+			if tagReg != amd64.R11 {
+				c.a.MOVQ(amd64.R11, tagReg)
+			}
+			c.emitReturn1Loaded()
+		} else {
+			if cArg == 2 {
+				c.storeReg(a, bitsReg, tagReg)
+			}
+			c.a.JMP(c.pcLabels[ipc+1])
+		}
+	}
+	finish1TagImm := func(bitsReg amd64.Reg, tag int32) {
+		if isTail {
+			if bitsReg != amd64.R10 {
+				c.a.MOVQ(amd64.R10, bitsReg)
+			}
+			c.a.MOVImm32(amd64.R11, uint32(tag))
+			c.emitReturn1Loaded()
+		} else {
+			if cArg == 2 {
+				c.storeRegTagImm(a, bitsReg, tag)
+			}
+			c.a.JMP(c.pcLabels[ipc+1])
+		}
+	}
+
+	if plan.kind == leafPlanGeneralDAG {
+		c.emitInlineDAG(ipc, a, cArg, isTail, plan.dag, lRestore)
+		c.deferred = append(c.deferred, func() {
+			c.a.Bind(lRestore)
+			c.loadReg(a, amd64.RAX, amd64.RDX)
+			c.emitResolveSmall(amd64.RAX, amd64.RSI, amd64.RCX)
+			c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.RSI, jitClProtoIdx))
+			c.a.JMP(lNormal)
+		})
+		c.a.Bind(lNormal)
+		return true
+	}
 
 	if plan.kind == leafPlanCallCmp3 {
 		c.loadReg(a+1, amd64.RAX, amd64.RDX)
@@ -7516,8 +7567,7 @@ func (c *x64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, sc *ir.SelfCall
 		c.a.Bind(lCmpNeg)
 		c.a.MOVImm64(amd64.RCX, ^uint64(0))
 		c.a.Bind(lCmpStore)
-		c.storeRegTagImm(a, amd64.RCX, int32(tagInt))
-		c.a.JMP(c.pcLabels[ipc+1])
+		finish1TagImm(amd64.RCX, int32(tagInt))
 		c.deferred = append(c.deferred, func() {
 			c.a.Bind(lCmpUnord)
 			c.a.UCOMISD(amd64.XMM0, amd64.XMM0)
@@ -7540,6 +7590,38 @@ func (c *x64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, sc *ir.SelfCall
 		}
 		c.loadReg(lhs, amd64.RAX, amd64.RDX)
 		c.loadReg(rhs, amd64.R8, amd64.R9)
+		isBit := plan.arithOp == bytecode.OP_BAND || plan.arithOp == bytecode.OP_BOR ||
+			plan.arithOp == bytecode.OP_BXOR || plan.arithOp == bytecode.OP_SHL || plan.arithOp == bytecode.OP_SHR
+		if isBit {
+			c.a.TESTQ(amd64.RDX, amd64.RDX)
+			c.a.JCC(amd64.NE, lRestore)
+			c.a.TESTQ(amd64.R9, amd64.R9)
+			c.a.JCC(amd64.NE, lRestore)
+			switch plan.arithOp {
+			case bytecode.OP_BAND:
+				c.a.ANDQ(amd64.RAX, amd64.R8)
+			case bytecode.OP_BOR:
+				c.a.ORQ(amd64.RAX, amd64.R8)
+			case bytecode.OP_BXOR:
+				c.a.XORQ(amd64.RAX, amd64.R8)
+			case bytecode.OP_SHL:
+				c.a.MOVQ(amd64.RCX, amd64.R8)
+				c.emitLuaShiftRAXByRCX(true)
+			case bytecode.OP_SHR:
+				c.a.MOVQ(amd64.RCX, amd64.R8)
+				c.emitLuaShiftRAXByRCX(false)
+			}
+			finish1TagImm(amd64.RAX, int32(tagInt))
+			c.deferred = append(c.deferred, func() {
+				c.a.Bind(lRestore)
+				c.loadReg(a, amd64.RAX, amd64.RDX)
+				c.emitResolveSmall(amd64.RAX, amd64.RSI, amd64.RCX)
+				c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.RSI, jitClProtoIdx))
+				c.a.JMP(lNormal)
+			})
+			c.a.Bind(lNormal)
+			return true
+		}
 		lArithFloat := c.a.NewLabel()
 		c.a.TESTQ(amd64.RDX, amd64.RDX)
 		c.a.JCC(amd64.NE, lArithFloat)
@@ -7553,8 +7635,7 @@ func (c *x64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, sc *ir.SelfCall
 		case bytecode.OP_MUL:
 			c.a.IMULQ(amd64.RAX, amd64.R8)
 		}
-		c.storeRegTagImm(a, amd64.RAX, int32(tagInt))
-		c.a.JMP(c.pcLabels[ipc+1])
+		finish1TagImm(amd64.RAX, int32(tagInt))
 
 		c.a.Bind(lArithFloat)
 		c.a.CMPQImm(amd64.RDX, int32(tagFloat))
@@ -7572,8 +7653,7 @@ func (c *x64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, sc *ir.SelfCall
 			c.a.MULSD(amd64.XMM0, amd64.XMM1)
 		}
 		c.a.MOVQFromX(amd64.RAX, amd64.XMM0)
-		c.storeRegTagImm(a, amd64.RAX, int32(tagFloat))
-		c.a.JMP(c.pcLabels[ipc+1])
+		finish1TagImm(amd64.RAX, int32(tagFloat))
 		c.deferred = append(c.deferred, func() {
 			c.a.Bind(lRestore)
 			c.loadReg(a, amd64.RAX, amd64.RDX)
@@ -7585,16 +7665,30 @@ func (c *x64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, sc *ir.SelfCall
 		return true
 	}
 
-	// Guard self is table with expected canonical shape.
+	// Guard self is table with expected canonical shape (or up to 4 polymorphic shapes).
 	c.loadReg(a+1, amd64.RAX, amd64.RDX)
 	c.a.CMPQImm(amd64.RDX, int32(tagTable))
 	c.a.JCC(amd64.NE, lRestore)
 	c.emitResolveSmall(amd64.RAX, amd64.RSI, amd64.RCX) // RSI = *Table
-	c.a.CMPLMemImm(amd64.BaseDisp(amd64.RSI, jitTblShapeRef), int32(plan.shapeRef))
-	c.a.JCC(amd64.NE, lRestore)
+	if plan.altShapeCount == 0 {
+		c.a.CMPLMemImm(amd64.BaseDisp(amd64.RSI, jitTblShapeRef), int32(plan.shapeRef))
+		c.a.JCC(amd64.NE, lRestore)
+	} else {
+		lShapeOK := c.a.NewLabel()
+		c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.RSI, jitTblShapeRef))
+		c.a.MOVLStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+30*8), amd64.RCX)
+		c.a.CMPLImm(amd64.RCX, int32(plan.shapeRef))
+		c.a.JCC(amd64.E, lShapeOK)
+		for i := range int(plan.altShapeCount) {
+			c.a.CMPLImm(amd64.RCX, int32(plan.altShapes[i]))
+			c.a.JCC(amd64.E, lShapeOK)
+		}
+		c.a.JMP(lRestore)
+		c.a.Bind(lShapeOK)
+	}
 
 	if plan.kind == leafPlanCallFieldGet {
-		c.emitFixedTableSlot(amd64.RSI, int(plan.getFieldSlot), amd64.R10, amd64.R11)
+		c.emitPolyLeafSlot(amd64.RSI, plan, plan.getFieldSlot, plan.getFieldAltSlots, amd64.R10, amd64.R11)
 		c.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(amd64.R10, 0))
 		c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(amd64.R10, 8))
 		if !plan.getFieldNoMeta {
@@ -7610,8 +7704,7 @@ func (c *x64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, sc *ir.SelfCall
 			}
 			c.a.Bind(lGFStore)
 		}
-		c.storeReg(a, amd64.RAX, amd64.RDX)
-		c.a.JMP(c.pcLabels[ipc+1])
+		finish1(amd64.RAX, amd64.RDX)
 		c.deferred = append(c.deferred, func() {
 			c.a.Bind(lRestore)
 			c.loadReg(a, amd64.RAX, amd64.RDX)
@@ -7624,13 +7717,13 @@ func (c *x64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, sc *ir.SelfCall
 	}
 
 	if plan.kind == leafPlanSelfFieldCmp {
-		c.emitFixedTableSlot(amd64.RSI, int(plan.cmpF1.Slot), amd64.R10, amd64.R11)
+		c.emitPolyLeafSlot(amd64.RSI, plan, plan.cmpF1.Slot, plan.cmpF1.AltSlots, amd64.R10, amd64.R11)
 		c.a.MOVQLoad(amd64.R8, amd64.BaseDisp(amd64.R10, 0))
 		c.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(amd64.R10, 8))
 		c.a.TESTQ(amd64.RCX, amd64.RCX)
 		c.a.JCC(amd64.NE, lRestore)
 
-		c.emitFixedTableSlot(amd64.RSI, int(plan.cmpF2.Slot), amd64.R10, amd64.R11)
+		c.emitPolyLeafSlot(amd64.RSI, plan, plan.cmpF2.Slot, plan.cmpF2.AltSlots, amd64.R10, amd64.R11)
 		c.a.MOVQLoad(amd64.R9, amd64.BaseDisp(amd64.R10, 0))
 		c.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(amd64.R10, 8))
 		c.a.TESTQ(amd64.RCX, amd64.RCX)
@@ -7659,9 +7752,8 @@ func (c *x64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, sc *ir.SelfCall
 		c.a.MOVImm32(amd64.RCX, uint32(tagFalse))
 		c.a.MOVImm32(amd64.RDX, uint32(tagTrue))
 		c.a.CMOVQ(cond, amd64.RCX, amd64.RDX)
-		c.a.MOVQStoreImm32(c.regBits(a), 0)
-		c.a.MOVQStore(c.regTag(a), amd64.RCX)
-		c.a.JMP(c.pcLabels[ipc+1])
+		c.a.XORL(amd64.RAX, amd64.RAX)
+		finish1(amd64.RAX, amd64.RCX)
 		c.deferred = append(c.deferred, func() {
 			c.a.Bind(lRestore)
 			c.loadReg(a, amd64.RAX, amd64.RDX)
@@ -7682,7 +7774,7 @@ func (c *x64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, sc *ir.SelfCall
 		for _, sop := range plan.setOps {
 			if !sop.noMeta {
 				lSlotOK := c.a.NewLabel()
-				c.emitFixedTableSlot(amd64.RSI, int(sop.slot), amd64.R10, amd64.R11)
+				c.emitPolyLeafSlot(amd64.RSI, plan, sop.slot, sop.altSlots, amd64.R10, amd64.R11)
 				c.a.CMPQMemImm(amd64.BaseDisp(amd64.R10, jitValTag), int32(tagNil))
 				c.a.JCC(amd64.NE, lSlotOK)
 				if !sop.ownNilSafe {
@@ -7709,7 +7801,7 @@ func (c *x64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, sc *ir.SelfCall
 		}
 		// Phase 2: commit all field writes.
 		for _, sop := range plan.setOps {
-			c.emitFixedTableSlot(amd64.RSI, int(sop.slot), amd64.R10, amd64.R11)
+			c.emitPolyLeafSlot(amd64.RSI, plan, sop.slot, sop.altSlots, amd64.R10, amd64.R11)
 			if sop.isParam {
 				c.loadReg(a+1+int(sop.paramIdx), amd64.R8, amd64.R9)
 				c.a.MOVQStore(amd64.BaseDisp(amd64.R10, 0), amd64.R8)
@@ -7724,15 +7816,23 @@ func (c *x64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, sc *ir.SelfCall
 				c.a.MOVQStoreImm32(amd64.BaseDisp(amd64.R10, 8), int32(sop.constTag))
 			}
 		}
-		if cArg == 2 {
+		if isTail {
 			if plan.setReturnSelf {
-				c.storeReg(a, amd64.RAX, amd64.RDX)
+				finish1(amd64.RAX, amd64.RDX)
 			} else {
-				c.a.MOVQStoreImm32(c.regBits(a), 0)
-				c.a.MOVQStoreImm32(c.regTag(a), int32(tagNil))
+				c.emitReturn0()
 			}
+		} else {
+			if cArg == 2 {
+				if plan.setReturnSelf {
+					c.storeReg(a, amd64.RAX, amd64.RDX)
+				} else {
+					c.a.MOVQStoreImm32(c.regBits(a), 0)
+					c.a.MOVQStoreImm32(c.regTag(a), int32(tagNil))
+				}
+			}
+			c.a.JMP(c.pcLabels[ipc+1])
 		}
-		c.a.JMP(c.pcLabels[ipc+1])
 		c.deferred = append(c.deferred, func() {
 			c.a.Bind(lRestore)
 			c.loadReg(a, amd64.RAX, amd64.RDX)
@@ -7761,7 +7861,7 @@ func (c *x64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, sc *ir.SelfCall
 			switch mw.Op() {
 			case bytecode.OP_GETFIELD:
 				ff := plan.boolFields[mpc]
-				c.emitFixedTableSlot(amd64.R8, int(ff.Slot), amd64.R10, amd64.R11)
+				c.emitPolyLeafSlot(amd64.R8, plan, ff.Slot, ff.AltSlots, amd64.R10, amd64.R11)
 				c.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(amd64.R10, 0))
 				c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(amd64.R10, 8))
 				if !ff.NoMeta {
@@ -7835,10 +7935,9 @@ func (c *x64Baseline) tryEmitInlineLeafCall(ipc, a, b, cArg int, sc *ir.SelfCall
 			case bytecode.OP_JMP:
 				c.a.JMP(lbls[mpc+1+mw.SJ()])
 			case bytecode.OP_RETURN1:
-				c.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(x64Ctx, spillBits(mw.A())))
-				c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, spillTag(mw.A())))
-				c.storeReg(a, amd64.RAX, amd64.RDX)
-				c.a.JMP(c.pcLabels[ipc+1])
+				c.a.MOVQLoad(amd64.R10, amd64.BaseDisp(x64Ctx, spillBits(mw.A())))
+				c.a.MOVQLoad(amd64.R11, amd64.BaseDisp(x64Ctx, spillTag(mw.A())))
+				finish1(amd64.R10, amd64.R11)
 			}
 		}
 		c.deferred = append(c.deferred, func() {
@@ -8354,6 +8453,11 @@ func (c *x64Baseline) emitTailCall(ipc int, w bytecode.Instruction) {
 
 	c.emitResolveSmall(amd64.RAX, amd64.RSI, amd64.RCX) // RSI = *Closure
 	c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.RSI, jitClProtoIdx))
+	if !w.K() && w.B() >= 1 {
+		if sc := c.baseCallSelf[ipc]; sc != nil {
+			c.tryEmitInlineLeafCall(ipc, a, w.B(), 0, true, sc)
+		}
+	}
 	c.a.CMPQMem(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxJITProtoCap))
 	c.a.JCC(amd64.AE, c.cold(ipc))
 	c.a.MOVQLoad(amd64.R8, amd64.BaseDisp(x64Ctx, jitCtxJITEntries))
@@ -9333,6 +9437,10 @@ func (c *x64Baseline) emitPureBinRec2Entry(plan *pureBinRec2Plan) {
 
 func (c *x64Baseline) emitReturn1(a int) {
 	c.loadReg(a, amd64.R10, amd64.R11) // retVal = (R10, R11)
+	c.emitReturn1Loaded()
+}
+
+func (c *x64Baseline) emitReturn1Loaded() {
 	c.emitPopLuaFrame()
 
 	lSetTop := c.a.NewLabel()
