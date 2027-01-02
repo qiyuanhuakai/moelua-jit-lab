@@ -70,10 +70,11 @@ func JITSupported() bool {
 // shared code cache; Tier-2 code holds State-specific feedback (ShapeRefs/ProtoIdxs) and
 // is owned exclusively by one State (refs == 1).
 type jitCode struct {
-	region           *execmem.Region
-	pcEntries        []uintptr
-	refs             atomic.Int32
-	usesExtraHelpers bool // true if machine code calls any lazy table/meta helper
+	region            *execmem.Region
+	pcEntries         []uintptr
+	refs              atomic.Int32
+	usesExtraHelpers  bool // true if machine code calls any lazy table/meta helper
+	usesClosureHelper bool // true if machine code calls lazy closure/upval helpers
 }
 
 func newJITCode(reg *execmem.Region, entries []uintptr) *jitCode {
@@ -224,9 +225,10 @@ func (f *jitFunc) free() {
 // It stays nil unless a caller opts in via SetJITEnabled(true) / moelua.WithJIT(),
 // keeping idle and noJIT States at zero extra memory and zero dispatch overhead.
 type jitState struct {
-	enabled         bool
-	disableSIMD     bool                // optional toggle for scalar-vs-SIMD A/B benchmarking
-	hasExtraHelpers bool                // true once any compiled proto in this State requires lazy table/meta helpers
+	enabled           bool
+	disableSIMD       bool                // optional toggle for scalar-vs-SIMD A/B benchmarking
+	hasExtraHelpers   bool                // true once any compiled proto in this State requires lazy table/meta helpers
+	hasClosureHelpers bool                // true once any compiled proto in this State requires lazy closure/upval helpers
 	algFlagsSet     bool                // true after env or SetJITAlgFlags initialized algFlags
 	algFlags        ir.AlgFlags         // SSA algorithmic optimizer master + per-rule flags
 	algReport       ir.AlgReport        // compile-time & merged runtime telemetry

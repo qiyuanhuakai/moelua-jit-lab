@@ -76,6 +76,14 @@ func (j *jitState) getOrCompileJIT(s *State, bp *boundProto) *jitFunc {
 		}
 		j.hasExtraHelpers = true
 	}
+	if f.code != nil && f.code.usesClosureHelper {
+		if _, ok := getJITClosureHelpers(); !ok {
+			f.free()
+			j.entries[idx] = jitEntrySkip
+			return nil
+		}
+		j.hasClosureHelpers = true
+	}
 	j.funcs[idx] = f
 	j.entries[idx] = f.pcEntries[0]
 	j.pcTables[idx] = uintptr(unsafe.Pointer(&f.pcEntries[0]))
@@ -376,6 +384,18 @@ func (s *State) maybeUpgradeTier2(cl *Closure, bp *boundProto, regs *[256]Value)
 		}
 		j.hasExtraHelpers = true
 	}
+	if f2.code != nil && f2.code.usesClosureHelper {
+		if _, ok := getJITClosureHelpers(); !ok {
+			f2.free()
+			if isRecompile {
+				old.tier2Recompiles = 2
+			} else {
+				old.hasFeedbackQ = false
+			}
+			return old
+		}
+		j.hasClosureHelpers = true
+	}
 	if old.hasDeps() && j.tier2DepCount > 0 {
 		j.tier2DepCount--
 	}
@@ -391,18 +411,26 @@ func (s *State) maybeUpgradeTier2(cl *Closure, bp *boundProto, regs *[256]Value)
 }
 
 func (j *jitState) syncExtraHelpers(ctx *jitExecCtx) {
-	if j == nil || !j.hasExtraHelpers || ctx.helperTblSetOOB != 0 {
+	if j == nil {
 		return
 	}
-	if eh, ok := getJITExtraHelpers(); ok {
-		ctx.helperTblSetOOB = eh.tblSetOOB
-		ctx.helperMetaIdx = eh.metaIdx
-		ctx.helperMetaNew = eh.metaNew
-		ctx.helperNewTblSmall = eh.newTblSmall
-		ctx.helperNewTblFour = eh.newTblFour
-		ctx.helperNewTblBuf = eh.newTblBuf
-		ctx.helperCallSetMeta = eh.callSetMeta
-		ctx.helperGetFieldDict = eh.getFieldDict
+	if j.hasExtraHelpers && ctx.helperTblSetOOB == 0 {
+		if eh, ok := getJITExtraHelpers(); ok {
+			ctx.helperTblSetOOB = eh.tblSetOOB
+			ctx.helperMetaIdx = eh.metaIdx
+			ctx.helperMetaNew = eh.metaNew
+			ctx.helperNewTblSmall = eh.newTblSmall
+			ctx.helperNewTblFour = eh.newTblFour
+			ctx.helperNewTblBuf = eh.newTblBuf
+			ctx.helperCallSetMeta = eh.callSetMeta
+			ctx.helperGetFieldDict = eh.getFieldDict
+		}
+	}
+	if j.hasClosureHelpers && ctx.helperAllocClosure == 0 {
+		if ch, ok := getJITClosureHelpers(); ok {
+			ctx.helperFindUpval = ch.findUpval
+			ctx.helperAllocClosure = ch.allocClosure
+		}
 	}
 }
 

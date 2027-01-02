@@ -51,6 +51,11 @@ var (
 	a64ExtraHelpersRegion *execmem.Region
 	a64ExtraHelpers       jitTrampHelpers
 	a64ExtraHelpersOK     bool
+
+	a64ClosureHelpersOnce   sync.Once
+	a64ClosureHelpersRegion *execmem.Region
+	a64ClosureHelpers       jitTrampHelpers
+	a64ClosureHelpersOK     bool
 )
 
 func getJITHelpers() jitTrampHelpers {
@@ -193,6 +198,41 @@ func getJITExtraHelpers() (jitTrampHelpers, bool) {
 	return a64ExtraHelpers, a64ExtraHelpersOK
 }
 
+// getJITClosureHelpers lazily compiles only the compact open-upvalue and closure slab
+// allocation helpers (~1 KiB) so pure closure/call scripts avoid compiling the 18 KiB
+// table/metatable/dict helper bundle.
+func getJITClosureHelpers() (jitTrampHelpers, bool) {
+	a64ClosureHelpersOnce.Do(func() {
+		a := arm64.New(1024)
+		tc := &a64Baseline{
+			a:       a,
+			isTramp: true,
+		}
+		findUpvalOff := a.Len()
+		tc.emitFindOpenUpvalHelper()
+
+		allocClosureOff := a.Len()
+		tc.emitAllocClosureHelper()
+
+		code, err := a.Finish()
+		if err != nil {
+			return
+		}
+		reg, err := execmem.Publish(code)
+		if err != nil {
+			return
+		}
+		base := reg.Addr()
+		a64ClosureHelpersRegion = reg
+		a64ClosureHelpers = jitTrampHelpers{
+			findUpval:    base + uintptr(findUpvalOff),
+			allocClosure: base + uintptr(allocClosureOff),
+		}
+		a64ClosureHelpersOK = true
+	})
+	return a64ClosureHelpers, a64ClosureHelpersOK
+}
+
 type a64Stub struct {
 	label arm64.Label
 	pc    int
@@ -209,8 +249,9 @@ type a64TblSetSite struct {
 type a64Baseline struct {
 	assertCalls      map[int]bool
 	baseCallSelf     map[int]*ir.SelfCall
-	callHints        staticCallHints
-	usesExtraHelpers bool
+	callHints         staticCallHints
+	usesExtraHelpers  bool
+	usesClosureHelper bool
 	isTramp      bool
 	trampReload arm64.Label
 	a           *arm64.Assembler
@@ -394,7 +435,7 @@ func compileBaselineNativeWithBudget(bp *boundProto, fb *ir.Feedback, canPublish
 		c.a.BR(a64Epilogue)
 	}
 
-	bytes, err := c.a.Finish()
+	bytes, err := c.a.FinishBytes()
 	if err != nil {
 		return nil, err
 	}
@@ -412,6 +453,7 @@ func compileBaselineNativeWithBudget(bp *boundProto, fb *ir.Feedback, canPublish
 	}
 	jc := newJITCode(reg, entries)
 	jc.usesExtraHelpers = c.usesExtraHelpers
+	jc.usesClosureHelper = c.usesClosureHelper
 	return &jitFunc{
 		proto:     bp.proto,
 		code:      jc,
@@ -431,6 +473,11 @@ func (c *a64Baseline) cold(ipc int) arm64.Label {
 
 func (c *a64Baseline) loadExtraHelper(dst arm64.Reg, off int32) {
 	c.usesExtraHelpers = true
+	c.a.LDR(dst, a64Ctx, off)
+}
+
+func (c *a64Baseline) loadClosureHelper(dst arm64.Reg, off int32) {
+	c.usesClosureHelper = true
 	c.a.LDR(dst, a64Ctx, off)
 }
 
@@ -3121,9 +3168,9 @@ func (c *a64Baseline) emitUnlinkHeadAvailImm(cls uint8, meta, arenaReg, nextReg,
 	c.a.STRB(arm64.XZR, meta, arena.JITOffMetaInAvail)
 }
 
-func (c *a64Baseline) emitSlabAllocInline(ipc int, cls uint8, need int, words uint16, wordsInv uint32, kind uint8, hasWorkLink bool) {
+func (c *a64Baseline) emitSlabAllocHelperBody(lFail arm64.Label, cls uint8, need int, words uint16, wordsInv uint32, kind uint8, hasWorkLink bool) {
 	c.a.LDRW(arm64.X14, arm64.X2, arena.JITOffArenaClassAvail+int32(cls)*4)
-	c.a.CBZ(arm64.X14, c.cold(ipc))
+	c.a.CBZ(arm64.X14, lFail)
 	c.a.MOVZ(arm64.X8, uint16(arena.JITPageMetaSize), 0)
 	c.a.LDR(arm64.X5, a64Ctx, jitCtxPageMeta)
 	c.a.MUL(arm64.X9, arm64.X14, arm64.X8)
@@ -3160,7 +3207,7 @@ func (c *a64Baseline) emitSlabAllocInline(ipc int, cls uint8, need int, words ui
 	c.a.BCond(arm64.LS, lBumpOK)
 	c.a.ADDImm(arm64.X9, arm64.X8, uint32(words))
 	c.a.CMPW(arm64.X9, arm64.X10)
-	c.a.BCond(arm64.HI, c.cold(ipc))
+	c.a.BCond(arm64.HI, lFail)
 	c.a.LDRW(arm64.X10, arm64.X5, arena.JITOffMetaNextAvail)
 	c.emitUnlinkHeadAvailImm(cls, arm64.X5, arm64.X2, arm64.X10, arm64.X11, arm64.X15)
 	c.a.Bind(lBumpOK)
@@ -3217,6 +3264,115 @@ func (c *a64Baseline) emitSlabAllocInline(ipc int, cls uint8, need int, words ui
 	}
 }
 
+// emitFindOpenUpvalHelper finds or allocates an open Upvalue for targetStackIdx.
+// Entry: X2=*arena.Arena, X3=*arena.Collector, X12=targetStackIdx.
+// Exit: X0=uvRef (0 on slab-full/cold); preserves X2 and X3.
+func (c *a64Baseline) emitFindOpenUpvalHelper() {
+	uvCls, uvNeed, uvWords, uvWordsInv := arena.ClassInfo(int(jitUvSize))
+	lWalk := c.a.NewLabel()
+	lCreate := c.a.NewLabel()
+	lGotUv := c.a.NewLabel()
+	lFail := c.a.NewLabel()
+
+	c.a.LDR(arm64.X13, a64Ctx, jitCtxTh)
+	c.a.MOVZ(arm64.X15, 0, 0) // prevRef = 0
+	c.a.LDRW(arm64.X16, arm64.X13, jitThOpenUpval)
+	c.a.Bind(lWalk)
+	c.a.CBZ(arm64.X16, lCreate)
+	c.emitResolveSmall(arm64.X16, arm64.X7, arm64.X8)
+	c.a.LDRW(arm64.X8, arm64.X7, jitUvStackIdx)
+	c.a.CMPW(arm64.X8, arm64.X12)
+	c.a.BCond(arm64.LT, lCreate)
+	c.a.MOV(arm64.X0, arm64.X16)
+	c.a.BCond(arm64.EQ, lGotUv)
+	c.a.MOV(arm64.X15, arm64.X16)
+	c.a.LDRW(arm64.X16, arm64.X7, jitUvClosed)
+	c.a.B(lWalk)
+
+	c.a.Bind(lCreate)
+	lTwupsOK := c.a.NewLabel()
+	c.a.LDRW(arm64.X8, arm64.X13, jitThTwups)
+	c.a.LDRW(arm64.X9, a64Ctx, jitCtxThSelf)
+	c.a.CMPW(arm64.X8, arm64.X9)
+	c.a.BCond(arm64.NE, lTwupsOK)
+	c.a.LDR(arm64.X8, a64Ctx, jitCtxTwupsPtr)
+	c.a.CBZ(arm64.X8, lFail)
+	c.a.LDRW(arm64.X10, arm64.X8, 0)
+	c.a.STRW(arm64.X10, arm64.X13, jitThTwups)
+	c.a.STRW(arm64.X9, arm64.X8, 0)
+	c.a.Bind(lTwupsOK)
+	c.a.STRW(arm64.X15, a64Ctx, jitCtxOptSpill+8*8)
+	c.a.STRW(arm64.X16, a64Ctx, jitCtxOptSpill+9*8)
+	c.a.STRW(arm64.X12, a64Ctx, jitCtxOptSpill+10*8)
+	c.emitSlabAllocHelperBody(lFail, uvCls, uvNeed, uvWords, uvWordsInv, gcKindUpvalue, false)
+	// X0 = uvRef, X7 = uvPtr.
+	c.a.STRW(arm64.X0, arm64.X7, jitUvSelf)
+	c.a.LDRW(arm64.X8, a64Ctx, jitCtxThSelf)
+	c.a.STRW(arm64.X8, arm64.X7, jitUvOwnerRef)
+	c.a.STR(arm64.XZR, arm64.X7, jitUvID)
+	c.a.LDRW(arm64.X8, a64Ctx, jitCtxOptSpill+10*8)
+	c.a.STRW(arm64.X8, arm64.X7, jitUvStackIdx)
+	c.a.LDRW(arm64.X16, a64Ctx, jitCtxOptSpill+9*8)
+	c.a.LDRW(arm64.X15, a64Ctx, jitCtxOptSpill+8*8)
+	c.a.STP(arm64.X16, arm64.X15, arm64.X7, jitUvClosed)
+	lNoNext := c.a.NewLabel()
+	c.a.CBZ(arm64.X16, lNoNext)
+	c.emitResolveSmall(arm64.X16, arm64.X7, arm64.X8)
+	c.a.STR(arm64.X0, arm64.X7, jitUvClosed+8)
+	c.a.Bind(lNoNext)
+	lHasPrev := c.a.NewLabel()
+	c.a.CBNZ(arm64.X15, lHasPrev)
+	c.a.LDR(arm64.X13, a64Ctx, jitCtxTh)
+	c.a.STRW(arm64.X0, arm64.X13, jitThOpenUpval)
+	c.a.RET()
+	c.a.Bind(lHasPrev)
+	c.emitResolveSmall(arm64.X15, arm64.X7, arm64.X8)
+	c.a.STR(arm64.X0, arm64.X7, jitUvClosed)
+	c.a.Bind(lGotUv)
+	c.a.RET()
+
+	c.a.Bind(lFail)
+	c.a.MOVZ(arm64.X0, 0, 0)
+	c.a.RET()
+}
+
+// emitAllocClosureHelper allocates a white Closure slab slot for any inline closure class.
+// Entry: X2=*arena.Arena, X3=*arena.Collector, X1=clCls.
+// Exit: X0=clRef (0 on slab-full/cold), X7=clPtr; preserves X2 and X3.
+func (c *a64Baseline) emitAllocClosureHelper() {
+	type clClassDesc struct {
+		cls      uint8
+		need     int
+		words    uint16
+		wordsInv uint32
+		lbl      arm64.Label
+	}
+	var classes []clClassDesc
+	seen := make(map[uint8]bool, 4)
+	for n := 0; n <= jitClosureInlineRefs; n++ {
+		sz, _ := closureStorage(n)
+		cls, need, words, wordsInv := arena.ClassInfo(sz)
+		if !seen[cls] {
+			seen[cls] = true
+			classes = append(classes, clClassDesc{cls: cls, need: need, words: words, wordsInv: wordsInv, lbl: c.a.NewLabel()})
+		}
+	}
+	lFail := c.a.NewLabel()
+	for _, cd := range classes {
+		c.a.CMPImm(arm64.X1, uint32(cd.cls))
+		c.a.BCond(arm64.EQ, cd.lbl)
+	}
+	c.a.B(lFail)
+	for _, cd := range classes {
+		c.a.Bind(cd.lbl)
+		c.emitSlabAllocHelperBody(lFail, cd.cls, cd.need, cd.words, cd.wordsInv, gcKindClosure, true)
+		c.a.RET()
+	}
+	c.a.Bind(lFail)
+	c.a.MOVZ(arm64.X0, 0, 0)
+	c.a.RET()
+}
+
 func (c *a64Baseline) emitClosure(ipc int, w bytecode.Instruction) {
 	bx := w.Bx()
 	if bx >= len(c.bp.proto.Protos) || bx >= len(c.bp.sub) {
@@ -3230,8 +3386,7 @@ func (c *a64Baseline) emitClosure(ipc int, w bytecode.Instruction) {
 		return
 	}
 	clSize, _ := closureStorage(nUpvals)
-	clCls, clNeed, clWords, clWordsInv := arena.ClassInfo(clSize)
-	uvCls, uvNeed, uvWords, uvWordsInv := arena.ClassInfo(int(jitUvSize))
+	clCls, _, _, _ := arena.ClassInfo(clSize)
 
 	c.a.LDR(arm64.X2, a64Ctx, jitCtxArenaPtr)
 	c.a.CBZ(arm64.X2, c.cold(ipc))
@@ -3255,71 +3410,16 @@ func (c *a64Baseline) emitClosure(ipc int, w bytecode.Instruction) {
 		if ud.Idx > 0 {
 			c.a.ADDImm(arm64.X12, arm64.X12, uint32(ud.Idx))
 		}
-		c.a.LDR(arm64.X13, a64Ctx, jitCtxTh)
-		c.a.MOVZ(arm64.X15, 0, 0) // prevRef = 0
-		c.a.LDRW(arm64.X16, arm64.X13, jitThOpenUpval)
-		lWalk := c.a.NewLabel()
-		lCreate := c.a.NewLabel()
-		lGotUv := c.a.NewLabel()
-		c.a.Bind(lWalk)
-		c.a.CBZ(arm64.X16, lCreate)
-		c.emitResolveSmall(arm64.X16, arm64.X7, arm64.X8)
-		c.a.LDRW(arm64.X8, arm64.X7, jitUvStackIdx)
-		c.a.CMPW(arm64.X8, arm64.X12)
-		c.a.BCond(arm64.LT, lCreate)
-		c.a.MOV(arm64.X0, arm64.X16)
-		c.a.BCond(arm64.EQ, lGotUv)
-		c.a.MOV(arm64.X15, arm64.X16)
-		c.a.LDRW(arm64.X16, arm64.X7, jitUvClosed)
-		c.a.B(lWalk)
-
-		c.a.Bind(lCreate)
-		// Inline th.linkTwups(s) if th is not yet linked into s.twups (th.twups == th.self).
-		lTwupsOK := c.a.NewLabel()
-		c.a.LDRW(arm64.X8, arm64.X13, jitThTwups)
-		c.a.LDRW(arm64.X9, a64Ctx, jitCtxThSelf)
-		c.a.CMPW(arm64.X8, arm64.X9)
-		c.a.BCond(arm64.NE, lTwupsOK)
-		c.a.LDR(arm64.X8, a64Ctx, jitCtxTwupsPtr)
-		c.a.CBZ(arm64.X8, c.cold(ipc))
-		c.a.LDRW(arm64.X10, arm64.X8, 0)
-		c.a.STRW(arm64.X10, arm64.X13, jitThTwups)
-		c.a.STRW(arm64.X9, arm64.X8, 0)
-		c.a.Bind(lTwupsOK)
-		c.a.STRW(arm64.X15, a64Ctx, jitCtxOptSpill+8*8)
-		c.a.STRW(arm64.X16, a64Ctx, jitCtxOptSpill+9*8)
-		c.a.STRW(arm64.X12, a64Ctx, jitCtxOptSpill+10*8)
-		c.emitSlabAllocInline(ipc, uvCls, uvNeed, uvWords, uvWordsInv, gcKindUpvalue, false)
-		// X0 = uvRef, X7 = uvPtr.
-		c.a.STRW(arm64.X0, arm64.X7, jitUvSelf)
-		c.a.LDRW(arm64.X8, a64Ctx, jitCtxThSelf)
-		c.a.STRW(arm64.X8, arm64.X7, jitUvOwnerRef)
-		c.a.STR(arm64.XZR, arm64.X7, jitUvID)
-		c.a.LDRW(arm64.X8, a64Ctx, jitCtxOptSpill+10*8)
-		c.a.STRW(arm64.X8, arm64.X7, jitUvStackIdx)
-		c.a.LDRW(arm64.X16, a64Ctx, jitCtxOptSpill+9*8) // nextRef
-		c.a.LDRW(arm64.X15, a64Ctx, jitCtxOptSpill+8*8) // prevRef
-		c.a.STP(arm64.X16, arm64.X15, arm64.X7, jitUvClosed)
-		lNoNext := c.a.NewLabel()
-		c.a.CBZ(arm64.X16, lNoNext)
-		c.emitResolveSmall(arm64.X16, arm64.X7, arm64.X8)
-		c.a.STR(arm64.X0, arm64.X7, jitUvClosed+8)
-		c.a.Bind(lNoNext)
-		lHasPrev := c.a.NewLabel()
-		lLinkDone := c.a.NewLabel()
-		c.a.CBNZ(arm64.X15, lHasPrev)
-		c.a.LDR(arm64.X13, a64Ctx, jitCtxTh)
-		c.a.STRW(arm64.X0, arm64.X13, jitThOpenUpval)
-		c.a.B(lLinkDone)
-		c.a.Bind(lHasPrev)
-		c.emitResolveSmall(arm64.X15, arm64.X7, arm64.X8)
-		c.a.STR(arm64.X0, arm64.X7, jitUvClosed)
-		c.a.Bind(lLinkDone)
-		c.a.Bind(lGotUv)
+		c.loadClosureHelper(arm64.X16, jitCtxHelperFindUpval)
+		c.a.BLR(arm64.X16)
+		c.a.CBZ(arm64.X0, c.cold(ipc))
 		c.a.STRW(arm64.X0, a64Ctx, jitCtxOptSpill+int32(i*8))
 	}
 
-	c.emitSlabAllocInline(ipc, clCls, clNeed, clWords, clWordsInv, gcKindClosure, true)
+	c.a.MOVZ(arm64.X1, uint16(clCls), 0)
+	c.loadClosureHelper(arm64.X16, jitCtxHelperAllocClosure)
+	c.a.BLR(arm64.X16)
+	c.a.CBZ(arm64.X0, c.cold(ipc))
 	c.a.STRW(arm64.X0, arm64.X7, jitClSelf)
 	c.a.LDR(arm64.X8, a64Ctx, jitCtxCurBP)
 	c.a.LDR(arm64.X8, arm64.X8, jitBPSub)
@@ -4403,21 +4503,6 @@ func (c *a64Baseline) emitSetField(ipc int, w bytecode.Instruction) {
 	c.a.CBZ(arm64.X7, lSetWalkNil)
 	c.a.MOV(arm64.X9, arm64.X7) // save polyCount
 	c.emitResolveSmall(arm64.X5, arm64.X4, arm64.X8)
-	// Unroll poly[0] and poly[1] inline (polyCount <= 2 skips >=4 check and loop).
-	c.a.LDRW(arm64.X5, arm64.X4, jitPolyShapeRef)
-	c.a.CMPW(arm64.X3, arm64.X5)
-	c.a.ADDImm(arm64.X10, arm64.X4, uint32(jitPolySlot))
-	c.a.BCond(arm64.EQ, lMatched)
-	c.a.CMPImm(arm64.X7, 1)
-	c.a.BCond(arm64.LS, lSetWalkNil)
-	c.a.ADDImm(arm64.X4, arm64.X4, uint32(jitPolySize))
-	c.a.LDRW(arm64.X5, arm64.X4, jitPolyShapeRef)
-	c.a.CMPW(arm64.X3, arm64.X5)
-	c.a.ADDImm(arm64.X10, arm64.X4, uint32(jitPolySlot))
-	c.a.BCond(arm64.EQ, lMatched)
-	c.a.SUBSImm(arm64.X7, arm64.X7, 2)
-	c.a.BCond(arm64.EQ, lSetWalkNil)
-	c.a.ADDImm(arm64.X4, arm64.X4, uint32(jitPolySize))
 	lScan := c.a.NewLabel()
 	c.a.Bind(lScan)
 	c.a.LDRW(arm64.X5, arm64.X4, jitPolyShapeRef)

@@ -13,15 +13,17 @@ const jitLayoutSupported = true
 // jitTrampHelpers holds process-global entrypoints for shared runtime helpers
 // emitted once into the trampoline executable region (eliminating per-proto duplication).
 type jitTrampHelpers struct {
-	retRestore  uintptr
-	tblSetOOB   uintptr
-	metaIdx     uintptr
-	metaNew     uintptr
-	newTblSmall uintptr
-	newTblFour  uintptr
-	newTblBuf   uintptr
-	callSetMeta uintptr
+	retRestore   uintptr
+	tblSetOOB    uintptr
+	metaIdx      uintptr
+	metaNew      uintptr
+	newTblSmall  uintptr
+	newTblFour   uintptr
+	newTblBuf    uintptr
+	callSetMeta  uintptr
 	getFieldDict uintptr
+	findUpval    uintptr
+	allocClosure uintptr
 }
 
 // jitExitCode values returned by native JIT code through internal/jit/call.Call.
@@ -119,8 +121,10 @@ type jitExecCtx struct {
 	// for every subsequent iteration. Avoid repeating the same OSR attempt
 	// until FORPREP. A different frame may overwrite this hint or share the
 	// same bytecode offset: only the choice of baseline vs guarded code changes.
-	blockedFor int64 // EndPC + 1, zero when no failed loop is remembered
-	helperNewTblFour uintptr
+	blockedFor         int64 // EndPC + 1, zero when no failed loop is remembered
+	helperNewTblFour   uintptr
+	helperFindUpval    uintptr
+	helperAllocClosure uintptr
 }
 
 // Compile-time struct field offset constants consumed directly by the ARM64 and AMD64
@@ -152,6 +156,8 @@ const (
 	jitCtxHelperNewTblBuf   = int32(unsafe.Offsetof(jitExecCtx{}.helperNewTblBuf))
 	jitCtxHelperCallSetMeta = int32(unsafe.Offsetof(jitExecCtx{}.helperCallSetMeta))
 	jitCtxHelperGetFieldDict = int32(unsafe.Offsetof(jitExecCtx{}.helperGetFieldDict))
+	jitCtxHelperFindUpval    = int32(unsafe.Offsetof(jitExecCtx{}.helperFindUpval))
+	jitCtxHelperAllocClosure = int32(unsafe.Offsetof(jitExecCtx{}.helperAllocClosure))
 	jitCtxJITEntries  = int32(unsafe.Offsetof(jitExecCtx{}.jitEntries))
 	jitCtxJITPCTables = int32(unsafe.Offsetof(jitExecCtx{}.jitPCTables))
 	jitCtxJITProtoCap = int32(unsafe.Offsetof(jitExecCtx{}.jitProtoCap))

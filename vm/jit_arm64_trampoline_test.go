@@ -399,11 +399,13 @@ func TestARM64NonLeafHelpersPreserveLR(t *testing.T) {
 	}
 
 	wantBLR := map[string]int{
-		"emitTblSetOOBHelper":    5,
-		"emitCallSetMetaHelper":  1,
-		"emitGetFieldDictHelper": 0,
-		"emitNewTblSmallHelper":  0,
-		"emitNewTblBufHelper":    0,
+		"emitTblSetOOBHelper":     5,
+		"emitCallSetMetaHelper":   1,
+		"emitGetFieldDictHelper":  0,
+		"emitNewTblSmallHelper":   0,
+		"emitNewTblBufHelper":     0,
+		"emitFindOpenUpvalHelper": 0,
+		"emitAllocClosureHelper":  0,
 	}
 	for name, want := range wantBLR {
 		got, ok := retHelpers[name]
@@ -514,6 +516,10 @@ func TestARM64TrampolineHelpersAssemble(t *testing.T) {
 	eh, ok := getJITExtraHelpers()
 	if !ok || eh.tblSetOOB == 0 || eh.metaIdx == 0 || eh.metaNew == 0 || eh.newTblSmall == 0 || eh.newTblBuf == 0 || eh.callSetMeta == 0 || eh.getFieldDict == 0 {
 		t.Fatalf("getJITExtraHelpers() failed on %s: eh=%+v ok=%v", runtime.GOARCH, eh, ok)
+	}
+	ch, ok := getJITClosureHelpers()
+	if !ok || ch.findUpval == 0 || ch.allocClosure == 0 {
+		t.Fatalf("getJITClosureHelpers() failed on %s: ch=%+v ok=%v", runtime.GOARCH, ch, ok)
 	}
 }
 

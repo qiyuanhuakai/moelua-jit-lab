@@ -43,6 +43,11 @@ var (
 	x64ExtraHelpersRegion *execmem.Region
 	x64ExtraHelpers       jitTrampHelpers
 	x64ExtraHelpersOK     bool
+
+	x64ClosureHelpersOnce   sync.Once
+	x64ClosureHelpersRegion *execmem.Region
+	x64ClosureHelpers       jitTrampHelpers
+	x64ClosureHelpersOK     bool
 )
 
 func getJITHelpers() jitTrampHelpers {
@@ -176,6 +181,41 @@ func getJITExtraHelpers() (jitTrampHelpers, bool) {
 	return x64ExtraHelpers, x64ExtraHelpersOK
 }
 
+// getJITClosureHelpers lazily compiles only the compact open-upvalue and closure slab
+// allocation helpers (~1 KiB) so pure closure/call scripts avoid compiling the 18 KiB
+// table/metatable/dict helper bundle.
+func getJITClosureHelpers() (jitTrampHelpers, bool) {
+	x64ClosureHelpersOnce.Do(func() {
+		a := amd64.New(2048)
+		tc := &x64Baseline{
+			a:       a,
+			isTramp: true,
+		}
+		findUpvalOff := a.Len()
+		tc.emitFindOpenUpvalHelper()
+
+		allocClosureOff := a.Len()
+		tc.emitAllocClosureHelper()
+
+		code, err := a.Finish()
+		if err != nil {
+			return
+		}
+		reg, err := execmem.Publish(code)
+		if err != nil {
+			return
+		}
+		base := reg.Addr()
+		x64ClosureHelpersRegion = reg
+		x64ClosureHelpers = jitTrampHelpers{
+			findUpval:    base + uintptr(findUpvalOff),
+			allocClosure: base + uintptr(allocClosureOff),
+		}
+		x64ClosureHelpersOK = true
+	})
+	return x64ClosureHelpers, x64ClosureHelpersOK
+}
+
 type x64Stub struct {
 	label amd64.Label
 	pc    int
@@ -192,8 +232,9 @@ type x64TblSetSite struct {
 type x64Baseline struct {
 	assertCalls      map[int]bool
 	baseCallSelf     map[int]*ir.SelfCall
-	callHints        staticCallHints
-	usesExtraHelpers bool
+	callHints         staticCallHints
+	usesExtraHelpers  bool
+	usesClosureHelper bool
 	isTramp      bool
 	trampReload amd64.Label
 	a           *amd64.Assembler
@@ -380,7 +421,7 @@ func compileBaselineNativeWithBudget(bp *boundProto, fb *ir.Feedback, canPublish
 		c.a.JMPReg(amd64.RCX)
 	}
 
-	bytes, err := c.a.Finish()
+	bytes, err := c.a.FinishBytes()
 	if err != nil {
 		return nil, err
 	}
@@ -398,6 +439,7 @@ func compileBaselineNativeWithBudget(bp *boundProto, fb *ir.Feedback, canPublish
 	}
 	jc := newJITCode(reg, entries)
 	jc.usesExtraHelpers = c.usesExtraHelpers
+	jc.usesClosureHelper = c.usesClosureHelper
 	return &jitFunc{
 		proto:     bp.proto,
 		code:      jc,
@@ -417,6 +459,11 @@ func (c *x64Baseline) cold(ipc int) amd64.Label {
 
 func (c *x64Baseline) loadExtraHelper(dst amd64.Reg, off int32) {
 	c.usesExtraHelpers = true
+	c.a.MOVQLoad(dst, amd64.BaseDisp(x64Ctx, off))
+}
+
+func (c *x64Baseline) loadClosureHelper(dst amd64.Reg, off int32) {
+	c.usesClosureHelper = true
 	c.a.MOVQLoad(dst, amd64.BaseDisp(x64Ctx, off))
 }
 
@@ -3220,10 +3267,10 @@ func (c *x64Baseline) emitUnlinkHeadAvailImm(cls uint8, meta, arenaReg, nextReg,
 	c.a.MOVBStoreImm8(amd64.BaseDisp(meta, arena.JITOffMetaInAvail), 0)
 }
 
-func (c *x64Baseline) emitSlabAllocInline(ipc int, cls uint8, need int, words uint16, wordsInv uint32, kind uint8, hasWorkLink bool) {
+func (c *x64Baseline) emitSlabAllocHelperBody(lFail amd64.Label, cls uint8, need int, words uint16, wordsInv uint32, kind uint8, hasWorkLink bool) {
 	c.a.MOVLLoad(amd64.R9, amd64.BaseDisp(amd64.RSI, arena.JITOffArenaClassAvail+int32(cls)*4))
 	c.a.TESTL(amd64.R9, amd64.R9)
-	c.a.JCC(amd64.E, c.cold(ipc))
+	c.a.JCC(amd64.E, lFail)
 	c.a.IMULQImm(amd64.RDI, amd64.R9, arena.JITPageMetaSize)
 	c.a.ADDQMem(amd64.RDI, amd64.BaseDisp(x64Ctx, jitCtxPageMeta))
 
@@ -3261,7 +3308,7 @@ func (c *x64Baseline) emitSlabAllocInline(ipc int, cls uint8, need int, words ui
 	c.a.JCC(amd64.BE, lBumpOK)
 	c.a.LEAQ(amd64.RCX, amd64.BaseDisp(amd64.RDX, int32(words)))
 	c.a.CMPL(amd64.RCX, amd64.R11)
-	c.a.JCC(amd64.A, c.cold(ipc))
+	c.a.JCC(amd64.A, lFail)
 	c.a.MOVLLoad(amd64.R11, amd64.BaseDisp(amd64.RDI, arena.JITOffMetaNextAvail))
 	c.emitUnlinkHeadAvailImm(cls, amd64.RDI, amd64.RSI, amd64.R11, amd64.RCX)
 	c.a.Bind(lBumpOK)
@@ -3320,6 +3367,120 @@ func (c *x64Baseline) emitSlabAllocInline(ipc int, cls uint8, need int, words ui
 	}
 }
 
+// emitFindOpenUpvalHelper finds or allocates an open Upvalue for targetStackIdx.
+// Entry: RSI=*arena.Arena, R8=*arena.Collector, R11=targetStackIdx.
+// Exit: RAX=uvRef (0 on slab-full/cold); preserves RSI and R8.
+func (c *x64Baseline) emitFindOpenUpvalHelper() {
+	uvCls, uvNeed, uvWords, uvWordsInv := arena.ClassInfo(int(jitUvSize))
+	lWalk := c.a.NewLabel()
+	lCreate := c.a.NewLabel()
+	lGotUv := c.a.NewLabel()
+	lFail := c.a.NewLabel()
+
+	c.a.MOVQLoad(amd64.RDI, amd64.BaseDisp(x64Ctx, jitCtxTh))
+	c.a.XORL(amd64.R9, amd64.R9) // prevRef = 0
+	c.a.MOVLLoad(amd64.RDX, amd64.BaseDisp(amd64.RDI, jitThOpenUpval))
+	c.a.Bind(lWalk)
+	c.a.TESTL(amd64.RDX, amd64.RDX)
+	c.a.JCC(amd64.E, lCreate)
+	c.emitResolveSmall(amd64.RDX, amd64.R10, amd64.RCX)
+	c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.R10, jitUvStackIdx))
+	c.a.CMPL(amd64.RCX, amd64.R11)
+	c.a.JCC(amd64.L, lCreate)
+	c.a.MOVL(amd64.RAX, amd64.RDX)
+	c.a.JCC(amd64.E, lGotUv)
+	c.a.MOVL(amd64.R9, amd64.RDX)
+	c.a.MOVLLoad(amd64.RDX, amd64.BaseDisp(amd64.R10, jitUvClosed))
+	c.a.JMP(lWalk)
+
+	c.a.Bind(lCreate)
+	lTwupsOK := c.a.NewLabel()
+	c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.RDI, jitThTwups))
+	c.a.MOVLLoad(amd64.R10, amd64.BaseDisp(x64Ctx, jitCtxThSelf))
+	c.a.CMPL(amd64.RCX, amd64.R10)
+	c.a.JCC(amd64.NE, lTwupsOK)
+	c.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxTwupsPtr))
+	c.a.TESTQ(amd64.RCX, amd64.RCX)
+	c.a.JCC(amd64.E, lFail)
+	c.a.MOVLLoad(amd64.RAX, amd64.BaseDisp(amd64.RCX, 0))
+	c.a.MOVLStore(amd64.BaseDisp(amd64.RDI, jitThTwups), amd64.RAX)
+	c.a.MOVLStore(amd64.BaseDisp(amd64.RCX, 0), amd64.R10)
+	c.a.Bind(lTwupsOK)
+	c.a.MOVLStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+8*8), amd64.R9)
+	c.a.MOVLStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+9*8), amd64.RDX)
+	c.a.MOVLStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+10*8), amd64.R11)
+	c.emitSlabAllocHelperBody(lFail, uvCls, uvNeed, uvWords, uvWordsInv, gcKindUpvalue, false)
+	// RAX = uvRef, R10 = uvPtr.
+	c.a.MOVLStore(amd64.BaseDisp(amd64.R10, jitUvSelf), amd64.RAX)
+	c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxThSelf))
+	c.a.MOVLStore(amd64.BaseDisp(amd64.R10, jitUvOwnerRef), amd64.RCX)
+	c.a.MOVQStoreImm32(amd64.BaseDisp(amd64.R10, jitUvID), 0)
+	c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+10*8))
+	c.a.MOVLStore(amd64.BaseDisp(amd64.R10, jitUvStackIdx), amd64.RCX)
+	c.a.MOVLLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+9*8))
+	c.a.MOVLLoad(amd64.R9, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+8*8))
+	c.a.MOVQStore(amd64.BaseDisp(amd64.R10, jitUvClosed), amd64.RDX)
+	c.a.MOVQStore(amd64.BaseDisp(amd64.R10, jitUvClosed+8), amd64.R9)
+	lNoNext := c.a.NewLabel()
+	c.a.TESTL(amd64.RDX, amd64.RDX)
+	c.a.JCC(amd64.E, lNoNext)
+	c.emitResolveSmall(amd64.RDX, amd64.R10, amd64.RCX)
+	c.a.MOVQStore(amd64.BaseDisp(amd64.R10, jitUvClosed+8), amd64.RAX)
+	c.a.Bind(lNoNext)
+	lHasPrev := c.a.NewLabel()
+	c.a.TESTL(amd64.R9, amd64.R9)
+	c.a.JCC(amd64.NE, lHasPrev)
+	c.a.MOVQLoad(amd64.RDI, amd64.BaseDisp(x64Ctx, jitCtxTh))
+	c.a.MOVLStore(amd64.BaseDisp(amd64.RDI, jitThOpenUpval), amd64.RAX)
+	c.a.RET()
+	c.a.Bind(lHasPrev)
+	c.emitResolveSmall(amd64.R9, amd64.R10, amd64.RCX)
+	c.a.MOVQStore(amd64.BaseDisp(amd64.R10, jitUvClosed), amd64.RAX)
+	c.a.Bind(lGotUv)
+	c.a.RET()
+
+	c.a.Bind(lFail)
+	c.a.XORL(amd64.RAX, amd64.RAX)
+	c.a.RET()
+}
+
+// emitAllocClosureHelper allocates a white Closure slab slot for any inline closure class.
+// Entry: RSI=*arena.Arena, R8=*arena.Collector, RDX=clCls.
+// Exit: RAX=clRef (0 on slab-full/cold), R10=clPtr; preserves RSI and R8.
+func (c *x64Baseline) emitAllocClosureHelper() {
+	type clClassDesc struct {
+		cls      uint8
+		need     int
+		words    uint16
+		wordsInv uint32
+		lbl      amd64.Label
+	}
+	var classes []clClassDesc
+	seen := make(map[uint8]bool, 4)
+	for n := 0; n <= jitClosureInlineRefs; n++ {
+		sz, _ := closureStorage(n)
+		cls, need, words, wordsInv := arena.ClassInfo(sz)
+		if !seen[cls] {
+			seen[cls] = true
+			classes = append(classes, clClassDesc{cls: cls, need: need, words: words, wordsInv: wordsInv, lbl: c.a.NewLabel()})
+		}
+	}
+	lFail := c.a.NewLabel()
+	for _, cd := range classes {
+		c.a.CMPLImm(amd64.RDX, int32(cd.cls))
+		c.a.JCC(amd64.E, cd.lbl)
+	}
+	c.a.JMP(lFail)
+	for _, cd := range classes {
+		c.a.Bind(cd.lbl)
+		c.emitSlabAllocHelperBody(lFail, cd.cls, cd.need, cd.words, cd.wordsInv, gcKindClosure, true)
+		c.a.RET()
+	}
+	c.a.Bind(lFail)
+	c.a.XORL(amd64.RAX, amd64.RAX)
+	c.a.RET()
+}
+
 func (c *x64Baseline) emitClosure(ipc int, w bytecode.Instruction) {
 	bx := w.Bx()
 	if bx >= len(c.bp.proto.Protos) || bx >= len(c.bp.sub) {
@@ -3333,8 +3494,7 @@ func (c *x64Baseline) emitClosure(ipc int, w bytecode.Instruction) {
 		return
 	}
 	clSize, _ := closureStorage(nUpvals)
-	clCls, clNeed, clWords, clWordsInv := arena.ClassInfo(clSize)
-	uvCls, uvNeed, uvWords, uvWordsInv := arena.ClassInfo(int(jitUvSize))
+	clCls, _, _, _ := arena.ClassInfo(clSize)
 
 	// Guard fast JIT alloc enabled and GC debt headroom.
 	c.a.MOVQLoad(amd64.RSI, amd64.BaseDisp(x64Ctx, jitCtxArenaPtr))
@@ -3357,82 +3517,23 @@ func (c *x64Baseline) emitClosure(ipc int, w bytecode.Instruction) {
 			c.a.MOVLStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+int32(i*8)), amd64.RAX)
 			continue
 		}
-		// Compute targetStackIdx = base + ud.Idx -> R11.
 		c.a.MOVQLoad(amd64.R11, amd64.BaseDisp(x64Ctx, jitCtxBase))
 		if ud.Idx > 0 {
 			c.a.ADDLImm(amd64.R11, int32(ud.Idx))
 		}
-		c.a.MOVQLoad(amd64.RDI, amd64.BaseDisp(x64Ctx, jitCtxTh))
-		c.a.XORL(amd64.R9, amd64.R9) // prevRef = 0
-		c.a.MOVLLoad(amd64.RDX, amd64.BaseDisp(amd64.RDI, jitThOpenUpval))
-		lWalk := c.a.NewLabel()
-		lCreate := c.a.NewLabel()
-		lGotUv := c.a.NewLabel()
-		c.a.Bind(lWalk)
-		c.a.TESTL(amd64.RDX, amd64.RDX)
-		c.a.JCC(amd64.E, lCreate)
-		c.emitResolveSmall(amd64.RDX, amd64.R10, amd64.RCX) // R10 = *Upvalue
-		c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.R10, jitUvStackIdx))
-		c.a.CMPL(amd64.RCX, amd64.R11)
-		c.a.JCC(amd64.L, lCreate)
-		c.a.MOVL(amd64.RAX, amd64.RDX)
-		c.a.JCC(amd64.E, lGotUv)
-		c.a.MOVL(amd64.R9, amd64.RDX)
-		c.a.MOVLLoad(amd64.RDX, amd64.BaseDisp(amd64.R10, jitUvClosed))
-		c.a.JMP(lWalk)
-
-		c.a.Bind(lCreate)
-		// Inline th.linkTwups(s) if th is not yet linked into s.twups (th.twups == th.self).
-		lTwupsOK := c.a.NewLabel()
-		c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.RDI, jitThTwups))
-		c.a.MOVLLoad(amd64.R10, amd64.BaseDisp(x64Ctx, jitCtxThSelf))
-		c.a.CMPL(amd64.RCX, amd64.R10)
-		c.a.JCC(amd64.NE, lTwupsOK)
-		c.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxTwupsPtr))
-		c.a.TESTQ(amd64.RCX, amd64.RCX)
+		c.loadClosureHelper(amd64.RAX, jitCtxHelperFindUpval)
+		c.a.CALLReg(amd64.RAX)
+		c.a.TESTL(amd64.RAX, amd64.RAX)
 		c.a.JCC(amd64.E, c.cold(ipc))
-		c.a.MOVLLoad(amd64.RAX, amd64.BaseDisp(amd64.RCX, 0))
-		c.a.MOVLStore(amd64.BaseDisp(amd64.RDI, jitThTwups), amd64.RAX)
-		c.a.MOVLStore(amd64.BaseDisp(amd64.RCX, 0), amd64.R10)
-		c.a.Bind(lTwupsOK)
-		c.a.MOVLStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+8*8), amd64.R9)
-		c.a.MOVLStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+9*8), amd64.RDX)
-		c.a.MOVLStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+10*8), amd64.R11)
-		c.emitSlabAllocInline(ipc, uvCls, uvNeed, uvWords, uvWordsInv, gcKindUpvalue, false)
-		// RAX = uvRef, R10 = uvPtr.
-		c.a.MOVLStore(amd64.BaseDisp(amd64.R10, jitUvSelf), amd64.RAX)
-		c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxThSelf))
-		c.a.MOVLStore(amd64.BaseDisp(amd64.R10, jitUvOwnerRef), amd64.RCX)
-		c.a.MOVQStoreImm32(amd64.BaseDisp(amd64.R10, jitUvID), 0)
-		c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+10*8))
-		c.a.MOVLStore(amd64.BaseDisp(amd64.R10, jitUvStackIdx), amd64.RCX)
-		c.a.MOVLLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+9*8)) // nextRef
-		c.a.MOVLLoad(amd64.R9, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+8*8))  // prevRef
-		c.a.MOVQStore(amd64.BaseDisp(amd64.R10, jitUvClosed), amd64.RDX)    // openNext
-		c.a.MOVQStore(amd64.BaseDisp(amd64.R10, jitUvClosed+8), amd64.R9)   // openPrev
-		lNoNext := c.a.NewLabel()
-		c.a.TESTL(amd64.RDX, amd64.RDX)
-		c.a.JCC(amd64.E, lNoNext)
-		c.emitResolveSmall(amd64.RDX, amd64.R10, amd64.RCX)
-		c.a.MOVQStore(amd64.BaseDisp(amd64.R10, jitUvClosed+8), amd64.RAX)
-		c.a.Bind(lNoNext)
-		lHasPrev := c.a.NewLabel()
-		lLinkDone := c.a.NewLabel()
-		c.a.TESTL(amd64.R9, amd64.R9)
-		c.a.JCC(amd64.NE, lHasPrev)
-		c.a.MOVQLoad(amd64.RDI, amd64.BaseDisp(x64Ctx, jitCtxTh))
-		c.a.MOVLStore(amd64.BaseDisp(amd64.RDI, jitThOpenUpval), amd64.RAX)
-		c.a.JMP(lLinkDone)
-		c.a.Bind(lHasPrev)
-		c.emitResolveSmall(amd64.R9, amd64.R10, amd64.RCX)
-		c.a.MOVQStore(amd64.BaseDisp(amd64.R10, jitUvClosed), amd64.RAX)
-		c.a.Bind(lLinkDone)
-		c.a.Bind(lGotUv)
 		c.a.MOVLStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+int32(i*8)), amd64.RAX)
 	}
 
-	// Allocate Closure slot and initialize all fields (including zeroing _ pad / mjlEntered).
-	c.emitSlabAllocInline(ipc, clCls, clNeed, clWords, clWordsInv, gcKindClosure, true)
+	// Allocate Closure slot via shared helper and initialize fields.
+	c.a.MOVImm32(amd64.RDX, uint32(clCls))
+	c.loadClosureHelper(amd64.RAX, jitCtxHelperAllocClosure)
+	c.a.CALLReg(amd64.RAX)
+	c.a.TESTL(amd64.RAX, amd64.RAX)
+	c.a.JCC(amd64.E, c.cold(ipc))
 	c.a.MOVLStore(amd64.BaseDisp(amd64.R10, jitClSelf), amd64.RAX)
 	c.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxCurBP))
 	c.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(amd64.RCX, jitBPSub))
@@ -4535,21 +4636,6 @@ func (c *x64Baseline) emitSetField(ipc int, w bytecode.Instruction) {
 	c.a.JCC(amd64.E, lSetWalkNil)
 	c.a.MOVQ(amd64.R10, amd64.R11) // save polyCount (R8/R9/R11 clobbered in scan)
 	c.emitResolveSmall(amd64.R9, amd64.R8, amd64.RDI)
-	// Unroll poly[0] and poly[1] inline (polyCount <= 2 skips >=4 check and loop).
-	c.a.MOVLLoad(amd64.R9, amd64.BaseDisp(amd64.R8, jitPolyShapeRef))
-	c.a.CMPL(amd64.RCX, amd64.R9)
-	c.a.LEAQ(amd64.R9, amd64.BaseDisp(amd64.R8, jitPolySlot))
-	c.a.JCC(amd64.E, lMatched)
-	c.a.CMPLImm(amd64.R11, 1)
-	c.a.JCC(amd64.BE, lSetWalkNil)
-	c.a.ADDQImm(amd64.R8, jitPolySize)
-	c.a.MOVLLoad(amd64.R9, amd64.BaseDisp(amd64.R8, jitPolyShapeRef))
-	c.a.CMPL(amd64.RCX, amd64.R9)
-	c.a.LEAQ(amd64.R9, amd64.BaseDisp(amd64.R8, jitPolySlot))
-	c.a.JCC(amd64.E, lMatched)
-	c.a.SUBLImm(amd64.R11, 2)
-	c.a.JCC(amd64.BE, lSetWalkNil)
-	c.a.ADDQImm(amd64.R8, jitPolySize)
 	lScan := c.a.NewLabel()
 	c.a.Bind(lScan)
 	c.a.MOVLLoad(amd64.R9, amd64.BaseDisp(amd64.R8, jitPolyShapeRef))
