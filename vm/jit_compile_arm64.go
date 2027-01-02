@@ -6463,15 +6463,18 @@ func (c *a64Baseline) emitVirtualProxySetMeta(ipc int, m virtualProxySetMetaMatc
 	c.a.CMPW(arm64.X5, arm64.X7)
 	c.a.BCond(arm64.NE, lNormal)
 
-	c.a.LDR(arm64.X4, a64Ctx, jitCtxIC)
-	c.a.CBZ(arm64.X4, lNormal)
+	// Native calls update a64IC and a64ClUpvals immediately; jitCtxIC/jitCtxClUpvals
+	// are synchronized only on JIT exit.
+	c.a.CBZ(a64IC, lNormal)
 	if off := m.icSlot * jitICSize; off != 0 {
 		if off < 4096 {
-			c.a.ADDImm(arm64.X4, arm64.X4, uint32(off))
+			c.a.ADDImm(arm64.X4, a64IC, uint32(off))
 		} else {
 			c.a.MOVImm32(arm64.X11, uint32(off))
-			c.a.ADD(arm64.X4, arm64.X4, arm64.X11)
+			c.a.ADD(arm64.X4, a64IC, arm64.X11)
 		}
+	} else {
+		c.a.MOV(arm64.X4, a64IC)
 	}
 	c.a.LDRB(arm64.X11, arm64.X4, jitICKind)
 	c.a.CMPImm(arm64.X11, uint32(icTailSetMeta))
@@ -6479,9 +6482,8 @@ func (c *a64Baseline) emitVirtualProxySetMeta(ipc int, m virtualProxySetMetaMatc
 
 	// Load proto (X7 = protoRef) from closed upvalue or local register.
 	if m.protoIsUpval {
-		c.a.LDR(arm64.X9, a64Ctx, jitCtxClUpvals)
-		c.a.CBZ(arm64.X9, lNormal)
-		c.a.LDRW(arm64.X7, arm64.X9, int32(m.protoSrc)*4)
+		c.a.CBZ(a64ClUpvals, lNormal)
+		c.a.LDRW(arm64.X7, a64ClUpvals, int32(m.protoSrc)*4)
 		c.a.CBZ(arm64.X7, lNormal)
 		c.emitResolveSmall(arm64.X7, arm64.X9, arm64.X11)
 		c.a.LDRW(arm64.X11, arm64.X9, jitUvOwnerRef)
