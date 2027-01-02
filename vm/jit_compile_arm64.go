@@ -371,14 +371,18 @@ func compileBaselineNativeWithBudget(bp *boundProto, fb *ir.Feedback, canPublish
 	}
 	entryBinRec := analyzePureBinRec(bp)
 	var entryBinRec2 *pureBinRec2Plan
+	var entryTreeRec *treeBinRecPlan
 	var entryTailAff *tailAffine
 	if entryBinRec == nil {
 		entryBinRec2 = analyzePureBinRec2(bp)
 		if entryBinRec2 == nil {
-			entryTailAff = analyzeTailAffine(bp.proto, c.algFlags)
+			entryTreeRec = analyzeTreeBinRec(bp)
+			if entryTreeRec == nil {
+				entryTailAff = analyzeTailAffine(bp.proto, c.algFlags)
+			}
 		}
 	}
-	if entryBinRec == nil && entryBinRec2 == nil && entryTailAff == nil {
+	if entryBinRec == nil && entryBinRec2 == nil && entryTreeRec == nil && entryTailAff == nil {
 		c.hasSelfCall = canUseFastSelfRec(bp, c.baseCallSelf)
 	}
 	if len(c.baseCallSelf) > 0 {
@@ -404,6 +408,8 @@ func compileBaselineNativeWithBudget(bp *boundProto, fb *ir.Feedback, canPublish
 				c.emitPureBinRecEntry(entryBinRec)
 			} else if entryBinRec2 != nil {
 				c.emitPureBinRec2Entry(entryBinRec2)
+			} else if entryTreeRec != nil {
+				c.emitTreeBinRecEntry(entryTreeRec)
 			} else if entryTailAff != nil {
 				c.emitTailAffine(entryTailAff)
 			}
@@ -10168,4 +10174,170 @@ func (c *a64Baseline) emitMaterializeFastRecBody() {
 	c.a.STR(arm64.X2, arm64.X8, jitThHighStack)
 	c.a.Bind(lHSOK)
 	c.a.RET()
+}
+
+func (c *a64Baseline) emitTreeBinRecEntry(plan *treeBinRecPlan) {
+	lFallback := c.a.NewLabel()
+	c.guardSelfClosure(plan.selfUpIdx, lFallback)
+
+	c.loadReg(0, arm64.X0, arm64.X1)
+	lLoop := c.a.NewLabel()
+	lDone := c.a.NewLabel()
+	lLeaf := c.a.NewLabel()
+	lCheckMetaLeaf := c.a.NewLabel()
+
+	if plan.baseOnNil {
+		lBaseRet := c.a.NewLabel()
+		c.a.CMPImm(arm64.X1, uint32(tagNil))
+		c.a.BCond(arm64.EQ, lBaseRet)
+		if !plan.nilOnly {
+			c.a.CMPImm(arm64.X1, uint32(tagFalse))
+			c.a.BCond(arm64.EQ, lBaseRet)
+		}
+		c.deferred = append(c.deferred, func() {
+			c.a.Bind(lBaseRet)
+			c.a.MOVImm64(arm64.X14, uint64(plan.baseConst))
+			c.a.B(lDone)
+		})
+	}
+	c.a.CMPImm(arm64.X1, uint32(tagTable))
+	c.a.BCond(arm64.NE, lFallback)
+
+	// X14 = accumulator (int64), X15 = workstack depth (uint32 ObjRefs in X11 = &ctx.optSpill[0]).
+	c.a.MOVZ(arm64.X14, 0, 0)
+	c.a.MOVZ(arm64.X15, 1, 0)
+	c.emitAddRegImm64(arm64.X11, a64Ctx, int64(jitCtxOptSpill), arm64.X4)
+	c.a.STRW(arm64.X0, arm64.X11, 0)
+
+	k1Off := int32(plan.k1-1) * 16
+	k2Off := int32(plan.k2-1) * 16
+
+	c.a.Bind(lLoop)
+	c.a.CBZ(arm64.X15, lDone)
+	c.a.SUBImm(arm64.X15, arm64.X15, 1)
+	c.a.LDRWReg(arm64.X0, arm64.X11, arm64.X15, true)
+	if plan.baseOnNil {
+		c.a.CBZ(arm64.X0, lLeaf)
+	}
+	c.emitResolveSmall(arm64.X0, arm64.X2, arm64.X4) // X2 = *Table
+	c.a.LDRB(arm64.X4, arm64.X2, jitTblArrKind)
+	if !plan.baseOnNil {
+		c.a.CBZ(arm64.X4, lCheckMetaLeaf)
+		c.a.CMPImm(arm64.X4, uint32(arrGeneric))
+		c.a.BCond(arm64.NE, lFallback)
+		c.a.LDRW(arm64.X5, arm64.X2, jitTblArrLen)
+		c.a.CMPImm(arm64.X5, uint32(plan.k1))
+		c.a.BCond(arm64.LO, lCheckMetaLeaf)
+		c.a.LDRW(arm64.X6, arm64.X2, jitTblArrRef)
+		c.emitResolveFast(arm64.X6, arm64.X6, arm64.X4)
+
+		c.a.LDR(arm64.X3, arm64.X6, k1Off+jitValTag)
+		lChild1NonTbl := c.a.NewLabel()
+		c.a.CMPImm(arm64.X3, uint32(tagTable))
+		c.a.BCond(arm64.NE, lChild1NonTbl)
+		c.a.LDRW(arm64.X0, arm64.X6, k1Off+jitValBits)
+
+		c.a.CMPImm(arm64.X5, uint32(plan.k2))
+		c.a.BCond(arm64.LO, lFallback)
+		c.a.LDR(arm64.X3, arm64.X6, k2Off+jitValTag)
+		c.a.CMPImm(arm64.X3, uint32(tagTable))
+		c.a.BCond(arm64.NE, lFallback)
+		c.a.LDRW(arm64.X3, arm64.X6, k2Off+jitValBits)
+
+		c.deferred = append(c.deferred, func() {
+			c.a.Bind(lChild1NonTbl)
+			c.a.CMPImm(arm64.X3, uint32(tagNil))
+			c.a.BCond(arm64.EQ, lCheckMetaLeaf)
+			c.a.CMPImm(arm64.X3, uint32(tagFalse))
+			c.a.BCond(arm64.EQ, lLeaf)
+			c.a.B(lFallback)
+		})
+	} else {
+		lEmptyNode := c.a.NewLabel()
+		c.a.CBZ(arm64.X4, lEmptyNode)
+		c.a.CMPImm(arm64.X4, uint32(arrGeneric))
+		c.a.BCond(arm64.NE, lFallback)
+		c.a.LDRW(arm64.X5, arm64.X2, jitTblArrLen)
+		c.a.LDRW(arm64.X6, arm64.X2, jitTblArrRef)
+		c.emitResolveFast(arm64.X6, arm64.X6, arm64.X4)
+
+		extractChild := func(k uint8, off int32, dst arm64.Reg) {
+			lOOB := c.a.NewLabel()
+			lNonTbl := c.a.NewLabel()
+			lOK := c.a.NewLabel()
+			c.a.CMPImm(arm64.X5, uint32(k))
+			c.a.BCond(arm64.LO, lOOB)
+			c.a.LDR(arm64.X4, arm64.X6, off+jitValTag)
+			c.a.CMPImm(arm64.X4, uint32(tagTable))
+			c.a.BCond(arm64.NE, lNonTbl)
+			c.a.LDRW(dst, arm64.X6, off+jitValBits)
+			c.a.B(lOK)
+			c.deferred = append(c.deferred, func() {
+				c.a.Bind(lNonTbl)
+				if !plan.nilOnly {
+					lFalse := c.a.NewLabel()
+					c.a.CMPImm(arm64.X4, uint32(tagFalse))
+					c.a.BCond(arm64.EQ, lFalse)
+					c.a.CMPImm(arm64.X4, uint32(tagNil))
+					c.a.BCond(arm64.NE, lFallback)
+					c.a.LDRW(arm64.X4, arm64.X2, jitTblMetaRef)
+					c.a.CBNZ(arm64.X4, lFallback)
+					c.a.Bind(lFalse)
+					c.a.MOVZ(dst, 0, 0)
+					c.a.B(lOK)
+				} else {
+					c.a.CMPImm(arm64.X4, uint32(tagNil))
+					c.a.BCond(arm64.NE, lFallback)
+				}
+				c.a.Bind(lOOB)
+				c.a.LDRB(arm64.X4, arm64.X2, jitTblFlags)
+				c.a.TBNZ(arm64.X4, jitTblFlagHashBit, lFallback)
+				c.a.LDRW(arm64.X4, arm64.X2, jitTblMetaRef)
+				c.a.CBNZ(arm64.X4, lFallback)
+				c.a.MOVZ(dst, 0, 0)
+				c.a.B(lOK)
+			})
+			c.a.Bind(lOK)
+		}
+		extractChild(plan.k1, k1Off, arm64.X0)
+		extractChild(plan.k2, k2Off, arm64.X3)
+
+		c.deferred = append(c.deferred, func() {
+			c.a.Bind(lEmptyNode)
+			c.a.LDRB(arm64.X4, arm64.X2, jitTblFlags)
+			c.a.TBNZ(arm64.X4, jitTblFlagHashBit, lFallback)
+			c.a.LDRW(arm64.X4, arm64.X2, jitTblMetaRef)
+			c.a.CBNZ(arm64.X4, lFallback)
+			c.a.SUBSImm(a64Poll, a64Poll, 1)
+			c.a.BCond(arm64.LE, lFallback)
+			c.emitAddRegImm64(arm64.X14, arm64.X14, plan.internalConst+2*plan.baseConst, arm64.X4)
+			c.a.B(lLoop)
+		})
+	}
+
+	c.a.CMPImm(arm64.X15, 62)
+	c.a.BCond(arm64.HI, lFallback)
+	c.a.SUBSImm(a64Poll, a64Poll, 1)
+	c.a.BCond(arm64.LE, lFallback)
+	c.emitAddRegImm64(arm64.X14, arm64.X14, plan.internalConst, arm64.X4)
+	c.a.STRWReg(arm64.X3, arm64.X11, arm64.X15, true)
+	c.a.ADDImm(arm64.X4, arm64.X15, 1)
+	c.a.STRWReg(arm64.X0, arm64.X11, arm64.X4, true)
+	c.a.ADDImm(arm64.X15, arm64.X15, 2)
+	c.a.B(lLoop)
+
+	c.a.Bind(lCheckMetaLeaf)
+	c.a.LDRB(arm64.X4, arm64.X2, jitTblFlags)
+	c.a.TBNZ(arm64.X4, jitTblFlagHashBit, lFallback)
+	c.a.LDRW(arm64.X4, arm64.X2, jitTblMetaRef)
+	c.a.CBNZ(arm64.X4, lFallback)
+	c.a.Bind(lLeaf)
+	c.emitAddRegImm64(arm64.X14, arm64.X14, plan.baseConst, arm64.X4)
+	c.a.B(lLoop)
+
+	c.a.Bind(lDone)
+	c.storeReg(0, arm64.X14, arm64.XZR)
+	c.emitReturn1(0)
+
+	c.a.Bind(lFallback)
 }

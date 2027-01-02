@@ -609,6 +609,295 @@ func analyzePureBinRec2(bp *boundProto) *pureBinRec2Plan {
 	}
 }
 
+// treeBinRecPlan describes a verified 1-param, non-vararg, 1-upvalue (self-closure)
+// pure read-only binary tree integer sum reduction:
+//
+//	Variant 0 (baseOnNil == false):
+//	  if t[k1] then return c + f(t[k1]) + f(t[k2]) else return c0 end
+//	Variant 1 (baseOnNil == true):
+//	  if t == nil [or not t] then return c0 end; return c + f(t[k1]) + f(t[k2])
+//
+// Executed iteratively via an explicit ObjRef workstack in ctx.optSpill (depth <= 64);
+// falls back cleanly to unmodified baseline execution on any metatable, non-table node,
+// non-generic array, cycle/depth > 64, or poll exhaustion (100% PUC Lua 5.5.1 exact).
+type treeBinRecPlan struct {
+	baseOnNil     bool   // true: base test is t == nil / not t; false: base test is t[k1] falsy
+	nilOnly       bool   // when baseOnNil: true for t == nil (EQK nil), false for not t (TEST)
+	k1            uint8  // 1-based array index of first child (1..255)
+	k2            uint8  // 1-based array index of second child (1..255)
+	baseConst     int64  // constant returned at leaves
+	internalConst int64  // constant added at each internal node
+	selfUpIdx     int    // upvalue index holding self-closure
+}
+
+func analyzeTreeBinRec(bp *boundProto) *treeBinRecPlan {
+	if bp == nil || bp.proto == nil || bp.isVararg || bp.numParams != 1 {
+		return nil
+	}
+	p := bp.proto
+	if len(p.Upvalues) != 1 || len(p.Code) < 12 || len(p.Code) > 30 || int(bp.maxStack) < 4 {
+		return nil
+	}
+	code := p.Code
+	nextReal := func(pc int) int {
+		for pc < len(code) && isMMBin(code[pc].Op()) {
+			pc++
+		}
+		return pc
+	}
+	matchIntConst := func(w bytecode.Instruction) (int64, bool) {
+		switch w.Op() {
+		case bytecode.OP_LOADI:
+			return int64(w.SBx()), true
+		case bytecode.OP_LOADK:
+			idx := w.Bx()
+			if idx >= 0 && idx < len(p.Consts) && p.Consts[idx].Kind == bytecode.ConstInt {
+				return p.Consts[idx].Int, true
+			}
+		}
+		return 0, false
+	}
+	matchBaseReturn := func(pc int) (int64, bool) {
+		pc = nextReal(pc)
+		if pc+1 >= len(code) {
+			return 0, false
+		}
+		val, ok := matchIntConst(code[pc])
+		if !ok {
+			return 0, false
+		}
+		r := code[pc].A()
+		pc = nextReal(pc + 1)
+		if pc >= len(code) {
+			return 0, false
+		}
+		w := code[pc]
+		if w.Op() == bytecode.OP_RETURN1 && w.A() == r {
+			return val, true
+		}
+		if w.Op() == bytecode.OP_RETURN && w.A() == r && w.B() == 2 && !w.K() {
+			return val, true
+		}
+		return 0, false
+	}
+	matchAddConst := func(pc int, srcReg int) (int64, int, int, bool) {
+		if pc >= len(code) {
+			return 0, srcReg, pc, false
+		}
+		w := code[pc]
+		switch w.Op() {
+		case bytecode.OP_ADDI:
+			if w.B() == srcReg {
+				return int64(w.SC()), w.A(), nextReal(pc + 1), true
+			}
+		case bytecode.OP_ADDK:
+			if w.B() == srcReg {
+				k := w.C()
+				if k >= 0 && k < len(p.Consts) && p.Consts[k].Kind == bytecode.ConstInt {
+					return p.Consts[k].Int, w.A(), nextReal(pc + 1), true
+				}
+			}
+		case bytecode.OP_SUBK:
+			if w.B() == srcReg {
+				k := w.C()
+				if k >= 0 && k < len(p.Consts) && p.Consts[k].Kind == bytecode.ConstInt {
+					return -p.Consts[k].Int, w.A(), nextReal(pc + 1), true
+				}
+			}
+		}
+		return 0, srcReg, pc, false
+	}
+	matchRecBody := func(pc int, checkK1 uint8, requireK1 bool) (k1, k2 uint8, internalConst int64, upIdx int, ok bool) {
+		pc = nextReal(pc)
+		if pc >= len(code) || code[pc].Op() != bytecode.OP_GETUPVAL {
+			return 0, 0, 0, 0, false
+		}
+		upIdx = code[pc].B()
+		fn1 := code[pc].A()
+		if fn1 == 0 {
+			return 0, 0, 0, 0, false
+		}
+		pc = nextReal(pc + 1)
+		if pc >= len(code) || code[pc].Op() != bytecode.OP_GETI || code[pc].A() != fn1+1 || code[pc].B() != 0 || code[pc].C() == 0 {
+			return 0, 0, 0, 0, false
+		}
+		k1 = uint8(code[pc].C())
+		pc = nextReal(pc + 1)
+		if pc >= len(code) || code[pc].Op() != bytecode.OP_CALL || code[pc].A() != fn1 || code[pc].B() != 2 || code[pc].C() != 2 {
+			return 0, 0, 0, 0, false
+		}
+		pc = nextReal(pc + 1)
+		r1 := fn1
+		if c1, nr, npc, matched := matchAddConst(pc, r1); matched {
+			internalConst += c1
+			r1 = nr
+			pc = npc
+		}
+		if pc >= len(code) || code[pc].Op() != bytecode.OP_GETUPVAL || code[pc].B() != upIdx {
+			return 0, 0, 0, 0, false
+		}
+		fn2 := code[pc].A()
+		if fn2 == 0 || fn2 == r1 {
+			return 0, 0, 0, 0, false
+		}
+		pc = nextReal(pc + 1)
+		if pc >= len(code) || code[pc].Op() != bytecode.OP_GETI || code[pc].A() != fn2+1 || code[pc].B() != 0 || code[pc].C() == 0 {
+			return 0, 0, 0, 0, false
+		}
+		k2 = uint8(code[pc].C())
+		if requireK1 {
+			if k1 != checkK1 {
+				if k2 == checkK1 {
+					k1, k2 = k2, k1
+				} else {
+					return 0, 0, 0, 0, false
+				}
+			}
+		}
+		pc = nextReal(pc + 1)
+		if pc >= len(code) || code[pc].Op() != bytecode.OP_CALL || code[pc].A() != fn2 || code[pc].B() != 2 || code[pc].C() != 2 {
+			return 0, 0, 0, 0, false
+		}
+		pc = nextReal(pc + 1)
+		if pc >= len(code) || code[pc].Op() != bytecode.OP_ADD {
+			return 0, 0, 0, 0, false
+		}
+		wAdd := code[pc]
+		if !((wAdd.B() == r1 && wAdd.C() == fn2) || (wAdd.B() == fn2 && wAdd.C() == r1)) {
+			return 0, 0, 0, 0, false
+		}
+		resReg := wAdd.A()
+		pc = nextReal(pc + 1)
+		if c2, nr, npc, matched := matchAddConst(pc, resReg); matched {
+			internalConst += c2
+			resReg = nr
+			pc = npc
+		}
+		if pc >= len(code) {
+			return 0, 0, 0, 0, false
+		}
+		wRet := code[pc]
+		if (wRet.Op() == bytecode.OP_RETURN1 && wRet.A() == resReg) ||
+			(wRet.Op() == bytecode.OP_RETURN && wRet.A() == resReg && wRet.B() == 2 && !wRet.K()) {
+			return k1, k2, internalConst, upIdx, true
+		}
+		return 0, 0, 0, 0, false
+	}
+
+	pc := nextReal(0)
+	if pc+2 >= len(code) {
+		return nil
+	}
+	w0 := code[pc]
+
+	// Variant 0: GETI tmp, 0, k1; TEST tmp, K; JMP tgt
+	if w0.Op() == bytecode.OP_GETI && w0.B() == 0 && w0.C() > 0 && w0.A() != 0 {
+		tmpReg := w0.A()
+		testK1 := uint8(w0.C())
+		pc1 := nextReal(pc + 1)
+		if pc1+1 >= len(code) || code[pc1].Op() != bytecode.OP_TEST || code[pc1].A() != tmpReg {
+			return nil
+		}
+		testK := code[pc1].K()
+		if code[pc1+1].Op() != bytecode.OP_JMP {
+			return nil
+		}
+		fallPC := pc1 + 2
+		jmpPC := pc1 + 2 + code[pc1+1].SJ()
+		if jmpPC <= fallPC || jmpPC >= len(code) {
+			return nil
+		}
+		// Lua OP_TEST A, K: skip next JMP if (bool(R[A]) == K) -> i.e., if K==false: fallPC when falsy?
+		// Wait: Lua 5.5 OP_TEST: if (not l_isfalse(R[A])) ~= K then pc++ (skip JMP)!
+		// So when K==false: truthy skips JMP (goes to fallPC = rec), falsy takes JMP (goes to jmpPC = base).
+		// When K==true: falsy skips JMP (goes to fallPC = base), truthy takes JMP (goes to jmpPC = rec).
+		var recPC, basePC int
+		if !testK {
+			recPC, basePC = fallPC, jmpPC
+		} else {
+			basePC, recPC = fallPC, jmpPC
+		}
+		baseConst, okBase := matchBaseReturn(basePC)
+		if !okBase {
+			return nil
+		}
+		k1, k2, internalConst, upIdx, okRec := matchRecBody(recPC, testK1, true)
+		if !okRec {
+			return nil
+		}
+		return &treeBinRecPlan{
+			baseOnNil:     false,
+			k1:            k1,
+			k2:            k2,
+			baseConst:     baseConst,
+			internalConst: internalConst,
+			selfUpIdx:     upIdx,
+		}
+	}
+
+	// Variant 1a: EQK 0, K[nil], K; JMP tgt  (if t == nil then return c0 end)
+	// Variant 1b: TEST 0, K; JMP tgt         (if not t then return c0 end / if t then ... else return c0 end)
+	var basePC, recPC int
+	nilOnly := false
+	switch w0.Op() {
+	case bytecode.OP_EQK:
+		if w0.A() != 0 || w0.B() < 0 || w0.B() >= len(p.Consts) || p.Consts[w0.B()].Kind != bytecode.ConstNil {
+			return nil
+		}
+		if code[pc+1].Op() != bytecode.OP_JMP {
+			return nil
+		}
+		fallPC := pc + 2
+		jmpPC := pc + 2 + code[pc+1].SJ()
+		if jmpPC <= fallPC || jmpPC >= len(code) {
+			return nil
+		}
+		// Lua 5.5 OP_EQK: if (R[A] == K[B]) ~= K then pc++ (skip JMP).
+		// K==false: equal -> skip JMP (fallPC = base), not equal -> take JMP (jmpPC = rec).
+		// K==true:  not equal -> skip JMP (fallPC = rec), equal -> take JMP (jmpPC = base).
+		if !w0.K() {
+			basePC, recPC = fallPC, jmpPC
+		} else {
+			recPC, basePC = fallPC, jmpPC
+		}
+		nilOnly = true
+	case bytecode.OP_TEST:
+		if w0.A() != 0 || code[pc+1].Op() != bytecode.OP_JMP {
+			return nil
+		}
+		fallPC := pc + 2
+		jmpPC := pc + 2 + code[pc+1].SJ()
+		if jmpPC <= fallPC || jmpPC >= len(code) {
+			return nil
+		}
+		if !w0.K() {
+			recPC, basePC = fallPC, jmpPC
+		} else {
+			basePC, recPC = fallPC, jmpPC
+		}
+		nilOnly = false
+	default:
+		return nil
+	}
+	baseConst, okBase := matchBaseReturn(basePC)
+	if !okBase {
+		return nil
+	}
+	k1, k2, internalConst, upIdx, okRec := matchRecBody(recPC, 0, false)
+	if !okRec {
+		return nil
+	}
+	return &treeBinRecPlan{
+		baseOnNil:     true,
+		nilOnly:       nilOnly,
+		k1:            k1,
+		k2:            k2,
+		baseConst:     baseConst,
+		internalConst: internalConst,
+		selfUpIdx:     upIdx,
+	}
+}
+
 // canUseFastSelfRec reports whether bp is a clean candidate for hardware-CALL
 // shadow-stack self-recursion: small non-vararg proto with no OP_CLOSURE, at least
 // one fixed OP_CALL matching bp.numParams (not already an inlined leaf), and at most

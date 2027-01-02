@@ -314,3 +314,118 @@ return tot
 		assertJITMatchesInterp(t, name, src)
 	}
 }
+
+func TestJITTreeBinRecSemantics(t *testing.T) {
+	// Verify analyzeTreeBinRec recognizes general patterns AND bails cleanly on every adversarial edge case.
+	cases := map[string]string{
+		"arbitrary_indices_and_consts": `
+local function mk(d)
+	if d <= 0 then return {} end
+	local t = {false, false, mk(d - 1), false, false, false, mk(d - 1)}
+	return t
+end
+local function score(node)
+	if node[3] then
+		return 5 + score(node[3]) + score(node[7])
+	else
+		return 2
+	end
+end
+local tr = mk(8)
+local s = 0
+for _ = 1, 6 do s = s + score(tr) end
+return s
+`,
+		"base_on_nil_and_negative_const": `
+local function mk(d)
+	if d <= 0 then return nil end
+	return {mk(d - 1), mk(d - 1)}
+end
+local function check(t)
+	if t == nil then return 3 end
+	return check(t[1]) + check(t[2]) - 1
+end
+local tr = mk(8)
+local s = 0
+for _ = 1, 6 do s = s + check(tr) end
+return s
+`,
+		"metatable_index_bailout": `
+local function check(t)
+	if t[1] then return 1 + check(t[1]) + check(t[2]) else return 1 end
+end
+local normal = {{}, {}}
+for _ = 1, 6 do check(normal) end
+local leaf_mt = setmetatable({}, {__index = function(_, k)
+	if k == 1 or k == 2 then return {} end
+end})
+return check(leaf_mt)
+`,
+		"cyclic_tree_stack_overflow": `
+local function check(t)
+	if t[1] then return 1 + check(t[1]) + check(t[2]) else return 1 end
+end
+local normal = {{}, {}}
+for _ = 1, 6 do check(normal) end
+local cyc = {}
+cyc[1] = cyc
+cyc[2] = cyc
+local ok, err = pcall(check, cyc)
+return tostring(ok) .. ":" .. tostring(string.find(tostring(err), "stack overflow") ~= nil)
+`,
+		"deep_skewed_tree_over_64_bailout": `
+local function check(t)
+	if t[1] then return 1 + check(t[1]) + check(t[2]) else return 1 end
+end
+local tr = {}
+for _ = 1, 75 do tr = {tr, {}} end
+local s = 0
+for _ = 1, 6 do s = s + check(tr) end
+return s
+`,
+		"upval_reassignment_and_non_table_bailout": `
+local function check(t)
+	if t[1] then return 1 + check(t[1]) + check(t[2]) else return 1 end
+end
+local tr = {{}, {}}
+for _ = 1, 6 do check(tr) end
+local ok1 = pcall(check, 42)
+local orig = check
+check = function() return 77 end
+local r2 = orig(tr)
+return tostring(ok1) .. ":" .. tostring(r2)
+`,
+		"hash_stored_int_keys_non_nil_and_nil_base": `
+local function check1(t)
+	if t[100] then return 1 + check1(t[100]) + check1(t[200]) else return 1 end
+end
+local function check2(t)
+	if t == nil then return 3 end
+	return 2 + check2(t[1]) + check2(t[100])
+end
+local function check3(t)
+	if not t then return 3 end
+	return 2 + check3(t[100]) + check3(t[200])
+end
+-- Warm up on normal array trees first.
+local arr1 = {}
+arr1[100] = {}
+arr1[200] = {}
+local arr2 = {{}, {}}
+for _ = 1, 6 do
+	check1(arr1)
+	check2(arr2)
+	check3(arr1)
+end
+local leaf = {}
+local h1 = {[100] = {[100] = leaf, [200] = leaf}, [200] = leaf}
+local h2 = {false, [100] = {[100] = leaf, [200] = leaf}, [200] = leaf}
+local h3 = {[1] = {[1] = leaf, [100] = leaf}, [100] = {[1] = leaf, [100] = leaf}}
+local h4 = {[100] = leaf, [200] = leaf}
+return tostring(check1(h1)) .. ":" .. tostring(check1(h2)) .. ":" .. tostring(check2(h3)) .. ":" .. tostring(check3(h4))
+`,
+	}
+	for name, src := range cases {
+		assertJITMatchesInterp(t, name, src)
+	}
+}
