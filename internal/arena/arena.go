@@ -111,10 +111,16 @@ type pageMeta struct {
 	capWords   uint16 // backed page capacity in 8-byte words (<= pageWords)
 	liveCount  uint16 // number of live objects in this page
 	class      uint8  // size class index (0..NumClasses-1)
-	inAvail    bool   // true while linked into classAvail[class]
+	inAvail    bool   // true while linked into classAvail[class] or gcClassAvail[class]
 	active     bool   // true while pages[pid] != nil
 	sharedSlab bool   // true while pages[pid] is a sub-slice of a compacted/cloned flat slab
+	isGC       bool   // true while page exclusively holds GC objects managed by page sweep (not on allgc)
 }
+
+const (
+	_ = uint(48 - unsafe.Sizeof(pageMeta{}))
+	_ = uint(unsafe.Sizeof(pageMeta{}) - 48)
+)
 
 // maxClassOpened is the saturating page-open ramp depth at which a size class reaches
 // full PageSize (64 KiB) slabs.
@@ -352,14 +358,17 @@ type Arena struct {
 	limit             int64 // optional standalone hard byte limit (<= 0 disables limit; unused when ledger != nil)
 	liveObjects       int64 // exact count of live allocations
 
-	classAvail       [NumClasses]uint32 // head pid of pages with >= 1 free slot per class
+	classAvail       [NumClasses]uint32 // head pid of raw/mixed pages with >= 1 free slot per class
+	gcClassAvail     [NumClasses]uint32 // head pid of dedicated GC-object pages with >= 1 free slot per class
 	freePage         uint32
 	freeLarge        uint32
 	sharedSlabPages  int32 // number of active pages currently referencing the shared flat slab
 	activePages      int32 // number of non-nil slab pages
+	gcPages          int32 // number of active dedicated isGC slab pages
 	activeLarge      int32 // number of non-nil large spans
 	inResCallback    int32 // > 0 while executing a MemoryResource Alloc/Realloc/Free callback
 	classOpened      [NumClasses]uint8
+	gcClassOpened    [NumClasses]uint8
 	pageShrinkState  shrinkState // shrinkInactive..shrinkArmed state machine for high-water page tables
 	largeShrinkState shrinkState // shrinkInactive..shrinkArmed state machine for high-water largeSpans
 	pageShrink       shrinkHint  // cached blocking pid & budget target for page tables
@@ -1179,6 +1188,62 @@ func (a *Arena) allocInternal(size int, zero bool) (ObjRef, error) {
 	return a.allocClass(size, cls, need, zero)
 }
 
+func (a *Arena) isGCPageRef(ref ObjRef) bool {
+	if ref == NullRef || ref.IsLarge() {
+		return false
+	}
+	pid, _ := splitPageRef(ref)
+	return pid > 0 && int(pid) < len(a.pageMeta) && a.pageMeta[pid].active && a.pageMeta[pid].isGC
+}
+
+func (a *Arena) allocGCClass(cls uint8, need int, zero bool) (ObjRef, error) {
+	if ref := a.tryActiveGCSlot(cls, need, zero); ref != NullRef {
+		return ref, nil
+	}
+	return a.allocGCSlow(cls, need, zero)
+}
+
+func (a *Arena) tryActiveGCSlot(cls uint8, need int, zero bool) ObjRef {
+	if cls != LargeClass && a.limit == 0 && a.res == nil {
+		if pid := a.gcClassAvail[cls]; pid != 0 && a.allocBytes <= math.MaxInt64-int64(need) {
+			if l := a.ledger; l == nil {
+				return a.allocSmallFromPage(pid, cls, need, zero)
+			} else if l.limit <= 0 {
+				ref := a.allocSmallFromPage(pid, cls, need, zero)
+				l.addLiveFast(int64(need))
+				return ref
+			}
+		}
+	}
+	return NullRef
+}
+
+//go:noinline
+func (a *Arena) allocGCSlow(cls uint8, need int, zero bool) (ObjRef, error) {
+	a.ensureInit()
+	if a.allocBytes > math.MaxInt64-int64(need) {
+		return NullRef, ErrOutOfMemory
+	}
+	l := a.ledger
+	var beforeMeta int64
+	if l != nil {
+		beforeMeta = a.MetadataBytes()
+	}
+	pid := a.gcClassAvail[cls]
+	if pid == 0 {
+		var err error
+		pid, err = a.allocPageWithKind(cls, true)
+		if err != nil {
+			return NullRef, err
+		}
+	}
+	ref := a.allocSmallFromPage(pid, cls, need, zero)
+	if l != nil {
+		l.applyDelta(int64(need), a.MetadataBytes()-beforeMeta, true)
+	}
+	return ref, nil
+}
+
 func (a *Arena) allocClass(size int, cls uint8, need int, zero bool) (ObjRef, error) {
 	if ref := a.tryActiveSlot(cls, need, zero); ref != NullRef {
 		return ref, nil
@@ -1487,7 +1552,7 @@ func (a *Arena) canReclassifySolePage(oldRef ObjRef, newCls uint8, newSlot int) 
 		return 0, 0, false
 	}
 	meta := &a.pageMeta[pid]
-	if !meta.active || meta.sharedSlab || meta.liveCount != 1 || a.pageOwnerID(pid) != a.curOwnerID() {
+	if !meta.active || meta.sharedSlab || meta.isGC || meta.liveCount != 1 || a.pageOwnerID(pid) != a.curOwnerID() {
 		return 0, 0, false
 	}
 	if !pageCanReclassify(a.pages[pid], meta.liveBits, newCls, a.classOpened[newCls]) {
@@ -1745,11 +1810,20 @@ func (a *Arena) allocSmallFromPage(pid uint32, cls uint8, need int, zero bool) O
 }
 
 func (a *Arena) allocPage(cls uint8) (uint32, error) {
+	return a.allocPageWithKind(cls, false)
+}
+
+func (a *Arena) allocPageWithKind(cls uint8, isGC bool) (uint32, error) {
 	pid := a.freePage
 	if pid == 0 && len(a.pages) > maxPageID {
 		return 0, ErrOutOfMemory
 	}
-	opened := a.classOpened[cls]
+	var opened uint8
+	if isGC {
+		opened = a.gcClassOpened[cls]
+	} else {
+		opened = a.classOpened[cls]
+	}
 	pageBytes := classPageBytes[cls][opened]
 	bitWords := classPageBitWords[cls][opened]
 	var origBuf []byte
@@ -1814,7 +1888,11 @@ func (a *Arena) allocPage(cls uint8) (uint32, error) {
 		liveBits = make([]uint64, bitWords)
 	}
 	if opened < maxClassOpened {
-		a.classOpened[cls] = opened + 1
+		if isGC {
+			a.gcClassOpened[cls] = opened + 1
+		} else {
+			a.classOpened[cls] = opened + 1
+		}
 	}
 	basePtr := unsafe.Pointer(unsafe.SliceData(buf))
 	if pid != 0 {
@@ -1833,6 +1911,7 @@ func (a *Arena) allocPage(cls uint8) (uint32, error) {
 		meta.inAvail = false
 		meta.active = true
 		meta.sharedSlab = false
+		meta.isGC = isGC
 	} else {
 		if len(a.pages) == cap(a.pages) {
 			a.growPageTables()
@@ -1845,6 +1924,7 @@ func (a *Arena) allocPage(cls uint8) (uint32, error) {
 			capWords: uint16(len(buf) >> AlignShift),
 			class:    cls,
 			active:   true,
+			isGC:     isGC,
 		})
 		if a.res != nil {
 			a.res.pageOwned = append(a.res.pageOwned, ownedBuf{})
@@ -1852,6 +1932,9 @@ func (a *Arena) allocPage(cls uint8) (uint32, error) {
 	}
 	a.setPageOwned(pid, origBuf, ownerID)
 	a.activePages++
+	if isGC {
+		a.gcPages++
+	}
 	if int(a.activePages) == cap(a.pages)>>2 {
 		a.pageShrinkState = shrinkInactive
 	}
@@ -1861,19 +1944,26 @@ func (a *Arena) allocPage(cls uint8) (uint32, error) {
 	return pid, nil
 }
 
+func (a *Arena) availHeadPtr(cls uint8, isGC bool) *uint32 {
+	if isGC {
+		return &a.gcClassAvail[cls]
+	}
+	return &a.classAvail[cls]
+}
+
 func (a *Arena) linkAvail(pid uint32) {
 	meta := &a.pageMeta[pid]
 	if meta.inAvail {
 		return
 	}
-	cls := meta.class
-	head := a.classAvail[cls]
+	avail := a.availHeadPtr(meta.class, meta.isGC)
+	head := *avail
 	meta.prevAvail = 0
 	meta.nextAvail = head
 	if head != 0 {
 		a.pageMeta[head].prevAvail = pid
 	}
-	a.classAvail[cls] = pid
+	*avail = pid
 	meta.inAvail = true
 }
 
@@ -1882,11 +1972,10 @@ func (a *Arena) unlinkAvail(pid uint32) {
 	if !meta.inAvail {
 		return
 	}
-	cls := meta.class
 	if meta.prevAvail != 0 {
 		a.pageMeta[meta.prevAvail].nextAvail = meta.nextAvail
 	} else {
-		a.classAvail[cls] = meta.nextAvail
+		*a.availHeadPtr(meta.class, meta.isGC) = meta.nextAvail
 	}
 	if meta.nextAvail != 0 {
 		a.pageMeta[meta.nextAvail].prevAvail = meta.prevAvail
@@ -2057,6 +2146,7 @@ func (a *Arena) reclaimEmptyPage(pid uint32, meta *pageMeta) (metaFreed int64) {
 	a.unlinkAvail(pid)
 	buf := a.pages[pid]
 	shared := meta.sharedSlab
+	wasGC := meta.isGC
 	cls := meta.class
 	oldBits := meta.liveBits
 	freedBits := int64(len(oldBits)) * 8
@@ -2073,8 +2163,12 @@ func (a *Arena) reclaimEmptyPage(pid uint32, meta *pageMeta) (metaFreed int64) {
 	meta.inAvail = false
 	meta.active = false
 	meta.sharedSlab = false
+	meta.isGC = false
 	a.freePage = pid
 	a.activePages--
+	if wasGC {
+		a.gcPages--
+	}
 	a.pageShrinkState = a.pageShrink.onFree(a.pageShrinkState, pid, int(a.activePages), cap(a.pages), initPageIndexCap)
 	if shared {
 		a.sharedSlabPages--
@@ -2097,8 +2191,14 @@ func (a *Arena) reclaimEmptyPage(pid uint32, meta *pageMeta) (metaFreed int64) {
 		a.bitmapBytes -= freedBits
 		a.backingSlabBytes -= int64(len(buf))
 		isInitialSmall := len(buf) <= smallSpareMaxBytes && len(buf) == classPageBytes[cls][0]
-		if isInitialSmall && a.classOpened[cls] == 1 && owned.ownerID == a.curOwnerID() {
-			a.classOpened[cls] = 0
+		if isInitialSmall && owned.ownerID == a.curOwnerID() {
+			if wasGC {
+				if a.gcClassOpened[cls] == 1 {
+					a.gcClassOpened[cls] = 0
+				}
+			} else if a.classOpened[cls] == 1 {
+				a.classOpened[cls] = 0
+			}
 		}
 		if owned.ownerID != 0 {
 			metaFreed += a.freeOwnedBuf(owned)
@@ -2614,17 +2714,23 @@ func (a *Arena) TrimIdle() {
 	a.sparePageN = 0
 	a.spareSmall = [2]smallSpare{}
 	var active [NumClasses]uint8
+	var gcActive [NumClasses]uint8
 	curOwner := a.curOwnerID()
 	for pid := 1; pid < len(a.pages); pid++ {
 		meta := &a.pageMeta[pid]
 		if !meta.active || meta.sharedSlab || a.pageOwnerID(uint32(pid)) != curOwner {
 			continue
 		}
-		if active[meta.class] < maxClassOpened {
+		if meta.isGC {
+			if gcActive[meta.class] < maxClassOpened {
+				gcActive[meta.class]++
+			}
+		} else if active[meta.class] < maxClassOpened {
 			active[meta.class]++
 		}
 	}
 	a.classOpened = active
+	a.gcClassOpened = gcActive
 }
 
 // releaseAllResourceBlocks frees every backing block owned by any custom MemoryResource
@@ -2678,7 +2784,9 @@ func (a *Arena) Close() {
 	a.pageMeta = nil
 	a.freePage = 0
 	a.classAvail = [NumClasses]uint32{}
+	a.gcClassAvail = [NumClasses]uint32{}
 	a.classOpened = [NumClasses]uint8{}
+	a.gcClassOpened = [NumClasses]uint8{}
 	a.pageShrink = shrinkHint{}
 	a.largeShrink = shrinkHint{}
 	a.pageShrinkState = shrinkInactive
@@ -2696,6 +2804,7 @@ func (a *Arena) Close() {
 	a.sharedBitmapBytes = 0
 	a.liveObjects = 0
 	a.activePages = 0
+	a.gcPages = 0
 	a.activeLarge = 0
 	a.releaseAllResourceBlocks()
 	if l != nil {
@@ -2716,6 +2825,7 @@ func (a *Arena) CompactSnapshot() {
 	beforeMeta := a.MetadataBytes()
 	a.ReleaseSpare()
 	a.classOpened = [NumClasses]uint8{}
+	a.gcClassOpened = [NumClasses]uint8{}
 	a.pageShrink = shrinkHint{}
 	a.largeShrink = shrinkHint{}
 	a.pageShrinkState = shrinkInactive
@@ -2866,8 +2976,10 @@ func (a *Arena) CloneSnapshotWithResource(res MemoryResource) (*Arena, error) {
 		pages:       make([][]byte, pageLen),
 		pagePtrs:    make([]unsafe.Pointer, pageLen),
 		pageMeta:    make([]pageMeta, max(len(a.pageMeta), 1)),
-		classAvail:  a.classAvail,
-		classOpened: a.classOpened,
+		classAvail:    a.classAvail,
+		gcClassAvail:  a.gcClassAvail,
+		classOpened:   a.classOpened,
+		gcClassOpened: a.gcClassOpened,
 		freePage:    a.freePage,
 		largeSpans:  make([]largeSpan, largeLen),
 		freeLarge:   a.freeLarge,
@@ -2875,6 +2987,7 @@ func (a *Arena) CloneSnapshotWithResource(res MemoryResource) (*Arena, error) {
 		limit:       a.limit,
 		liveObjects: a.liveObjects,
 		activePages: a.activePages,
+		gcPages:     a.gcPages,
 		activeLarge: a.activeLarge,
 	}
 	var curID uint32

@@ -3251,11 +3251,11 @@ func (c *x64Baseline) emitRawAllocInline(failLbl amd64.Label, cls uint8, need in
 	c.a.MOVQStore(amd64.BaseDisp(amd64.R8, arena.JITOffCollectorDebt), amd64.RCX)
 }
 
-// emitUnlinkHeadAvailImm unlinks an exhausted head page (meta) of arena.classAvail[cls]
+// emitUnlinkHeadAvailImm unlinks an exhausted head page (meta) of arena.gcClassAvail[cls]
 // assuming nextReg = meta.nextAvail (may be 0) and meta.prevAvail == 0.
 // Preserves meta, arenaReg, nextReg; clobbers tmpReg.
 func (c *x64Baseline) emitUnlinkHeadAvailImm(cls uint8, meta, arenaReg, nextReg, tmpReg amd64.Reg) {
-	c.a.MOVLStore(amd64.BaseDisp(arenaReg, arena.JITOffArenaClassAvail+int32(cls)*4), nextReg)
+	c.a.MOVLStore(amd64.BaseDisp(arenaReg, arena.JITOffArenaGCClassAvail+int32(cls)*4), nextReg)
 	lNoNext := c.a.NewLabel()
 	c.a.TESTL(nextReg, nextReg)
 	c.a.JCC(amd64.E, lNoNext)
@@ -3268,7 +3268,7 @@ func (c *x64Baseline) emitUnlinkHeadAvailImm(cls uint8, meta, arenaReg, nextReg,
 }
 
 func (c *x64Baseline) emitSlabAllocHelperBody(lFail amd64.Label, cls uint8, need int, words uint16, wordsInv uint32, kind uint8, hasWorkLink bool) {
-	c.a.MOVLLoad(amd64.R9, amd64.BaseDisp(amd64.RSI, arena.JITOffArenaClassAvail+int32(cls)*4))
+	c.a.MOVLLoad(amd64.R9, amd64.BaseDisp(amd64.RSI, arena.JITOffArenaGCClassAvail+int32(cls)*4))
 	c.a.TESTL(amd64.R9, amd64.R9)
 	c.a.JCC(amd64.E, lFail)
 	c.a.IMULQImm(amd64.RDI, amd64.R9, arena.JITPageMetaSize)
@@ -3353,11 +3353,9 @@ func (c *x64Baseline) emitSlabAllocHelperBody(lFail amd64.Label, cls uint8, need
 	c.a.ADDQImm(amd64.RCX, int32(need))
 	c.a.MOVQStore(amd64.BaseDisp(amd64.R8, arena.JITOffCollectorDebt), amd64.RCX)
 
-	c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.R8, arena.JITOffCollectorAllGC))
-	c.a.MOVLStore(amd64.BaseDisp(amd64.R8, arena.JITOffCollectorAllGC), amd64.RAX)
 	c.a.MOVZXBL(amd64.RDX, amd64.BaseDisp(amd64.R8, arena.JITOffCollectorCurrentWhite))
 	c.a.ANDLImm(amd64.RDX, jitMarkWhiteBits)
-	c.a.MOVLStore(amd64.BaseDisp(amd64.R10, arena.JITOffGCHdrNext), amd64.RCX)
+	c.a.MOVLStoreImm32(amd64.BaseDisp(amd64.R10, arena.JITOffGCHdrNext), 0)
 	c.a.MOVBStoreImm8(amd64.BaseDisp(amd64.R10, arena.JITOffGCHdrKind), kind)
 	c.a.MOVBStore(amd64.BaseDisp(amd64.R10, arena.JITOffGCHdrMark), amd64.RDX)
 	c.a.MOVBStoreImm8(amd64.BaseDisp(amd64.R10, arena.JITOffGCHdrClass), cls)
@@ -3744,7 +3742,7 @@ func (c *x64Baseline) emitNewTblSmallHelper(slots int) {
 	c.a.CMPQMem(amd64.RAX, amd64.BaseDisp(amd64.R8, arena.JITOffCollectorDebt))
 	c.a.JCC(amd64.LE, lFail)
 
-	c.a.MOVLLoad(amd64.R9, amd64.BaseDisp(amd64.RSI, arena.JITOffArenaClassAvail+int32(tblCls)*4))
+	c.a.MOVLLoad(amd64.R9, amd64.BaseDisp(amd64.RSI, arena.JITOffArenaGCClassAvail+int32(tblCls)*4))
 	c.a.TESTL(amd64.R9, amd64.R9)
 	c.a.JCC(amd64.E, lFail)
 	c.a.IMULQImm(amd64.RDI, amd64.R9, arena.JITPageMetaSize)
@@ -3826,11 +3824,9 @@ func (c *x64Baseline) emitNewTblSmallHelper(slots int) {
 	c.a.ADDQImm(amd64.RCX, int32(tblNeed))
 	c.a.MOVQStore(amd64.BaseDisp(amd64.R8, arena.JITOffCollectorDebt), amd64.RCX)
 
-	c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.R8, arena.JITOffCollectorAllGC))
-	c.a.MOVLStore(amd64.BaseDisp(amd64.R8, arena.JITOffCollectorAllGC), amd64.RAX)
 	c.a.MOVZXBL(amd64.RDX, amd64.BaseDisp(amd64.R8, arena.JITOffCollectorCurrentWhite))
 	c.a.ANDLImm(amd64.RDX, jitMarkWhiteBits)
-	c.a.MOVLStore(amd64.BaseDisp(amd64.R10, arena.JITOffGCHdrNext), amd64.RCX)
+	c.a.MOVLStoreImm32(amd64.BaseDisp(amd64.R10, arena.JITOffGCHdrNext), 0)
 	c.a.MOVBStoreImm8(amd64.BaseDisp(amd64.R10, arena.JITOffGCHdrKind), gcKindTable)
 	c.a.MOVBStore(amd64.BaseDisp(amd64.R10, arena.JITOffGCHdrMark), amd64.RDX)
 	c.a.MOVBStoreImm8(amd64.BaseDisp(amd64.R10, arena.JITOffGCHdrClass), tblCls)
@@ -3866,7 +3862,6 @@ func (c *x64Baseline) emitNewTblSmallHelper(slots int) {
 func (c *x64Baseline) emitNewTblBufHelper() {
 	tblCls, tblNeed, tblWords, tblWordsInv := arena.ClassInfo(int(jitTblSize))
 	lFail := c.a.NewLabel()
-	lDiffClass := c.a.NewLabel()
 	lPreOK := c.a.NewLabel()
 
 	c.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptSpill+0), amd64.RCX)
@@ -3881,26 +3876,13 @@ func (c *x64Baseline) emitNewTblBufHelper() {
 	c.a.CMPQMem(amd64.RAX, amd64.BaseDisp(amd64.R8, arena.JITOffCollectorDebt))
 	c.a.JCC(amd64.LE, lFail)
 
-	c.a.MOVLLoad(amd64.R9, amd64.BaseDisp(amd64.RSI, arena.JITOffArenaClassAvail+int32(tblCls)*4))
+	c.a.MOVLLoad(amd64.R9, amd64.BaseDisp(amd64.RSI, arena.JITOffArenaGCClassAvail+int32(tblCls)*4))
 	c.a.TESTL(amd64.R9, amd64.R9)
 	c.a.JCC(amd64.E, lFail)
 	c.a.IMULQImm(amd64.RDI, amd64.R9, arena.JITPageMetaSize)
 	c.a.ADDQMem(amd64.RDI, amd64.BaseDisp(x64Ctx, jitCtxPageMeta))
 
-	c.a.MOVZXBL(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+0))
-	c.a.CMPLImm(amd64.RCX, int32(tblCls))
-	c.a.JCC(amd64.NE, lDiffClass)
-	// Same class: require freeHead == 0 and space for 3 tblWords.
-	c.a.CMPLMemImm(amd64.BaseDisp(amd64.RDI, arena.JITOffMetaFreeHead), 0)
-	c.a.JCC(amd64.NE, lFail)
-	c.a.MOVZXWL(amd64.RDX, amd64.BaseDisp(amd64.RDI, arena.JITOffMetaBumpOff))
-	c.a.MOVZXWL(amd64.R11, amd64.BaseDisp(amd64.RDI, arena.JITOffMetaCapWords))
-	c.a.LEAQ(amd64.RCX, amd64.BaseDisp(amd64.RDX, int32(tblWords*3)))
-	c.a.CMPL(amd64.RCX, amd64.R11)
-	c.a.JCC(amd64.A, lFail)
-	c.a.JMP(lPreOK)
-
-	c.a.Bind(lDiffClass)
+	// Table uses gcClassAvail while Buffer uses classAvail, so pages are always distinct.
 	// Pre-check page 1 (tblCls, meta1 in RDI).
 	lChk1Bump := c.a.NewLabel()
 	lChk1OK := c.a.NewLabel()
@@ -4109,14 +4091,12 @@ func (c *x64Baseline) emitNewTblBufHelper() {
 	c.a.ADDQ(amd64.RCX, amd64.RDX)
 	c.a.MOVQStore(amd64.BaseDisp(amd64.R8, arena.JITOffCollectorDebt), amd64.RCX)
 
-	// Reload tblRef -> RAX, resolve *Table -> R9, link onto c.allgc, init fields.
+	// Reload tblRef -> RAX, resolve *Table -> R9, init GC header & fields.
 	c.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxOptSpill+24))
 	c.emitResolveSmall(amd64.RAX, amd64.R9, amd64.RCX)
-	c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.R8, arena.JITOffCollectorAllGC))
-	c.a.MOVLStore(amd64.BaseDisp(amd64.R8, arena.JITOffCollectorAllGC), amd64.RAX)
 	c.a.MOVZXBL(amd64.RDX, amd64.BaseDisp(amd64.R8, arena.JITOffCollectorCurrentWhite))
 	c.a.ANDLImm(amd64.RDX, jitMarkWhiteBits)
-	c.a.MOVLStore(amd64.BaseDisp(amd64.R9, arena.JITOffGCHdrNext), amd64.RCX)
+	c.a.MOVLStoreImm32(amd64.BaseDisp(amd64.R9, arena.JITOffGCHdrNext), 0)
 	c.a.MOVBStoreImm8(amd64.BaseDisp(amd64.R9, arena.JITOffGCHdrKind), gcKindTable)
 	c.a.MOVBStore(amd64.BaseDisp(amd64.R9, arena.JITOffGCHdrMark), amd64.RDX)
 	c.a.MOVBStoreImm8(amd64.BaseDisp(amd64.R9, arena.JITOffGCHdrClass), tblCls)

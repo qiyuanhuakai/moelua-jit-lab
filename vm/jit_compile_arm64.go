@@ -3151,11 +3151,11 @@ func (c *a64Baseline) emitRawAllocInline(failLbl arm64.Label, cls uint8, need in
 	c.a.STR(arm64.X9, arm64.X3, arena.JITOffCollectorDebt)
 }
 
-// emitUnlinkHeadAvailImm unlinks an exhausted head page (meta) of arena.classAvail[cls]
+// emitUnlinkHeadAvailImm unlinks an exhausted head page (meta) of arena.gcClassAvail[cls]
 // assuming nextReg = meta.nextAvail (may be 0) and meta.prevAvail == 0.
 // Preserves meta, arenaReg, nextReg; clobbers tmp1, tmp2.
 func (c *a64Baseline) emitUnlinkHeadAvailImm(cls uint8, meta, arenaReg, nextReg, tmp1, tmp2 arm64.Reg) {
-	c.a.STRW(nextReg, arenaReg, arena.JITOffArenaClassAvail+int32(cls)*4)
+	c.a.STRW(nextReg, arenaReg, arena.JITOffArenaGCClassAvail+int32(cls)*4)
 	lNoNext := c.a.NewLabel()
 	c.a.CBZ(nextReg, lNoNext)
 	c.a.MOVZ(tmp1, uint16(arena.JITPageMetaSize), 0)
@@ -3169,7 +3169,7 @@ func (c *a64Baseline) emitUnlinkHeadAvailImm(cls uint8, meta, arenaReg, nextReg,
 }
 
 func (c *a64Baseline) emitSlabAllocHelperBody(lFail arm64.Label, cls uint8, need int, words uint16, wordsInv uint32, kind uint8, hasWorkLink bool) {
-	c.a.LDRW(arm64.X14, arm64.X2, arena.JITOffArenaClassAvail+int32(cls)*4)
+	c.a.LDRW(arm64.X14, arm64.X2, arena.JITOffArenaGCClassAvail+int32(cls)*4)
 	c.a.CBZ(arm64.X14, lFail)
 	c.a.MOVZ(arm64.X8, uint16(arena.JITPageMetaSize), 0)
 	c.a.LDR(arm64.X5, a64Ctx, jitCtxPageMeta)
@@ -3248,11 +3248,9 @@ func (c *a64Baseline) emitSlabAllocHelperBody(lFail arm64.Label, cls uint8, need
 	c.a.ADDImm(arm64.X9, arm64.X9, uint32(need))
 	c.a.STR(arm64.X9, arm64.X3, arena.JITOffCollectorDebt)
 
-	c.a.LDRW(arm64.X9, arm64.X3, arena.JITOffCollectorAllGC)
-	c.a.STRW(arm64.X0, arm64.X3, arena.JITOffCollectorAllGC)
 	c.a.LDRB(arm64.X8, arm64.X3, arena.JITOffCollectorCurrentWhite)
 	c.a.ANDImm(arm64.X8, arm64.X8, uint64(jitMarkWhiteBits))
-	c.a.STRW(arm64.X9, arm64.X7, arena.JITOffGCHdrNext)
+	c.a.STRW(arm64.XZR, arm64.X7, arena.JITOffGCHdrNext)
 	c.a.MOVZ(arm64.X9, uint16(kind), 0)
 	c.a.STRB(arm64.X9, arm64.X7, arena.JITOffGCHdrKind)
 	c.a.STRB(arm64.X8, arm64.X7, arena.JITOffGCHdrMark)
@@ -3632,7 +3630,7 @@ func (c *a64Baseline) emitNewTblSmallHelper(slots int) {
 	c.a.CMP(arm64.X1, arm64.X0)
 	c.a.BCond(arm64.GE, lFail)
 
-	c.a.LDRW(arm64.X4, arm64.X2, arena.JITOffArenaClassAvail+int32(tblCls)*4)
+	c.a.LDRW(arm64.X4, arm64.X2, arena.JITOffArenaGCClassAvail+int32(tblCls)*4)
 	c.a.CBZ(arm64.X4, lFail)
 	c.a.MOVImm32(arm64.X5, uint32(arena.JITPageMetaSize))
 	c.a.MUL(arm64.X5, arm64.X4, arm64.X5)
@@ -3708,11 +3706,9 @@ func (c *a64Baseline) emitNewTblSmallHelper(slots int) {
 	c.a.ADDImm(arm64.X9, arm64.X9, uint32(tblNeed))
 	c.a.STR(arm64.X9, arm64.X3, arena.JITOffCollectorDebt)
 
-	c.a.LDRW(arm64.X9, arm64.X3, arena.JITOffCollectorAllGC)
-	c.a.STRW(arm64.X0, arm64.X3, arena.JITOffCollectorAllGC)
 	c.a.LDRB(arm64.X8, arm64.X3, arena.JITOffCollectorCurrentWhite)
 	c.a.ANDImm(arm64.X8, arm64.X8, uint64(jitMarkWhiteBits))
-	c.a.STRW(arm64.X9, arm64.X7, arena.JITOffGCHdrNext)
+	c.a.STRW(arm64.XZR, arm64.X7, arena.JITOffGCHdrNext)
 	c.a.MOVZ(arm64.X9, uint16(gcKindTable), 0)
 	c.a.STRB(arm64.X9, arm64.X7, arena.JITOffGCHdrKind)
 	c.a.STRB(arm64.X8, arm64.X7, arena.JITOffGCHdrMark)
@@ -3751,7 +3747,6 @@ func (c *a64Baseline) emitNewTblSmallHelper(slots int) {
 func (c *a64Baseline) emitNewTblBufHelper() {
 	tblCls, tblNeed, tblWords, tblWordsInv := arena.ClassInfo(int(jitTblSize))
 	lFail := c.a.NewLabel()
-	lDiffClass := c.a.NewLabel()
 	lPreOK := c.a.NewLabel()
 
 	c.a.STR(arm64.X0, a64Ctx, jitCtxOptSpill+0)
@@ -3766,27 +3761,14 @@ func (c *a64Baseline) emitNewTblBufHelper() {
 	c.a.CMP(arm64.X1, arm64.X0)
 	c.a.BCond(arm64.GE, lFail)
 
-	c.a.LDRW(arm64.X4, arm64.X2, arena.JITOffArenaClassAvail+int32(tblCls)*4)
+	c.a.LDRW(arm64.X4, arm64.X2, arena.JITOffArenaGCClassAvail+int32(tblCls)*4)
 	c.a.CBZ(arm64.X4, lFail)
 	c.a.MOVImm32(arm64.X5, uint32(arena.JITPageMetaSize))
 	c.a.MUL(arm64.X5, arm64.X4, arm64.X5)
 	c.a.LDR(arm64.X6, a64Ctx, jitCtxPageMeta)
 	c.a.ADD(arm64.X5, arm64.X5, arm64.X6)
 
-	c.a.LDRB(arm64.X9, a64Ctx, jitCtxOptSpill+0) // bufCls
-	c.a.CMPImm(arm64.X9, uint32(tblCls))
-	c.a.BCond(arm64.NE, lDiffClass)
-	// Same class: require freeHead == 0 and space for 3 tblWords.
-	c.a.LDRW(arm64.X7, arm64.X5, arena.JITOffMetaFreeHead)
-	c.a.CBNZ(arm64.X7, lFail)
-	c.a.LDRH(arm64.X8, arm64.X5, arena.JITOffMetaBumpOff)
-	c.a.LDRH(arm64.X10, arm64.X5, arena.JITOffMetaCapWords)
-	c.a.ADDImm(arm64.X9, arm64.X8, uint32(tblWords*3))
-	c.a.CMP(arm64.X9, arm64.X10)
-	c.a.BCond(arm64.HI, lFail)
-	c.a.B(lPreOK)
-
-	c.a.Bind(lDiffClass)
+	// Table uses gcClassAvail while Buffer uses classAvail, so pages are always distinct.
 	lChk1Bump := c.a.NewLabel()
 	lChk1OK := c.a.NewLabel()
 	c.a.LDRW(arm64.X0, arm64.X5, arena.JITOffMetaFreeHead)
@@ -3985,11 +3967,9 @@ func (c *a64Baseline) emitNewTblBufHelper() {
 	c.a.STR(arm64.X9, arm64.X3, arena.JITOffCollectorDebt)
 
 	c.emitResolveSmall(arm64.X0, arm64.X7, arm64.X9)
-	c.a.LDRW(arm64.X9, arm64.X3, arena.JITOffCollectorAllGC)
-	c.a.STRW(arm64.X0, arm64.X3, arena.JITOffCollectorAllGC)
 	c.a.LDRB(arm64.X8, arm64.X3, arena.JITOffCollectorCurrentWhite)
 	c.a.ANDImm(arm64.X8, arm64.X8, uint64(jitMarkWhiteBits))
-	c.a.STRW(arm64.X9, arm64.X7, arena.JITOffGCHdrNext)
+	c.a.STRW(arm64.XZR, arm64.X7, arena.JITOffGCHdrNext)
 	c.a.MOVZ(arm64.X9, uint16(gcKindTable), 0)
 	c.a.STRB(arm64.X9, arm64.X7, arena.JITOffGCHdrKind)
 	c.a.STRB(arm64.X8, arm64.X7, arena.JITOffGCHdrMark)

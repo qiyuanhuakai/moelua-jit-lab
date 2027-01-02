@@ -56,6 +56,11 @@ func makePageRef(pid uint32, wordOff uint16) ObjRef {
 	return ObjRef((pid << WordBits) | uint32(wordOff))
 }
 
+// MakePageRef constructs a small-slab ObjRef from a page ID and aligned word offset.
+func MakePageRef(pid uint32, wordOff uint16) ObjRef {
+	return makePageRef(pid, wordOff)
+}
+
 func splitPageRef(r ObjRef) (pid uint32, wordOff uint16) {
 	return uint32(r >> WordBits), uint16(r & WordMask)
 }
@@ -75,6 +80,7 @@ const (
 	MarkBlackBit        = 2
 	MarkBlack     uint8 = 1 << MarkBlackBit // object is black (visited)
 	MarkFinalized uint8 = 1 << 3            // object has been separated for finalization (FINALIZEDBIT)
+	MarkFixed     uint8 = 1 << 7            // object is pinned on fixedgc (skipped by page sweep)
 	MarkWhiteBits uint8 = MarkWhite0 | MarkWhite1
 	MarkColorMask uint8 = MarkWhiteBits | MarkBlack
 
@@ -135,6 +141,12 @@ func (h *GCHeader) SetFinalized() { h.Mark |= MarkFinalized }
 
 // ClearFinalized clears FINALIZEDBIT on this object.
 func (h *GCHeader) ClearFinalized() { h.Mark &^= MarkFinalized }
+
+// IsFixed reports whether MarkFixed is set on this object.
+func (h *GCHeader) IsFixed() bool { return h.Mark&MarkFixed != 0 }
+
+// SetFixed marks this object as owned by fixedgc.
+func (h *GCHeader) SetFixed() { h.Mark |= MarkFixed }
 
 // SetGray transitions the object to gray while preserving FINALIZEDBIT and age.
 func (h *GCHeader) SetGray() { h.Mark &^= MarkColorMask }

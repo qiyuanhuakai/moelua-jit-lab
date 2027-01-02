@@ -1014,3 +1014,97 @@ func TestGCInFinalizerIsClosingAndReentrantFreeAll(t *testing.T) {
 	// Idempotent repeated FreeAll.
 	vm.gc.FreeAll()
 }
+
+func TestGCSegregatedPageSweepAndDemotion(t *testing.T) {
+	vm := newToyVM()
+	defer vm.a.Close()
+
+	// Fixed object on isGC page must ignore RegisterFinalizer (preserving fixedgc).
+	fixed, fixedID := vm.newStr()
+	vm.gc.Fix(fixed)
+	vm.gc.RegisterFinalizer(fixed)
+
+	fin, finID := vm.newUD(77)
+	vm.gc.RegisterFinalizer(fin)
+
+	liveRefs := make([]arena.ObjRef, 0, 64)
+	for i := range 2000 {
+		ref, _ := vm.newTable(arena.WeakNone)
+		if i%64 == 0 {
+			liveRefs = append(liveRefs, ref)
+			vm.roots = append(vm.roots, ref)
+		}
+	}
+	// Allocate an all-dead batch of strings on separate isGC class pages.
+	for range 2000 {
+		_, _ = vm.newStr()
+	}
+
+	// Incremental step sweep through segregated isGC pages.
+	for range 10000 {
+		vm.gc.Step()
+		if vm.gc.State() == arena.GCSPause {
+			break
+		}
+	}
+	vm.gc.Full(false)
+	if !slices.Equal(vm.finLog, []uint32{finID}) {
+		t.Fatalf("finalizer on isGC page did not run in order: got %v, want [%d]", vm.finLog, finID)
+	}
+	if vm.freed[fixedID] || !vm.a.IsLive(fixed) {
+		t.Fatalf("fixed object on isGC page was collected")
+	}
+	for _, r := range liveRefs {
+		if !vm.a.IsLive(r) {
+			t.Fatalf("rooted table %v on isGC page was collected", r)
+		}
+	}
+
+	// Demote isGC pages on ModeGenMinor transition and round-trip back to ModeIncremental.
+	if _, err := vm.gc.SetMode(arena.ModeGenMinor); err != nil {
+		t.Fatalf("SetMode(ModeGenMinor): %v", err)
+	}
+	for range 200 {
+		_, _ = vm.newTable(arena.WeakNone)
+	}
+	vm.gc.Step()
+	if _, err := vm.gc.SetMode(arena.ModeIncremental); err != nil {
+		t.Fatalf("SetMode(ModeIncremental): %v", err)
+	}
+	for range 400 {
+		_, _ = vm.newTable(arena.WeakNone)
+	}
+	vm.gc.Full(false)
+
+	// Direct Arena.CloneSnapshot() with active isGC pages must preserve gcPages
+	// so sweeping and reclaiming empty cloned isGC pages works without underflow.
+	srcVM := newToyVM()
+	for range 256 {
+		_, _ = srcVM.newStr()
+	}
+	directClone := srcVM.a.CloneSnapshot()
+	directGC := arena.NewCollector(directClone, arena.Callbacks{})
+	directGC.Full(false)
+	if directClone.LiveObjects() != 0 || directClone.AllocBytes() != 0 {
+		t.Fatalf("direct CloneSnapshot with isGC pages leaked after Full GC: live=%d bytes=%d", directClone.LiveObjects(), directClone.AllocBytes())
+	}
+	directClone.Close()
+	srcVM.gc.FreeAll()
+	srcVM.a.Close()
+
+	// Snapshot + CloneSnapshot must demote any remaining isGC pages cleanly.
+	snap := vm.gc.Snapshot()
+	cloneA := vm.a.CloneSnapshot()
+	cloneGC := arena.NewCollector(cloneA, arena.Callbacks{})
+	cloneGC.RestoreSnapshot(snap)
+	cloneGC.FreeAll()
+	if cloneA.LiveObjects() != 0 || cloneA.AllocBytes() != 0 {
+		t.Fatalf("cloned snapshot FreeAll leaked: live=%d bytes=%d", cloneA.LiveObjects(), cloneA.AllocBytes())
+	}
+	cloneA.Close()
+
+	vm.gc.FreeAll()
+	if vm.a.LiveObjects() != 0 || vm.a.AllocBytes() != 0 || vm.goRefs.LiveCount() != 0 {
+		t.Fatalf("FreeAll leaked: live=%d bytes=%d goRefs=%d", vm.a.LiveObjects(), vm.a.AllocBytes(), vm.goRefs.LiveCount())
+	}
+}

@@ -8,9 +8,10 @@ import "unsafe"
 // classAvail[cls] non-empty), never opens a page, never touches limits/custom resources,
 // and exits to Go whenever debt reaches debtThresh.
 const (
-	JITOffArenaAllocBytes  = int32(unsafe.Offsetof(Arena{}.allocBytes))
-	JITOffArenaLiveObjects = int32(unsafe.Offsetof(Arena{}.liveObjects))
-	JITOffArenaClassAvail  = int32(unsafe.Offsetof(Arena{}.classAvail))
+	JITOffArenaAllocBytes    = int32(unsafe.Offsetof(Arena{}.allocBytes))
+	JITOffArenaLiveObjects   = int32(unsafe.Offsetof(Arena{}.liveObjects))
+	JITOffArenaClassAvail    = int32(unsafe.Offsetof(Arena{}.classAvail))
+	JITOffArenaGCClassAvail  = int32(unsafe.Offsetof(Arena{}.gcClassAvail))
 
 	JITPageMetaSize          = int32(unsafe.Sizeof(pageMeta{}))
 	JITOffMetaLiveBitsData   = int32(unsafe.Offsetof(pageMeta{}.liveBits))
@@ -60,5 +61,5 @@ func (c *Collector) CanFastJITAlloc() bool {
 	}
 	a := c.arena
 	l := a.ledger
-	return a.limit == 0 && a.res == nil && l != nil && l.limit <= 0 && l.collector == c && !c.IsInternallyStopped()
+	return a.limit == 0 && a.res == nil && l != nil && l.limit <= 0 && l.collector == c && !c.IsInternallyStopped() && c.mode == ModeIncremental
 }

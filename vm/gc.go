@@ -3,6 +3,7 @@ package vm
 import (
 	"errors"
 	"fmt"
+	"math/bits"
 	"strconv"
 	"strings"
 	"unsafe"
@@ -115,6 +116,9 @@ func (h *stateGCHooks) MarkAndClassify(c *arena.Collector, ref arena.ObjRef, ptr
 }
 func (h *stateGCHooks) FreeObjectFast(a *arena.Arena, ref arena.ObjRef, ptr unsafe.Pointer, hdr *arena.GCHeader) (int64, bool) {
 	return (*State)(h).gcFreeObjectFast(a, ref, ptr, hdr)
+}
+func (h *stateGCHooks) SweepWordAux(a *arena.Arena, wordBase unsafe.Pointer, stride uintptr, pid, baseSlot uint32, cwWords uint16, deadMask uint64) (int64, uint64) {
+	return (*State)(h).gcSweepWordAux(a, wordBase, stride, pid, baseSlot, cwWords, deadMask)
 }
 func (h *stateGCHooks) CanRunFinalizer(c *arena.Collector) bool { return (*State)(h).gcCanRunFinalizer(c) }
 func (h *stateGCHooks) RunFinalizer(c *arena.Collector, ref arena.ObjRef) bool {
@@ -556,13 +560,34 @@ func clearDeadKey(nd *hashNode) {
 	}
 }
 
+func (s *State) markSmallWhite(c *arena.Collector, ref arena.ObjRef, ptr unsafe.Pointer, hdr *arena.GCHeader) {
+	switch hdr.Kind {
+	case gcKindTable:
+		t := (*Table)(ptr)
+		if t.arrRef == arena.NullRef && t.storageRef == arena.NullRef {
+			c.MarkWorkPtr(ref, ptr, hdr)
+			return
+		}
+	case gcKindShortStr:
+		c.MarkLeafBlackPtr(hdr)
+		return
+	case gcKindClosure:
+		if (*Closure)(ptr).externalUpvalsRef() == arena.NullRef {
+			c.MarkWorkPtr(ref, ptr, hdr)
+			return
+		}
+	}
+	c.MarkKnownWhitePtr(ref, ptr, hdr)
+}
+
 func (s *State) gcTraverseTable(c *arena.Collector, t *Table) int64 {
 	a := s.arena
 	pagePtrs := a.PagePtrs()
 	if ref := t.shapeRef; ref != arena.NullRef {
 		if !ref.IsLarge() {
-			if (*arena.GCHeader)(arena.PtrInPages(pagePtrs, ref)).Mark&arena.MarkWhiteBits != 0 {
-				c.MarkRefFast(ref, pagePtrs)
+			ptr := arena.PtrInPages(pagePtrs, ref)
+			if hdr := (*arena.GCHeader)(ptr); hdr.Mark&arena.MarkWhiteBits != 0 {
+				c.MarkKnownWhitePtr(ref, ptr, hdr)
 			}
 		} else {
 			c.MarkObject(ref)
@@ -571,8 +596,9 @@ func (s *State) gcTraverseTable(c *arena.Collector, t *Table) int64 {
 	var weakK, weakV bool
 	if ref := t.metaRef; ref != arena.NullRef {
 		if !ref.IsLarge() {
-			if (*arena.GCHeader)(arena.PtrInPages(pagePtrs, ref)).Mark&arena.MarkWhiteBits != 0 {
-				c.MarkRefFast(ref, pagePtrs)
+			ptr := arena.PtrInPages(pagePtrs, ref)
+			if hdr := (*arena.GCHeader)(ptr); hdr.Mark&arena.MarkWhiteBits != 0 {
+				s.markSmallWhite(c, ref, ptr, hdr)
 			}
 		} else {
 			c.MarkObject(ref)
@@ -587,8 +613,9 @@ func (s *State) gcTraverseTable(c *arena.Collector, t *Table) int64 {
 				if arr[i].IsGCObject() {
 					ref := arr[i].Ref()
 					if !ref.IsLarge() {
-						if (*arena.GCHeader)(arena.PtrInPages(pagePtrs, ref)).Mark&arena.MarkWhiteBits != 0 {
-							c.MarkRefFast(ref, pagePtrs)
+						ptr := arena.PtrInPages(pagePtrs, ref)
+						if hdr := (*arena.GCHeader)(ptr); hdr.Mark&arena.MarkWhiteBits != 0 {
+							s.markSmallWhite(c, ref, ptr, hdr)
 						}
 					} else {
 						c.MarkObject(ref)
@@ -602,8 +629,9 @@ func (s *State) gcTraverseTable(c *arena.Collector, t *Table) int64 {
 				if slots[i].IsGCObject() {
 					ref := slots[i].Ref()
 					if !ref.IsLarge() {
-						if (*arena.GCHeader)(arena.PtrInPages(pagePtrs, ref)).Mark&arena.MarkWhiteBits != 0 {
-							c.MarkRefFast(ref, pagePtrs)
+						ptr := arena.PtrInPages(pagePtrs, ref)
+						if hdr := (*arena.GCHeader)(ptr); hdr.Mark&arena.MarkWhiteBits != 0 {
+							s.markSmallWhite(c, ref, ptr, hdr)
 						}
 					} else {
 						c.MarkObject(ref)
@@ -622,8 +650,9 @@ func (s *State) gcTraverseTable(c *arena.Collector, t *Table) int64 {
 					if nd.key.IsGCObject() {
 						ref := nd.key.Ref()
 						if !ref.IsLarge() {
-							if (*arena.GCHeader)(arena.PtrInPages(pagePtrs, ref)).Mark&arena.MarkWhiteBits != 0 {
-								c.MarkRefFast(ref, pagePtrs)
+							ptr := arena.PtrInPages(pagePtrs, ref)
+							if hdr := (*arena.GCHeader)(ptr); hdr.Mark&arena.MarkWhiteBits != 0 {
+								s.markSmallWhite(c, ref, ptr, hdr)
 							}
 						} else {
 							c.MarkObject(ref)
@@ -632,8 +661,9 @@ func (s *State) gcTraverseTable(c *arena.Collector, t *Table) int64 {
 					if nd.val.IsGCObject() {
 						ref := nd.val.Ref()
 						if !ref.IsLarge() {
-							if (*arena.GCHeader)(arena.PtrInPages(pagePtrs, ref)).Mark&arena.MarkWhiteBits != 0 {
-								c.MarkRefFast(ref, pagePtrs)
+							ptr := arena.PtrInPages(pagePtrs, ref)
+							if hdr := (*arena.GCHeader)(ptr); hdr.Mark&arena.MarkWhiteBits != 0 {
+								s.markSmallWhite(c, ref, ptr, hdr)
 							}
 						} else {
 							c.MarkObject(ref)
@@ -1226,6 +1256,133 @@ func (s *State) releaseInternalUserdataData(h arena.GoHandle) {
 	} else if bs, ok := s.goRefs.GetAs[*luaBufBoxState](h); ok && bs != nil {
 		bs.free(s)
 	}
+}
+
+func freeAuxNoLedger(a *arena.Arena, ref arena.ObjRef) int64 {
+	if live, meta := a.FreeNoLedger(ref); meta == 0 {
+		return live
+	} else {
+		a.ApplyFreed(live, meta)
+		return 0
+	}
+}
+
+func (s *State) gcFreeTableAux(a *arena.Arena, t *Table) int64 {
+	var freed int64
+	if t.arrRef != arena.NullRef {
+		freed += freeAuxNoLedger(a, t.arrRef)
+	}
+	if t.storageRef != arena.NullRef {
+		if t.hdr.Flags&tblFlagHasHash != 0 {
+			h := arena.AsSmall[tableHash](a, t.storageRef)
+			if h.nodesRef != arena.NullRef {
+				freed += freeAuxNoLedger(a, h.nodesRef)
+			}
+		}
+		freed += freeAuxNoLedger(a, t.storageRef)
+	}
+	return freed
+}
+
+func (s *State) gcFreeAuxSlow(a *arena.Arena, ptr unsafe.Pointer, hdr *arena.GCHeader) (int64, bool) {
+	switch hdr.Kind {
+	case gcKindLongStr:
+		if hdr.Flags&strFlagExternal != 0 {
+			return 0, false
+		}
+		return 0, true
+	case gcKindShape:
+		sh := (*Shape)(ptr)
+		var freed int64
+		if sh.transRef != arena.NullRef {
+			if h := arena.AsSmall[tableHash](a, sh.transRef); h.nodesRef != arena.NullRef {
+				freed += freeAuxNoLedger(a, h.nodesRef)
+			}
+			freed += freeAuxNoLedger(a, sh.transRef)
+		}
+		if sh.indexRef != arena.NullRef {
+			freed += freeAuxNoLedger(a, sh.indexRef)
+		}
+		return freed, true
+	case gcKindNative:
+		an := (*ArenaNative)(ptr)
+		if an.hdr.Flags&natFlagStaticDesc == 0 && an.goRef != arena.NullGoHandle && s.goRefs != nil {
+			return 0, false
+		}
+		var freed int64
+		if an.upvalsRef != arena.NullRef {
+			freed += freeAuxNoLedger(a, an.upvalsRef)
+		}
+		if an.upvalIDsRef != arena.NullRef {
+			freed += freeAuxNoLedger(a, an.upvalIDsRef)
+		}
+		return freed, true
+	default:
+		return 0, false
+	}
+}
+
+func (s *State) gcSweepWordAux(a *arena.Arena, wordBase unsafe.Pointer, stride uintptr, pid, baseSlot uint32, cwWords uint16, deadMask uint64) (auxFreed int64, slowMask uint64) {
+	if deadMask == ^uint64(0) {
+		for b := uint32(0); b < 64; b++ {
+			ptr := unsafe.Add(wordBase, uintptr(b)*stride)
+			hdr := (*arena.GCHeader)(ptr)
+			switch hdr.Kind {
+			case gcKindTable:
+				t := (*Table)(ptr)
+				if t.storageRef != arena.NullRef || t.arrRef != arena.NullRef {
+					auxFreed += s.gcFreeTableAux(a, t)
+				}
+			case gcKindClosure:
+				if aux := (*Closure)(ptr).externalUpvalsRef(); aux != arena.NullRef {
+					auxFreed += freeAuxNoLedger(a, aux)
+				}
+			case gcKindUpvalue:
+				if uv := (*Upvalue)(ptr); uv.ownerRef != arena.NullRef {
+					uv.unlinkOpen(a)
+				}
+			case gcKindShortStr:
+				s.intern.unlinkBucket(arena.MakePageRef(pid, uint16(baseSlot+b)*cwWords), (*LuaString)(ptr).Hash)
+			default:
+				if f, ok := s.gcFreeAuxSlow(a, ptr, hdr); ok {
+					auxFreed += f
+				} else {
+					slowMask |= uint64(1) << b
+				}
+			}
+		}
+		return auxFreed, slowMask
+	}
+	for m := deadMask; m != 0; {
+		b := uint32(bits.TrailingZeros64(m))
+		m &= m - 1
+		ptr := unsafe.Add(wordBase, uintptr(b)*stride)
+		hdr := (*arena.GCHeader)(ptr)
+		switch hdr.Kind {
+		case gcKindTable:
+			t := (*Table)(ptr)
+			if t.storageRef != arena.NullRef || t.arrRef != arena.NullRef {
+				auxFreed += s.gcFreeTableAux(a, t)
+			}
+		case gcKindClosure:
+			if aux := (*Closure)(ptr).externalUpvalsRef(); aux != arena.NullRef {
+				auxFreed += freeAuxNoLedger(a, aux)
+			}
+		case gcKindUpvalue:
+			if uv := (*Upvalue)(ptr); uv.ownerRef != arena.NullRef {
+				uv.unlinkOpen(a)
+			}
+		case gcKindShortStr:
+			s.intern.unlinkBucket(arena.MakePageRef(pid, uint16(baseSlot+b)*cwWords), (*LuaString)(ptr).Hash)
+		default:
+			if f, ok := s.gcFreeAuxSlow(a, ptr, hdr); ok {
+				auxFreed += f
+			} else {
+				slowMask |= uint64(1) << b
+			}
+		}
+	}
+	return auxFreed, slowMask
 }
 
 func (s *State) gcFreeObjectFast(a *arena.Arena, ref arena.ObjRef, ptr unsafe.Pointer, hdr *arena.GCHeader) (int64, bool) {

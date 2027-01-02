@@ -213,6 +213,7 @@ type CollectorHooks interface {
 	FreeObject(a *Arena, ref ObjRef)
 	MarkAndClassify(c *Collector, ref ObjRef, ptr unsafe.Pointer, hdr *GCHeader) bool
 	FreeObjectFast(a *Arena, ref ObjRef, ptr unsafe.Pointer, hdr *GCHeader) (liveFreed int64, handled bool)
+	SweepWordAux(a *Arena, wordBase unsafe.Pointer, stride uintptr, pid, baseSlot uint32, cwWords uint16, deadMask uint64) (auxLiveFreed int64, slowMask uint64)
 	CanRunFinalizer(c *Collector) bool
 	RunFinalizer(c *Collector, ref ObjRef) bool
 	CheckSizes(c *Collector)
@@ -304,6 +305,12 @@ func (h *callbacksHooks) FreeObjectFast(a *Arena, ref ObjRef, ptr unsafe.Pointer
 	}
 	return 0, false
 }
+func (h *callbacksHooks) SweepWordAux(a *Arena, wordBase unsafe.Pointer, stride uintptr, pid, baseSlot uint32, cwWords uint16, deadMask uint64) (int64, uint64) {
+	if h.cb.FreeObject == nil && h.cb.FreeObjectFast == nil {
+		return 0, 0
+	}
+	return 0, deadMask
+}
 func (h *callbacksHooks) CanRunFinalizer(c *Collector) bool {
 	return h.cb.CanRunFinalizer == nil || h.cb.CanRunFinalizer(c)
 }
@@ -350,8 +357,11 @@ type Collector struct {
 	finobjrold ObjRef
 
 	// Incremental sweep cursor (sweepPrev == NullRef points to list head).
-	sweepList uint8
-	sweepPrev ObjRef
+	sweepList    uint8
+	sweepPrev    ObjRef
+	sweepPageID  uint32 // next isGC page ID to sweep in [1..sweepPageEnd)
+	sweepPageEnd uint32 // snapshot of len(arena.pages) at enterSweep()
+	sweepWordIdx uint16 // next liveBits word index within sweepPageID
 
 	// Intrusive work lists, linked through WorkHeader.link.
 	gray, grayAgain          ObjRef
@@ -470,6 +480,7 @@ type CollectorSnapshot struct {
 
 // Snapshot returns the current intrusive list heads for template cloning.
 func (c *Collector) Snapshot() CollectorSnapshot {
+	c.demoteGCPagesToAllGC()
 	return CollectorSnapshot{
 		AllGC:        c.allgc,
 		FinObj:       c.finobj,
@@ -482,6 +493,7 @@ func (c *Collector) Snapshot() CollectorSnapshot {
 // Callers must invoke this only while c is quiescent in GCSPause/ModeIncremental
 // (e.g. during Template finalization).
 func (c *Collector) UnlinkAllGC(pred func(ObjRef) bool) {
+	c.demoteGCPagesToAllGC()
 	var prev ObjRef
 	a := c.arena
 	for cur := c.allgc; cur != NullRef; {
@@ -521,6 +533,9 @@ func (c *Collector) RestoreSnapshot(snap CollectorSnapshot) {
 	c.finobjsur, c.finobjold1, c.finobjrold = NullRef, NullRef, NullRef
 	c.sweepList = sweepListNone
 	c.sweepPrev = NullRef
+	c.sweepPageID = 0
+	c.sweepPageEnd = 0
+	c.sweepWordIdx = 0
 	c.clearGrayLists()
 	c.gcMarked = c.liveBytes()
 	c.gcMajorMinor = c.gcMarked
@@ -617,14 +632,27 @@ func (c *Collector) isSweepPhase() bool {
 	return c.state >= GCSSwpAllGC && c.state <= GCSSwpEnd
 }
 
+func (c *Collector) useGCPage() bool {
+	a := c.arena
+	return c.mode == ModeIncremental && a.limit == 0 && a.res == nil && (a.ledger == nil || a.ledger.limit <= 0)
+}
+
 // Alloc allocates a zeroed GC-managed object of at least size bytes in the Arena,
-// initializes its GCHeader with currentWhite and AgeNew, links it onto allgc, and records debt.
+// initializes its GCHeader with currentWhite and AgeNew, links it onto allgc (or
+// onto a segregated isGC slab page in incremental mode), and records debt.
 // Objects not handled by MarkLeaf must start with WorkHeader.
 func (c *Collector) Alloc(size int, kind uint8) (ObjRef, error) {
 	if size < int(unsafe.Sizeof(GCHeader{})) || size > MaxAllocSize {
 		return NullRef, ErrOutOfMemory
 	}
 	cls, need := SizeClassFor(size)
+	if cls != LargeClass && c.useGCPage() {
+		ref, err := c.arena.allocGCClass(cls, need, true)
+		if err != nil {
+			return NullRef, err
+		}
+		return c.initGCPageObject(ref, AsFast[GCHeader](c.arena, ref), cls, need, kind), nil
+	}
 	ref, err := c.arena.allocClass(size, cls, need, true)
 	if err != nil {
 		return NullRef, err
@@ -641,6 +669,13 @@ func (c *Collector) TryAllocActive(size int, kind uint8) ObjRef {
 		return NullRef
 	}
 	cls, need := SizeClassFor(size)
+	if cls != LargeClass && c.useGCPage() {
+		ref := c.arena.tryActiveGCSlot(cls, need, true)
+		if ref == NullRef {
+			return NullRef
+		}
+		return c.initGCPageObject(ref, AsFast[GCHeader](c.arena, ref), cls, need, kind)
+	}
 	ref := c.arena.tryActiveSlot(cls, need, true)
 	if ref == NullRef {
 		return NullRef
@@ -664,6 +699,17 @@ func (c *Collector) TryAllocActivePair(size int, kind uint8, bufSize int) (ObjRe
 	cls, need := SizeClassFor(size)
 	bcls, bneed := SizeClassFor(bufSize)
 	total := int64(need + bneed)
+	if c.mode == ModeIncremental && a.res == nil {
+		if a.gcClassAvail[cls] == 0 || a.classAvail[bcls] == 0 ||
+			a.allocBytes > math.MaxInt64-total || c.debt >= c.debtThresh-total {
+			return NullRef, NullRef
+		}
+		ref := a.allocSmallFromPage(a.gcClassAvail[cls], cls, need, true)
+		buf := a.allocSmallFromPage(a.classAvail[bcls], bcls, bneed, false)
+		l.addLiveFast(total)
+		c.initGCPageObject(ref, AsFast[GCHeader](a, ref), cls, need, kind)
+		return ref, buf
+	}
 	if a.classAvail[cls] == 0 || a.classAvail[bcls] == 0 ||
 		a.allocBytes > math.MaxInt64-total || c.debt >= c.debtThresh-total {
 		return NullRef, NullRef
@@ -706,6 +752,17 @@ func (c *Collector) LinkNewGCObject(ref ObjRef, size int, kind uint8) ObjRef {
 	return c.linkNewGCObject(ref, AsFast[GCHeader](c.arena, ref), cls, need, kind)
 }
 
+func (c *Collector) initGCPageObject(ref ObjRef, hdr *GCHeader, cls uint8, need int, kind uint8) ObjRef {
+	hdr.Kind = kind
+	hdr.Class = cls
+	hdr.Mark = (c.currentWhite & MarkWhiteBits) | (AgeNew << AgeShift)
+	hdr.Next = NullRef
+	if c.arena.ledger == nil {
+		c.AddDebt(int64(need))
+	}
+	return ref
+}
+
 func (c *Collector) linkNewGCObject(ref ObjRef, hdr *GCHeader, cls uint8, need int, kind uint8) ObjRef {
 	hdr.Kind = kind
 	hdr.Class = cls
@@ -726,16 +783,32 @@ func (c *Collector) AddMarked(bytes int64) {
 	}
 }
 
-// Fix moves the most recently allocated object (must be at the head of allgc) onto fixedgc
-// so it is never swept until FreeAll() (matching luaC_fix).
+// Fix moves the most recently allocated object onto fixedgc so it is never swept
+// until FreeAll() (matching luaC_fix).
 func (c *Collector) Fix(ref ObjRef) {
-	if ref == NullRef || c.allgc != ref {
+	if ref == NullRef {
+		return
+	}
+	if c.arena.isGCPageRef(ref) {
+		hdr := c.arena.HeaderFast(ref)
+		if hdr.IsFixed() {
+			return
+		}
+		hdr.SetGray()
+		hdr.SetAge(AgeOld)
+		hdr.SetFixed()
+		hdr.Next = c.fixedgc
+		c.fixedgc = ref
+		return
+	}
+	if c.allgc != ref {
 		return
 	}
 	hdr := c.arena.HeaderFast(ref)
 	c.allgc = hdr.Next
 	hdr.SetGray()
 	hdr.SetAge(AgeOld)
+	hdr.SetFixed()
 	hdr.Next = c.fixedgc
 	c.fixedgc = ref
 }
@@ -770,6 +843,27 @@ func (c *Collector) MarkRefFast(ref ObjRef, pagePtrs []unsafe.Pointer) bool {
 	}
 	c.reallyMarkObjectPtr(ref, ptr, hdr)
 	return true
+}
+
+// MarkKnownWhitePtr marks a resolved small white object (already verified non-large and white).
+func (c *Collector) MarkKnownWhitePtr(ref ObjRef, ptr unsafe.Pointer, hdr *GCHeader) {
+	c.reallyMarkObjectPtr(ref, ptr, hdr)
+}
+
+// MarkWorkPtr marks a resolved small white work object with zero auxiliary bytes
+// directly onto c.gray without invoking hooks.MarkAndClassify.
+func (c *Collector) MarkWorkPtr(ref ObjRef, ptr unsafe.Pointer, hdr *GCHeader) {
+	c.gcMarked += int64(classSizes[hdr.Class])
+	obj := (*WorkHeader)(ptr)
+	obj.SetGray()
+	obj.link, c.gray = c.gray, ref
+}
+
+// MarkLeafBlackPtr marks a resolved small white leaf object directly black
+// without invoking hooks.MarkAndClassify.
+func (c *Collector) MarkLeafBlackPtr(hdr *GCHeader) {
+	c.gcMarked += int64(classSizes[hdr.Class])
+	hdr.SetBlack()
 }
 
 func (c *Collector) work(ref ObjRef) *WorkHeader {
@@ -910,7 +1004,7 @@ func (c *Collector) RegisterFinalizer(ref ObjRef) {
 		return
 	}
 	hdr := c.arena.HeaderFast(ref)
-	if hdr.IsFinalized() {
+	if hdr.IsFinalized() || hdr.IsFixed() {
 		return
 	}
 	if c.isSweepPhase() {
@@ -918,6 +1012,12 @@ func (c *Collector) RegisterFinalizer(ref ObjRef) {
 		hdr.SetAge(AgeNew)
 	} else {
 		c.correctAllGCPointers(ref, hdr.Next)
+	}
+	if c.arena.isGCPageRef(ref) {
+		hdr.Next = c.finobj
+		c.finobj = ref
+		hdr.SetFinalized()
+		return
 	}
 
 	// Unlink ref from allgc.
@@ -1250,10 +1350,295 @@ func (c *Collector) sweepToLive(listID uint8) {
 
 func (c *Collector) enterSweep() {
 	c.state = GCSSwpAllGC
-	c.sweepToLive(sweepListAllGC)
+	if c.arena.gcPages > 0 {
+		c.sweepPageID = 1
+		c.sweepPageEnd = uint32(len(c.arena.pages))
+		c.sweepWordIdx = 0
+		c.sweepList = sweepListNone
+		c.sweepPrev = NullRef
+		return
+	}
+	c.sweepPageID = 0
+	c.sweepPageEnd = 0
+	c.sweepWordIdx = 0
+	if c.allgc != NullRef {
+		c.sweepToLive(sweepListAllGC)
+	} else {
+		c.sweepList = sweepListNone
+		c.sweepPrev = NullRef
+	}
+}
+
+const _ = uint(64 - ((PageSize/16 + 63) / 64))
+
+// sweepGCPagesStep linearly sweeps up to limit live/dead slots across dedicated
+// isGC slab pages, batching auxiliary cleanup per 64-slot bitmap word, deferring
+// free-list linking so all-dead pages reclaim with zero slot writes, and batching
+// ledger updates across pages.
+func (c *Collector) sweepGCPagesStep(limit int) (scanned int, done bool) {
+	ow := c.OtherWhite()
+	cw := c.currentWhite
+	a := c.arena
+	hooks := c.hooks
+	l := a.ledger
+	var batchLive int64
+	var pageFastMasks [64]uint64
+	pid := c.sweepPageID
+	end := c.sweepPageEnd
+	if int(end) > len(a.pages) {
+		end = uint32(len(a.pages))
+	}
+	wordIdx := c.sweepWordIdx
+	for pid < end && scanned < limit {
+		meta := &a.pageMeta[pid]
+		if !meta.active || !meta.isGC || meta.liveCount == 0 {
+			pid++
+			wordIdx = 0
+			continue
+		}
+		base := a.pagePtrs[pid]
+		cls := meta.class
+		cwWords := classWords[cls]
+		stride := uintptr(cwWords) << AlignShift
+		slotSize := int64(cwWords) << AlignShift
+		bitsSlice := meta.liveBits
+		nWords := len(bitsSlice)
+		var pageFreed uint16
+		firstFast := nWords
+		lastFast := -1
+		pageReclaimed := false
+		for int(wordIdx) < nWords && scanned < limit {
+			w := bitsSlice[wordIdx]
+			if w == 0 {
+				wordIdx++
+				continue
+			}
+			origW := w
+			var deadMask uint64
+			baseSlot := uint32(wordIdx) << 6
+			wordBase := unsafe.Add(base, uintptr(baseSlot)*stride)
+			if w == ^uint64(0) {
+				for b := uint32(0); b < 64; b++ {
+					curPtr := unsafe.Add(wordBase, uintptr(b)*stride)
+					hdr := (*GCHeader)(curPtr)
+					m := hdr.Mark
+					if m&(MarkFinalized|MarkFixed) == 0 {
+						scanned++
+						if m&ow != 0 {
+							deadMask |= uint64(1) << b
+						} else if m != cw {
+							hdr.Mark = (m &^ (MarkColorMask | AgeMask)) | cw
+						}
+					}
+				}
+			} else {
+				for w != 0 {
+					b := uint32(bits.TrailingZeros64(w))
+					w &= w - 1
+					curPtr := unsafe.Add(wordBase, uintptr(b)*stride)
+					hdr := (*GCHeader)(curPtr)
+					m := hdr.Mark
+					if m&(MarkFinalized|MarkFixed) != 0 {
+						continue
+					}
+					scanned++
+					if m&ow != 0 {
+						deadMask |= uint64(1) << b
+					} else if m != cw {
+						hdr.Mark = (m &^ (MarkColorMask | AgeMask)) | cw
+					}
+				}
+			}
+			if deadMask != 0 {
+				var slowMask uint64
+				if hooks != nil {
+					auxFreed, sm := hooks.SweepWordAux(a, wordBase, stride, pid, baseSlot, cwWords, deadMask)
+					batchLive += auxFreed
+					slowMask = sm
+				}
+				fastDead := deadMask &^ slowMask
+				if fastDead != 0 {
+					bitsSlice[wordIdx] = origW &^ fastDead
+					pageFreed += uint16(bits.OnesCount64(fastDead))
+					wi := int(wordIdx)
+					if firstFast > wi {
+						firstFast = wi
+					}
+					for k := lastFast + 1; k < wi; k++ {
+						pageFastMasks[k] = 0
+					}
+					pageFastMasks[wi] = fastDead
+					lastFast = wi
+				}
+				if slowMask != 0 {
+					if pageFreed > 0 {
+						freedBytes := int64(pageFreed) * slotSize
+						meta.liveCount -= pageFreed
+						a.allocBytes -= freedBytes
+						a.liveObjects -= int64(pageFreed)
+						batchLive += freedBytes
+						freeHead := meta.freeHead
+						for wi := firstFast; wi <= lastFast; wi++ {
+							fm := pageFastMasks[wi]
+							if fm == 0 {
+								continue
+							}
+							bs := uint32(wi) << 6
+							wb := unsafe.Add(base, uintptr(bs)*stride)
+							for fm != 0 {
+								b := uint32(bits.TrailingZeros64(fm))
+								fm &= fm - 1
+								curRef := makePageRef(pid, uint16(bs+b)*cwWords)
+								*(*ObjRef)(unsafe.Add(wb, uintptr(b)*stride)) = freeHead
+								freeHead = curRef
+							}
+						}
+						meta.freeHead = freeHead
+						if !meta.inAvail {
+							a.linkAvail(pid)
+						}
+						pageFreed = 0
+						firstFast = nWords
+						lastFast = -1
+					}
+					if batchLive > 0 && l != nil {
+						l.subLiveFast(batchLive)
+						batchLive = 0
+					}
+					for slowMask != 0 {
+						b := uint32(bits.TrailingZeros64(slowMask))
+						slowMask &= slowMask - 1
+						curRef := makePageRef(pid, uint16(baseSlot+b)*cwWords)
+						c.freeObj(curRef)
+						if !meta.active || !meta.isGC {
+							pageReclaimed = true
+							break
+						}
+					}
+					if pageReclaimed {
+						break
+					}
+				}
+			}
+			wordIdx++
+		}
+		if pageReclaimed {
+			pid++
+			wordIdx = 0
+			continue
+		}
+		if pageFreed > 0 {
+			freedBytes := int64(pageFreed) * slotSize
+			meta.liveCount -= pageFreed
+			a.allocBytes -= freedBytes
+			a.liveObjects -= int64(pageFreed)
+			batchLive += freedBytes
+			if meta.liveCount == 0 {
+				if batchLive > 0 && l != nil {
+					l.subLiveFast(batchLive)
+					batchLive = 0
+				}
+				metaFreed := a.reclaimEmptyPage(pid, meta)
+				if metaFreed != 0 && l != nil {
+					l.applyDelta(0, -metaFreed, true)
+				}
+				pid++
+				wordIdx = 0
+				continue
+			}
+			freeHead := meta.freeHead
+			for wi := firstFast; wi <= lastFast; wi++ {
+				fm := pageFastMasks[wi]
+				if fm == 0 {
+					continue
+				}
+				bs := uint32(wi) << 6
+				wb := unsafe.Add(base, uintptr(bs)*stride)
+				for fm != 0 {
+					b := uint32(bits.TrailingZeros64(fm))
+					fm &= fm - 1
+					curRef := makePageRef(pid, uint16(bs+b)*cwWords)
+					*(*ObjRef)(unsafe.Add(wb, uintptr(b)*stride)) = freeHead
+					freeHead = curRef
+				}
+			}
+			meta.freeHead = freeHead
+			if !meta.inAvail {
+				a.linkAvail(pid)
+			}
+		}
+		if int(wordIdx) >= nWords {
+			pid++
+			wordIdx = 0
+		}
+	}
+	if batchLive > 0 && l != nil {
+		l.subLiveFast(batchLive)
+	}
+	c.sweepPageID = pid
+	c.sweepWordIdx = wordIdx
+	return scanned, pid >= end
+}
+
+func (c *Collector) demoteGCPagesToAllGC() {
+	a := c.arena
+	for pid := uint32(1); int(pid) < len(a.pages); pid++ {
+		meta := &a.pageMeta[pid]
+		if !meta.active || !meta.isGC {
+			continue
+		}
+		wasAvail := meta.inAvail
+		if wasAvail {
+			a.unlinkAvail(pid)
+		}
+		meta.isGC = false
+		if wasAvail {
+			a.linkAvail(pid)
+		}
+		base := a.pagePtrs[pid]
+		cwWords := classWords[meta.class]
+		stride := uintptr(cwWords) << AlignShift
+		for wi, w := range meta.liveBits {
+			if w == 0 {
+				continue
+			}
+			baseSlot := uint32(wi) << 6
+			wordBase := unsafe.Add(base, uintptr(baseSlot)*stride)
+			for w != 0 {
+				b := uint32(bits.TrailingZeros64(w))
+				w &^= uint64(1) << b
+				hdr := (*GCHeader)(unsafe.Add(wordBase, uintptr(b)*stride))
+				if hdr.Mark&(MarkFinalized|MarkFixed) != 0 {
+					continue
+				}
+				ref := makePageRef(pid, uint16(baseSlot+b)*cwWords)
+				hdr.Next = c.allgc
+				c.allgc = ref
+			}
+		}
+	}
+	a.gcPages = 0
+	c.sweepPageID = 0
+	c.sweepPageEnd = 0
+	c.sweepWordIdx = 0
 }
 
 func (c *Collector) sweepStep(nextState GCState, nextList uint8, fast bool) {
+	if c.state == GCSSwpAllGC && c.sweepPageID < c.sweepPageEnd {
+		limit := gcSweepMax
+		if fast {
+			limit = math.MaxInt
+		}
+		if _, done := c.sweepGCPagesStep(limit); !done {
+			return
+		}
+		if c.allgc != NullRef {
+			c.sweepToLive(sweepListAllGC)
+			if !fast && c.sweepList != sweepListNone {
+				return
+			}
+		}
+	}
 	if c.sweepList != sweepListNone {
 		limit := gcSweepMax
 		if fast {
@@ -1279,9 +1664,13 @@ func (c *Collector) popFinalizer() ObjRef {
 	ref := c.tobefnz
 	hdr := c.arena.HeaderFast(ref)
 	c.tobefnz = hdr.Next
-	hdr.Next = c.allgc
-	c.allgc = ref
 	hdr.ClearFinalized()
+	if c.arena.isGCPageRef(ref) {
+		hdr.Next = NullRef
+	} else {
+		hdr.Next = c.allgc
+		c.allgc = ref
+	}
 	if c.isSweepPhase() {
 		hdr.SetWhite(c.currentWhite)
 		hdr.SetAge(AgeNew)
@@ -1666,6 +2055,68 @@ func (c *Collector) incStep(stepSize int64) bool {
 	work2Do := ApplyGCParam(c.params[ParamStepMul], stepSize/8)
 	fast := work2Do == 0
 	for {
+		if c.state == GCSPropagate && !fast && c.mode == ModeIncremental {
+			hooks := c.hooks
+			pagePtrs := c.arena.pagePtrs
+			for c.gray != NullRef && work2Do > 0 {
+				ref := c.gray
+				var hdr *WorkHeader
+				if !ref.IsLarge() {
+					hdr = (*WorkHeader)(PtrInPages(pagePtrs, ref))
+				} else {
+					hdr = c.work(ref)
+				}
+				c.gray = hdr.link
+				hdr.SetBlack()
+				var w int64 = 1
+				if hooks != nil {
+					if tw := hooks.Traverse(c, ref, hdr); tw > 0 {
+						w = tw
+					}
+				}
+				if hdr.Mark&AgeMask != 0 {
+					c.finishTraversal(ref, hdr)
+				}
+				work2Do -= w
+			}
+			if c.gray == NullRef {
+				c.state = GCSEnterAtomic
+				work2Do--
+			}
+			if work2Do <= 0 {
+				break
+			}
+			continue
+		}
+		if c.state == GCSSwpAllGC && c.sweepPageID < c.sweepPageEnd {
+			budget := int(work2Do)
+			if fast {
+				budget = math.MaxInt
+			} else if budget < gcSweepMax {
+				budget = gcSweepMax
+			}
+			scanned, done := c.sweepGCPagesStep(budget)
+			if done {
+				if c.allgc != NullRef {
+					c.sweepToLive(sweepListAllGC)
+				}
+				if c.sweepList == sweepListNone {
+					c.state = GCSSwpFinObj
+					c.sweepList = sweepListFinObj
+					c.sweepPrev = NullRef
+				}
+			}
+			if !fast {
+				if scanned < gcSweepMax {
+					scanned = gcSweepMax
+				}
+				work2Do -= int64(scanned)
+				if work2Do <= 0 {
+					break
+				}
+			}
+			continue
+		}
 		stres := c.singleStep(fast, nil)
 		if stres == stepResAborted {
 			return true
@@ -1702,6 +2153,7 @@ func (c *Collector) enterGen(markExtra func(*Collector)) {
 		return
 	}
 	c.atomic(markExtra)
+	c.demoteGCPagesToAllGC()
 	if c.atomic2Gen() {
 		return
 	}
@@ -1926,6 +2378,24 @@ func (c *Collector) FreeAll() {
 	freeList(&c.finobj)
 	freeList(&c.tobefnz)
 	freeList(&c.fixedgc)
+	for pid := uint32(1); int(pid) < len(a.pages); pid++ {
+		meta := &a.pageMeta[pid]
+		if !meta.active || !meta.isGC {
+			continue
+		}
+		cwWords := classWords[meta.class]
+		for wi := 0; wi < len(meta.liveBits) && meta.active; wi++ {
+			for meta.active {
+				w := meta.liveBits[wi]
+				if w == 0 {
+					break
+				}
+				b := uint32(bits.TrailingZeros64(w))
+				ref := makePageRef(pid, uint16((uint32(wi)<<6)+b)*cwWords)
+				c.freeObj(ref)
+			}
+		}
+	}
 	if savedLedger != nil {
 		a.ledger = savedLedger
 		savedLedger.applyDelta(a.allocBytes-beforeLive, a.MetadataBytes()-beforeMeta, false)
@@ -1933,5 +2403,8 @@ func (c *Collector) FreeAll() {
 	c.clearGrayLists()
 	c.sweepList = sweepListNone
 	c.sweepPrev = NullRef
+	c.sweepPageID = 0
+	c.sweepPageEnd = 0
+	c.sweepWordIdx = 0
 	c.freedAll = true
 }
