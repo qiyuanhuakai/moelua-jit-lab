@@ -171,7 +171,7 @@ local function target(n)
 	end
 	return col[n]
 end
-target(40)
+target(55)
 return target`)
 	if jfCold == nil || jfCold.tier != 1 {
 		t.Fatalf("expected cold floor setup function to stay Tier-1, got tier=%d", func() uint8 {
@@ -207,5 +207,75 @@ return target`)
 	}
 	if bpHot.nativeCallHits != 0 {
 		t.Fatalf("expected nativeCallHits reset to 0 after Tier-2 publish, got %d", bpHot.nativeCallHits)
+	}
+}
+
+// TestJITOSRMemLimitNoCompileStorm verifies that when compileJITNow declines due to
+// SetMemoryLimit, the OSR backward-edge counter resets (backing off by jitLoopOSRThreshold
+// trips instead of re-entering compileJITNow on every subsequent loop iteration), and
+// recovers cleanly once memory headroom returns.
+func TestJITOSRMemLimitNoCompileStorm(t *testing.T) {
+	s := NewTestState()
+	s.SetJITEnabled(true)
+	defer s.Close()
+
+	p, err := compiler.Compile("@osr_memlimit", `
+function target(n)
+	local sum = 0
+	for i = 1, n do
+		sum = sum + i
+	end
+	return sum
+end
+return target`)
+	if err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+	cl, err := s.Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	res, err := s.Call(ClosureValue(cl))
+	if err != nil || len(res) != 1 || !res[0].IsClosure() {
+		t.Fatalf("load target failed: res=%v err=%v", res, err)
+	}
+	targetVal := res[0]
+	bp := s.boundProtoOf(s.asClosure(targetVal))
+	if !s.jit.ensureIdx(s, bp.protoIdx) {
+		t.Fatalf("ensureIdx failed")
+	}
+	s.CollectFull()
+
+	// Set a tight memory limit that cannot fit jitFuncStructBytes so compileJITNow returns nil.
+	s.SetMemoryLimit(s.MemoryUsage() + jitFuncStructBytes - 1)
+
+	// 49 iterations = 48 backward edges = exactly 1 jitLoopOSRThreshold trigger + backoff reset to 0.
+	out, err := s.Call(targetVal, IntValue(jitLoopOSRThreshold+1))
+	if err != nil {
+		t.Fatalf("Call under tight memLimit failed: %v", err)
+	}
+	want49 := int64((jitLoopOSRThreshold + 1) * (jitLoopOSRThreshold + 2) / 2)
+	if len(out) != 1 || !out[0].IsInt() || out[0].Int() != want49 {
+		t.Fatalf("got %v, want %d", out, want49)
+	}
+	if s.jit.entries[bp.protoIdx] != jitEntryCold || s.jit.funcs[bp.protoIdx] != nil {
+		t.Fatalf("expected proto to remain cold under tight memLimit, entry=%#x func=%v",
+			s.jit.entries[bp.protoIdx], s.jit.funcs[bp.protoIdx] != nil)
+	}
+	if trips := s.jit.hotness[bp.protoIdx] >> 4; trips != 0 {
+		t.Fatalf("expected OSR trips to reset to 0 after memLimit backoff, got %d", trips)
+	}
+
+	// Lift the memory limit and verify the loop subsequently OSR-compiles and returns exact sum.
+	s.SetMemoryLimit(0)
+	out2, err := s.Call(targetVal, IntValue(200))
+	if err != nil {
+		t.Fatalf("Call after lifting memLimit failed: %v", err)
+	}
+	if len(out2) != 1 || !out2[0].IsInt() || out2[0].Int() != 20100 {
+		t.Fatalf("got %v, want 20100", out2)
+	}
+	if s.jit.funcs[bp.protoIdx] == nil {
+		t.Fatalf("expected proto to OSR-compile after lifting memLimit")
 	}
 }

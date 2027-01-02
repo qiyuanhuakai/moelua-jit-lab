@@ -33,9 +33,11 @@ func protoHasLoop(p *bytecode.Proto) bool {
 }
 
 // getOrCompileJIT returns the compiled jitFunc for bp if already compiled or once
-// its hotness threshold is reached. Returns nil while the function remains cold or
-// if compilation fails/is skipped (including memory-limit pressure).
-func (j *jitState) getOrCompileJIT(s *State, bp *boundProto) *jitFunc {
+// its entry call threshold is reached. Only fresh function entries (pc == 0) increment
+// the entry call counter so returning from a callee into a one-shot module initializer
+// never falsely triggers compilation; looping protos OSR-compile via compileJITNow once
+// their interpreted backward edges reach jitLoopOSRThreshold.
+func (j *jitState) getOrCompileJIT(s *State, cl *Closure, bp *boundProto, regs *[256]Value, pc int) *jitFunc {
 	idx := bp.protoIdx
 	if !j.ensureIdx(s, idx) {
 		return nil
@@ -49,20 +51,113 @@ func (j *jitState) getOrCompileJIT(s *State, bp *boundProto) *jitFunc {
 	if j.entries[idx] == jitEntrySkip {
 		return nil
 	}
-	h := j.hotness[idx] + 1
-	j.hotness[idx] = h
-	if h < jitCompileThreshold && !protoHasLoop(bp.proto) {
+	if pc != 0 {
+		return nil
+	}
+	h := j.hotness[idx]
+	calls := h & 0x0F
+	if calls < 15 {
+		calls++
+		h = (h &^ 0x0F) | calls
+		j.hotness[idx] = h
+	}
+	if calls < jitCompileThreshold {
+		// In diagnostic trace/dry-run mode, compile looping protos on first entry
+		// so telemetry captures small unit-test loops.
+		if (j.effectiveAlgFlags()&(ir.AlgDryRun|ir.AlgTrace) == 0) || !protoHasLoop(bp.proto) {
+			return nil
+		}
+	}
+	jf := j.compileJITNow(s, cl, bp, regs)
+	if jf == nil && j.entries[idx] == jitEntryCold {
+		j.hotness[idx] = h &^ 0x0F
+	}
+	return jf
+}
+
+// hasEmptyTableReg reports whether any live register in regs holds a freshly-allocated
+// completely empty table ({} with no array, slots, or hash entries yet). Deferring
+// mid-loop OSR briefly when an output table has not yet received its first write lets
+// the outer loop initialize its arrKind before Direct Tier-2 compilation.
+func (s *State) hasEmptyTableReg(bp *boundProto, regs *[256]Value) bool {
+	if s == nil || bp == nil || regs == nil {
+		return false
+	}
+	n := min(int(bp.maxStack), len(regs))
+	for r := range n {
+		if regs[r].IsTable() {
+			if t := s.asTable(regs[r]); t != nil && t.arrKind == arrEmpty && t.slotsLen == 0 && !t.hasHash() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// compileJITNow compiles bp immediately (called on entry hotness or mid-loop OSR).
+// When live interpreter feedback is already warmed and yields Tier-2 optimizations,
+// it compiles directly to Tier-2 on the first compile, avoiding Tier-1 -> Tier-2 double
+// compilation and redundant IR optimization.
+func (j *jitState) compileJITNow(s *State, cl *Closure, bp *boundProto, regs *[256]Value) *jitFunc {
+	idx := bp.protoIdx
+	if !j.ensureIdx(s, idx) {
+		return nil
+	}
+	if f := j.funcs[idx]; f != nil {
+		if f.proto == bp.proto {
+			return f
+		}
+		j.invalidateProto(s, idx)
+	}
+	if j.entries[idx] == jitEntrySkip {
 		return nil
 	}
 	if s != nil && s.memLimit > 0 && !s.mem.CanFit(jitFuncStructBytes) {
 		return nil
 	}
-	f, err := getOrCompileSharedTier1(bp, !j.disableSIMD, j.effectiveAlgFlags(), j.algSink())
+
+	algFlags := j.effectiveAlgFlags()
+	algSink := j.algSink()
+	var noEffectSig uint64
+	hasNoEffectSig := false
+	hasLoopFlag := uint8(0)
+	if s != nil && bp.proto != nil && len(bp.proto.Code) > 0 && cl != nil && regs != nil &&
+		algSink == nil && algFlags&(ir.AlgDryRun|ir.AlgTrace) == 0 && protoNeedsFeedback(bp.proto) &&
+		!hasUnwarmedEligibleLoopIC(bp) {
+		if protoHasLoop(bp.proto) {
+			hasLoopFlag = 2
+		} else {
+			hasLoopFlag = 1
+		}
+		pcTableBytes := int64(len(bp.proto.Code)) * int64(unsafe.Sizeof(uintptr(0)))
+		minDirect := jitFuncStructBytes + jitCodeStructBytes + pcTableBytes + int64(execmem.RoundUpPage(1))
+		if s.memLimit == 0 || s.mem.CanFit(minDirect) {
+			fb := collectJITFeedback(s, cl, bp, regs, !j.disableSIMD)
+			hasEffect, hasOptLoops, _ := tier2HasEffectWithLoop(bp, fb, algFlags, hasLoopFlag != 1)
+			if hasEffect {
+				if f2 := s.compileAndInstallTier2(bp, fb, hasOptLoops, nil); f2 != nil {
+					f2.hasLoopFlag = hasLoopFlag
+					j.hotness[idx] = 0
+					return f2
+				}
+			} else {
+				noEffectSig = feedbackQuickSig(s, cl, bp, regs, algFlags)
+				hasNoEffectSig = true
+			}
+		}
+	}
+
+	f, err := getOrCompileSharedTier1(bp, !j.disableSIMD, algFlags, algSink)
 	if err != nil || f == nil || len(f.pcEntries) == 0 {
 		j.entries[idx] = jitEntrySkip
 		return nil
 	}
 	f.tier = 1
+	f.hasLoopFlag = hasLoopFlag
+	if hasNoEffectSig {
+		f.lastNoEffectSig = noEffectSig
+		f.hasNoEffectSig = true
+	}
 	owned := f.ownedBytes()
 	if s != nil && s.memLimit > 0 && !s.mem.CanFit(owned) {
 		f.free()
@@ -87,6 +182,7 @@ func (j *jitState) getOrCompileJIT(s *State, bp *boundProto) *jitFunc {
 	j.funcs[idx] = f
 	j.entries[idx] = f.pcEntries[0]
 	j.pcTables[idx] = uintptr(unsafe.Pointer(&f.pcEntries[0]))
+	j.hotness[idx] = 0
 	j.adjustMeta(s, owned)
 	return f
 }
@@ -190,6 +286,27 @@ func (s *State) maybeUpgradeTier2(cl *Closure, bp *boundProto, regs *[256]Value)
 		old.tier2Recompiles++
 		return old
 	}
+	if f2 := s.compileAndInstallTier2(bp, fb, hasOptLoops, old); f2 != nil {
+		return f2
+	}
+	if isRecompile {
+		old.tier2Recompiles = 2
+	} else {
+		old.hasFeedbackQ = false // avoid retrying while preserving Tier-1 ownership accounting
+	}
+	return old
+}
+
+// compileAndInstallTier2 compiles bp with Tier-2 feedback fb, accounts its exclusive
+// memory and GC dependencies, and installs it into s.jit (replacing old if non-nil).
+func (s *State) compileAndInstallTier2(bp *boundProto, fb *ir.Feedback, hasOptLoops bool, old *jitFunc) *jitFunc {
+	j := s.jit
+	idx := bp.protoIdx
+	isRecompile := old != nil && old.tier >= 2
+	pcTableBytes := int64(len(bp.proto.Code)) * int64(unsafe.Sizeof(uintptr(0)))
+	baseOwn := jitFuncStructBytes + jitCodeStructBytes + pcTableBytes
+	oldOwn := old.ownedBytes()
+
 	var depArrs [4]arrKindDep
 	var depArrCount uint8
 	if hasOptLoops && (len(fb.ArrKinds) > 0 || len(fb.UpvalArrs) > 0 || len(fb.EmptyArrSlots) > 0) {
@@ -321,12 +438,7 @@ func (s *State) maybeUpgradeTier2(cl *Closure, bp *boundProto, regs *[256]Value)
 	if s.memLimit > 0 {
 		minDelta := baseOwn + int64(execmem.RoundUpPage(1)) + depBytes - oldOwn
 		if minDelta > 0 && !s.mem.CanFit(minDelta) {
-			if isRecompile {
-				old.tier2Recompiles = 2
-			} else {
-				old.hasFeedbackQ = false
-			}
-			return old
+			return nil
 		}
 		canPublish = func(regionBytes int64) bool {
 			delta := baseOwn + regionBytes + depBytes - oldOwn
@@ -335,12 +447,7 @@ func (s *State) maybeUpgradeTier2(cl *Closure, bp *boundProto, regs *[256]Value)
 	}
 	f2, err := compileBaselineNativeWithBudget(bp, fb, canPublish)
 	if err != nil || f2 == nil || len(f2.pcEntries) == 0 {
-		if isRecompile {
-			old.tier2Recompiles = 2
-		} else {
-			old.hasFeedbackQ = false // avoid retrying while preserving Tier-1 ownership accounting
-		}
-		return old
+		return nil
 	}
 	f2.tier = 2
 	f2.depShapes = depShapes
@@ -365,38 +472,23 @@ func (s *State) maybeUpgradeTier2(cl *Closure, bp *boundProto, regs *[256]Value)
 	netDelta := f2.ownedBytes() - oldOwn
 	if s.memLimit > 0 && netDelta > 0 && !s.mem.CanFit(netDelta) {
 		f2.free()
-		if isRecompile {
-			old.tier2Recompiles = 2
-		} else {
-			old.hasFeedbackQ = false
-		}
-		return old
+		return nil
 	}
 	if f2.code != nil && f2.code.usesExtraHelpers {
 		if _, ok := getJITExtraHelpers(); !ok {
 			f2.free()
-			if isRecompile {
-				old.tier2Recompiles = 2
-			} else {
-				old.hasFeedbackQ = false
-			}
-			return old
+			return nil
 		}
 		j.hasExtraHelpers = true
 	}
 	if f2.code != nil && f2.code.usesClosureHelper {
 		if _, ok := getJITClosureHelpers(); !ok {
 			f2.free()
-			if isRecompile {
-				old.tier2Recompiles = 2
-			} else {
-				old.hasFeedbackQ = false
-			}
-			return old
+			return nil
 		}
 		j.hasClosureHelpers = true
 	}
-	if old.hasDeps() && j.tier2DepCount > 0 {
+	if old != nil && old.hasDeps() && j.tier2DepCount > 0 {
 		j.tier2DepCount--
 	}
 	if f2.hasDeps() {
@@ -406,7 +498,9 @@ func (s *State) maybeUpgradeTier2(cl *Closure, bp *boundProto, regs *[256]Value)
 	j.entries[idx] = f2.pcEntries[0]
 	j.pcTables[idx] = uintptr(unsafe.Pointer(&f2.pcEntries[0]))
 	j.adjustMeta(s, netDelta)
-	old.free()
+	if old != nil {
+		old.free()
+	}
 	return f2
 }
 
@@ -525,7 +619,7 @@ reloadFrame:
 			goto reloadFrame
 		}
 	}
-	jf = s.jit.getOrCompileJIT(s, ev.bp)
+	jf = s.jit.getOrCompileJIT(s, ev.cl, ev.bp, regs, pc)
 	if jf != nil && jf.tier == 1 && jf.hasFeedbackQ {
 		idx := ev.bp.protoIdx
 		s.jit.hotness[idx]++
@@ -571,6 +665,25 @@ reloadFrame:
 			ev.frames = th.framesSlice(s.arena)
 			ev.stack = th.stackSlice(s.arena)
 			regs = windowIn(ev.stack, ev.base)
+			if nextPC <= ipc {
+				idx := ev.bp.protoIdx
+				if int(idx) < len(s.jit.hotness) && s.jit.entries[idx] == jitEntryCold {
+					h := s.jit.hotness[idx]
+					trips := (h >> 4) + 1
+					if trips >= jitLoopOSRThreshold {
+						if trips < 256 && s.hasEmptyTableReg(ev.bp, regs) {
+							s.jit.hotness[idx] = (h & 0x0F) | (trips << 4)
+						} else {
+							jf = s.jit.compileJITNow(s, ev.cl, ev.bp, regs)
+							if jf == nil && s.jit.entries[idx] == jitEntryCold {
+								s.jit.hotness[idx] = h & 0x0F
+							}
+						}
+					} else {
+						s.jit.hotness[idx] = (h & 0x0F) | (trips << 4)
+					}
+				}
+			}
 			continue
 		}
 
@@ -1062,7 +1175,7 @@ reloadFrame:
 		ev.stack = th.stackSlice(s.arena)
 		regs = windowIn(ev.stack, ev.base)
 		if jf == nil || jf.proto != ev.bp.proto {
-			jf = s.jit.getOrCompileJIT(s, ev.bp)
+			jf = s.jit.getOrCompileJIT(s, ev.cl, ev.bp, regs, pc)
 		}
 	}
 }
@@ -1486,7 +1599,7 @@ func (s *State) callSortCompJIT(th *Thread, c *sortJITCache, fn, a, b Value) (bo
 		if bp == nil || bp.isVararg {
 			return false, false, nil
 		}
-		jf := s.jit.getOrCompileJIT(s, bp)
+		jf := s.jit.getOrCompileJIT(s, cl, bp, nil, 0)
 		if jf == nil || len(jf.pcEntries) == 0 {
 			return false, false, nil
 		}

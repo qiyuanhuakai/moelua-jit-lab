@@ -21,9 +21,12 @@ const (
 	jitEntryCold uintptr = 0
 	// jitEntrySkip marks a protoIdx that could not be compiled and should stay interpreted.
 	jitEntrySkip uintptr = 1
-	// jitCompileThreshold is the call count before compiling loop-free functions.
-	// Functions containing backward branches or numeric/generic loops compile on first entry.
+	// jitCompileThreshold is the call count before compiling a function on entry.
 	jitCompileThreshold = 4
+	// jitLoopOSRThreshold is the interpreted backward-edge count before triggering
+	// mid-loop OSR compilation (warming Shape ICs and table array kinds first so
+	// hot loops compile directly to Tier-2 while cold one-shot init protos stay interpreted).
+	jitLoopOSRThreshold = 48
 )
 
 var (
