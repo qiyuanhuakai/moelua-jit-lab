@@ -401,13 +401,14 @@ func TestARM64NonLeafHelpersPreserveLR(t *testing.T) {
 	}
 
 	wantBLR := map[string]int{
-		"emitTblSetOOBHelper":     5,
-		"emitCallSetMetaHelper":   1,
-		"emitGetFieldDictHelper":  0,
-		"emitNewTblSmallHelper":   0,
-		"emitNewTblBufHelper":     0,
-		"emitFindOpenUpvalHelper": 0,
-		"emitAllocClosureHelper":  0,
+		"emitTblSetOOBHelper":       5,
+		"emitCallSetMetaHelper":     1,
+		"emitGetFieldDictHelper":    0,
+		"emitNewTblSmallHelper":     0,
+		"emitNewTblBufHelper":       0,
+		"emitFindOpenUpvalHelper":   0,
+		"emitAllocClosureHelper":    0,
+		"emitMaterializeFastRecBody": 0,
 	}
 	for name, want := range wantBLR {
 		got, ok := retHelpers[name]

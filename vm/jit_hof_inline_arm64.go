@@ -19,6 +19,11 @@ func (c *a64Baseline) emitHOFCall(ipc int, w bytecode.Instruction, hof *ir.HOFCa
 	lMiss := c.a.NewLabel()
 	lEmpty := c.a.NewLabel()
 
+	if c.hasSelfCall {
+		c.a.LDR(arm64.X4, a64Ctx, jitCtxFastRecDepth)
+		c.a.CBNZ(arm64.X4, lMiss)
+	}
+
 	// If OP_TAILCALL had K=1, ensure no TBC var or open upval lives in this frame (>= base).
 	if hof.IsTail && hof.CloseUpvals {
 		lNoClose := c.a.NewLabel()

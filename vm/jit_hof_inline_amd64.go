@@ -22,6 +22,11 @@ func (c *x64Baseline) emitHOFCall(ipc int, w bytecode.Instruction, hof *ir.HOFCa
 	lMiss := c.a.NewLabel()
 	lEmpty := c.a.NewLabel()
 
+	if c.hasSelfCall {
+		c.a.CMPQMemImm(amd64.BaseDisp(x64Ctx, jitCtxFastRecDepth), 0)
+		c.a.JCC(amd64.NE, lMiss)
+	}
+
 	// If OP_TAILCALL had K=1 (close upvals/TBC on return), ensure no TBC var or open upval
 	// currently lives in this frame (>= base); our elided OP_CLOSURE never creates one.
 	if hof.IsTail && hof.CloseUpvals {

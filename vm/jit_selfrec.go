@@ -4,6 +4,7 @@ package vm
 
 import (
 	"github.com/yuchanns/moelua/bytecode"
+	"github.com/yuchanns/moelua/internal/jit/ir"
 )
 
 type selfRecCombine uint8
@@ -606,4 +607,66 @@ func analyzePureBinRec2(bp *boundProto) *pureBinRec2Plan {
 		call1Reg:     fn1,
 		call2Reg:     fn2,
 	}
+}
+
+// canUseFastSelfRec reports whether bp is a clean candidate for hardware-CALL
+// shadow-stack self-recursion: small non-vararg proto with no OP_CLOSURE, at least
+// one fixed OP_CALL matching bp.numParams (not already an inlined leaf), and at most
+// one distinct non-inlined OP_SELF method key (avoiding push/materialize thrash in
+// functions that alternate self-recursion with non-inlined helper method calls).
+func canUseFastSelfRec(bp *boundProto, baseCallSelf map[int]*ir.SelfCall) bool {
+	if bp == nil || bp.proto == nil || bp.isVararg || bp.numParams == 0 {
+		return false
+	}
+	code := bp.proto.Code
+	if len(code) == 0 || len(code) > 64 {
+		return false
+	}
+	wantB := int(bp.numParams) + 1
+	hasSelfCandidate := false
+	firstSelfKey := -1
+	for pc, w := range code {
+		switch w.Op() {
+		case bytecode.OP_CLOSURE:
+			return false
+		case bytecode.OP_CALL:
+			if baseCallSelf != nil && baseCallSelf[pc] != nil {
+				continue
+			}
+			a := w.A()
+			b := w.B()
+			cArg := w.C()
+			// Inspect the producer of the callee register R[a].
+			calleeSelfMethod := false
+			calleeDirect := false
+			for back := pc - 1; back >= 0 && back >= pc-6; back-- {
+				bw := code[back]
+				op := bw.Op()
+				if op == bytecode.OP_SELF && bw.A() == a {
+					k := bw.C()
+					if firstSelfKey < 0 {
+						firstSelfKey = k
+					} else if firstSelfKey != k {
+						return false
+					}
+					if bw.B() == 0 {
+						calleeSelfMethod = true
+					}
+					break
+				}
+				if (op == bytecode.OP_GETUPVAL || op == bytecode.OP_GETTABUP) && bw.A() == a {
+					calleeDirect = true
+					break
+				}
+				if op == bytecode.OP_CALL || op == bytecode.OP_TAILCALL || op == bytecode.OP_JMP ||
+					op == bytecode.OP_RETURN0 || op == bytecode.OP_RETURN1 || op == bytecode.OP_RETURN {
+					break
+				}
+			}
+			if b == wantB && (cArg == 1 || cArg == 2) && (calleeSelfMethod || calleeDirect) {
+				hasSelfCandidate = true
+			}
+		}
+	}
+	return hasSelfCandidate
 }

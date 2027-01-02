@@ -86,6 +86,13 @@ func getJITTrampoline() (entry, epilogue uintptr, ok bool) {
 		epOff := a.Len()
 		epLbl := a.NewLabel()
 		a.Bind(epLbl)
+		// Materialize any pending shadow self-recursion frames before returning to Go.
+		lEpSync := a.NewLabel()
+		a.LDR(arm64.X9, a64Ctx, jitCtxFastRecDepth)
+		a.CBZ(arm64.X9, lEpSync)
+		matFastRecLbl := a.NewLabel()
+		a.BL(matFastRecLbl)
+		a.Bind(lEpSync)
 		// Sync pinned registers back into ctx before returning X0 (exitCode) to Go.
 		a.STR(a64Regs, a64Ctx, jitCtxRegs)
 		a.STR(a64Consts, a64Ctx, jitCtxConsts)
@@ -109,6 +116,11 @@ func getJITTrampoline() (entry, epilogue uintptr, ok bool) {
 		retRestOff := a.Len()
 		tc.emitReturnRestoreCallerBody()
 
+		matFastRecOff := a.Len()
+		_ = matFastRecOff
+		a.Bind(matFastRecLbl)
+		tc.emitMaterializeFastRecBody()
+
 		code, err := a.Finish()
 		if err != nil {
 			return
@@ -123,6 +135,7 @@ func getJITTrampoline() (entry, epilogue uintptr, ok bool) {
 		a64TrampEpilogue = base + uintptr(epOff)
 		a64TrampHelpers = jitTrampHelpers{
 			retRestore: base + uintptr(retRestOff),
+			matFastRec: base + uintptr(matFastRecOff),
 		}
 		a64TrampOK = true
 	})
@@ -254,6 +267,7 @@ type a64Baseline struct {
 	callHints         staticCallHints
 	usesExtraHelpers  bool
 	usesClosureHelper bool
+	hasSelfCall       bool
 	isTramp      bool
 	trampReload arm64.Label
 	a           *arm64.Assembler
@@ -355,6 +369,18 @@ func compileBaselineNativeWithBudget(bp *boundProto, fb *ir.Feedback, canPublish
 			}
 		}
 	}
+	entryBinRec := analyzePureBinRec(bp)
+	var entryBinRec2 *pureBinRec2Plan
+	var entryTailAff *tailAffine
+	if entryBinRec == nil {
+		entryBinRec2 = analyzePureBinRec2(bp)
+		if entryBinRec2 == nil {
+			entryTailAff = analyzeTailAffine(bp.proto, c.algFlags)
+		}
+	}
+	if entryBinRec == nil && entryBinRec2 == nil && entryTailAff == nil {
+		c.hasSelfCall = canUseFastSelfRec(bp, c.baseCallSelf)
+	}
 	if len(c.baseCallSelf) > 0 {
 		c.fusedSelfLeaf = buildFusedSelfLeafPlans(code, c.baseCallSelf, c.jumpTargets, func(pc int) bool {
 			return c.optByEntry[pc] != nil
@@ -364,15 +390,26 @@ func compileBaselineNativeWithBudget(bp *boundProto, fb *ir.Feedback, canPublish
 		c.pcOffsets[ipc] = c.a.Len()
 		c.a.Bind(c.pcLabels[ipc])
 		if ipc == 0 {
-			if plan := analyzePureBinRec(bp); plan != nil {
-				c.emitPureBinRecEntry(plan)
-			} else if plan2 := analyzePureBinRec2(bp); plan2 != nil {
-				c.emitPureBinRec2Entry(plan2)
-			} else if tail := analyzeTailAffine(bp.proto, c.algFlags); tail != nil {
-				c.emitTailAffine(tail)
+			if c.hasSelfCall {
+				lRootEntry := c.a.NewLabel()
+				c.a.LDR(arm64.X9, a64Ctx, jitCtxFastRecDepth)
+				c.a.CBZ(arm64.X9, lRootEntry)
+				c.a.SUBImm(arm64.X9, arm64.X9, 1)
+				c.a.LDR(arm64.X10, a64Ctx, jitCtxFastRecPtr)
+				c.a.ADDShift(arm64.X10, arm64.X10, arm64.X9, arm64.ShiftLSL, 4)
+				c.a.STR(arm64.X30, arm64.X10, 8)
+				c.a.Bind(lRootEntry)
+			}
+			if entryBinRec != nil {
+				c.emitPureBinRecEntry(entryBinRec)
+			} else if entryBinRec2 != nil {
+				c.emitPureBinRec2Entry(entryBinRec2)
+			} else if entryTailAff != nil {
+				c.emitTailAffine(entryTailAff)
 			}
 		}
 		if ref, ok := c.optByEntry[ipc]; ok {
+			c.emitSyncFastRec()
 			c.a.B(ref.entryLbl)
 			c.a.Bind(ref.baseLbl)
 		}
@@ -895,6 +932,7 @@ func (c *a64Baseline) emitOp(ipc int, w bytecode.Instruction) {
 // Repair both links before inspecting another cell: a cold exit can
 // safely finish the suffix. Leave all __close handling to the VM.
 func (c *a64Baseline) emitCloseUpvals(ipc, offset int) {
+	c.emitSyncFastRec()
 	done, loop := c.a.NewLabel(), c.a.NewLabel()
 	c.a.LDR(arm64.X0, a64Ctx, jitCtxTh)
 	c.a.LDR(arm64.X1, a64Ctx, jitCtxBase)
@@ -3094,10 +3132,19 @@ func (c *a64Baseline) emitSetList(ipc int, w bytecode.Instruction) {
 	}
 	c.a.Bind(end)
 	c.a.STRW(arm64.X6, arm64.X2, jitTblArrLen)
+	var lSkipTop arm64.Label
+	if c.hasSelfCall {
+		lSkipTop = c.a.NewLabel()
+		c.a.LDR(arm64.X0, a64Ctx, jitCtxFastRecDepth)
+		c.a.CBNZ(arm64.X0, lSkipTop)
+	}
 	c.a.LDR(arm64.X0, a64Ctx, jitCtxBase)
 	c.a.ADDImm(arm64.X0, arm64.X0, uint32(c.bp.maxStack))
 	c.a.LDR(arm64.X1, a64Ctx, jitCtxTh)
 	c.a.STR(arm64.X0, arm64.X1, jitThTop)
+	if c.hasSelfCall {
+		c.a.Bind(lSkipTop)
+	}
 }
 
 // emitSlabAllocInline allocates one GC slab slot from an active page matching
@@ -3421,6 +3468,16 @@ func (c *a64Baseline) emitClosure(ipc int, w bytecode.Instruction) {
 	c.a.CMP(arm64.X9, arm64.X8)
 	c.a.BCond(arm64.GE, c.cold(ipc))
 
+	hasInStack := false
+	for _, ud := range sub.Upvalues {
+		if ud.InStack != 0 {
+			hasInStack = true
+			break
+		}
+	}
+	if hasInStack {
+		c.emitSyncFastRec()
+	}
 	for i, ud := range sub.Upvalues {
 		if ud.InStack == 0 {
 			if nUpvals == 1 {
@@ -3530,10 +3587,19 @@ func (c *a64Baseline) emitNewTable(ipc int, w bytecode.Instruction) {
 		c.a.MOVZ(arm64.X1, uint16(tagTable), 0)
 		c.storeReg(w.A(), arm64.X0, arm64.X1)
 		if bufElems == maxInlineRecord {
+			var lSkipTop arm64.Label
+			if c.hasSelfCall {
+				lSkipTop = c.a.NewLabel()
+				c.a.LDR(arm64.X9, a64Ctx, jitCtxFastRecDepth)
+				c.a.CBNZ(arm64.X9, lSkipTop)
+			}
 			c.a.LDR(arm64.X9, a64Ctx, jitCtxTh)
 			c.a.LDR(arm64.X10, a64Ctx, jitCtxBase)
 			c.a.ADDImm(arm64.X10, arm64.X10, uint32(w.A()+1))
 			c.a.STR(arm64.X10, arm64.X9, jitThTop)
+			if c.hasSelfCall {
+				c.a.Bind(lSkipTop)
+			}
 		}
 		c.a.B(c.pcLabels[ipc+2])
 		return
@@ -3558,10 +3624,19 @@ func (c *a64Baseline) emitNewTable(ipc int, w bytecode.Instruction) {
 		c.a.STRB(arm64.X9, arm64.X7, jitTblArrKind)
 		c.a.MOVZ(arm64.X1, uint16(tagTable), 0)
 		c.storeReg(w.A(), arm64.X0, arm64.X1)
+		var lSkipTop arm64.Label
+		if c.hasSelfCall {
+			lSkipTop = c.a.NewLabel()
+			c.a.LDR(arm64.X9, a64Ctx, jitCtxFastRecDepth)
+			c.a.CBNZ(arm64.X9, lSkipTop)
+		}
 		c.a.LDR(arm64.X9, a64Ctx, jitCtxTh)
 		c.a.LDR(arm64.X10, a64Ctx, jitCtxBase)
 		c.a.ADDImm(arm64.X10, arm64.X10, uint32(w.A()+1))
 		c.a.STR(arm64.X10, arm64.X9, jitThTop)
+		if c.hasSelfCall {
+			c.a.Bind(lSkipTop)
+		}
 		c.a.B(c.pcLabels[ipc+2])
 		return
 	}
@@ -3588,10 +3663,19 @@ func (c *a64Baseline) emitNewTable(ipc int, w bytecode.Instruction) {
 	c.a.CBZ(arm64.X0, c.cold(ipc))
 	c.a.MOVZ(arm64.X1, uint16(tagTable), 0)
 	c.storeReg(w.A(), arm64.X0, arm64.X1)
+	var lSkipTop arm64.Label
+	if c.hasSelfCall {
+		lSkipTop = c.a.NewLabel()
+		c.a.LDR(arm64.X9, a64Ctx, jitCtxFastRecDepth)
+		c.a.CBNZ(arm64.X9, lSkipTop)
+	}
 	c.a.LDR(arm64.X9, a64Ctx, jitCtxTh)
 	c.a.LDR(arm64.X10, a64Ctx, jitCtxBase)
 	c.a.ADDImm(arm64.X10, arm64.X10, uint32(w.A()+1))
 	c.a.STR(arm64.X10, arm64.X9, jitThTop)
+	if c.hasSelfCall {
+		c.a.Bind(lSkipTop)
+	}
 	c.a.B(c.pcLabels[ipc+2])
 }
 
@@ -3655,10 +3739,19 @@ func (c *a64Baseline) emitPreShapedNewTable(ipc, dstReg, bufElems, nFields int, 
 	c.a.MOVZ(arm64.X1, uint16(tagTable), 0)
 	c.storeReg(dstReg, arm64.X0, arm64.X1)
 	if bufElems > 0 {
+		var lSkipTop arm64.Label
+		if c.hasSelfCall {
+			lSkipTop = c.a.NewLabel()
+			c.a.LDR(arm64.X9, a64Ctx, jitCtxFastRecDepth)
+			c.a.CBNZ(arm64.X9, lSkipTop)
+		}
 		c.a.LDR(arm64.X9, a64Ctx, jitCtxTh)
 		c.a.LDR(arm64.X10, a64Ctx, jitCtxBase)
 		c.a.ADDImm(arm64.X10, arm64.X10, uint32(dstReg+1))
 		c.a.STR(arm64.X10, arm64.X9, jitThTop)
+		if c.hasSelfCall {
+			c.a.Bind(lSkipTop)
+		}
 	}
 	if bufElems > maxInlineRecord {
 		c.a.LDRW(arm64.X9, arm64.X15, jitTblStorageRef)
@@ -4727,6 +4820,9 @@ func (c *a64Baseline) emitMetaFieldHelper(isNewIndex bool) {
 	lCold := c.a.NewLabel()
 	lPoll := c.a.NewLabel()
 
+	c.a.LDR(arm64.X6, a64Ctx, jitCtxFastRecDepth)
+	c.a.CBNZ(arm64.X6, lCold)
+
 	c.a.LDR(arm64.X6, arm64.X4, jitICEpoch)
 	c.a.LDR(arm64.X7, a64Ctx, jitCtxProtoEpoch)
 	c.a.CMP(arm64.X6, arm64.X7)
@@ -5571,14 +5667,84 @@ func (c *a64Baseline) emitCall(ipc int, w bytecode.Instruction) {
 		c.a.BCond(arm64.NE, c.cold(ipc))
 	}
 
-	// Fast self-closure recursive call path (non-vararg, fixed nargs only), placed out-of-line so non-recursive calls fall straight through.
-	if !c.bp.isVararg && b != 0 {
+	// Fast self-closure recursive call path (non-vararg, fixed nargs), placed out-of-line so non-recursive calls fall straight through.
+	if c.inSelfCall {
+		c.a.Bind(c.inSelfCallLbl)
+	}
+	if c.hasSelfCall && b == int(c.bp.numParams)+1 && (cArg == 1 || cArg == 2) && c.baseCallSelf[ipc] == nil {
 		lSelf := c.a.NewLabel()
 		c.a.LDRW(arm64.X8, a64Ctx, jitCtxCurClRef)
 		c.a.CMPW(arm64.X5, arm64.X8)
 		c.a.BCond(arm64.EQ, lSelf)
 		c.deferred = append(c.deferred, func() {
 			c.a.Bind(lSelf)
+			c.a.LDR(arm64.X8, a64Ctx, jitCtxFastRecDepth)
+			lSelfGo := c.a.NewLabel()
+			lSelfFlush := c.a.NewLabel()
+			c.a.CMPImm(arm64.X8, jitFastRecMax)
+			c.a.BCond(arm64.HS, lSelfFlush)
+			c.a.Bind(lSelfGo)
+			c.a.LDR(arm64.X12, a64Ctx, jitCtxTh)
+			c.a.LDR(arm64.X13, arm64.X12, jitThNFrame)
+			c.a.ADD(arm64.X13, arm64.X13, arm64.X8)
+			c.a.LDR(arm64.X14, arm64.X12, jitThFramesCap)
+			c.a.CMP(arm64.X13, arm64.X14)
+			c.a.BCond(arm64.GE, c.cold(ipc))
+			needBytes := int64(a+1+int(c.bp.maxStack)+nargs+stackSlack) * 16
+			c.emitAddRegImm64(arm64.X9, a64Regs, needBytes, arm64.X11)
+			c.a.LDR(arm64.X2, a64Ctx, jitCtxStackEnd)
+			c.a.CMP(arm64.X9, arm64.X2)
+			c.a.BCond(arm64.HI, c.cold(ipc))
+			highBytes := int64(a+1+int(c.bp.maxStack)) * 16
+			c.emitAddRegImm64(arm64.X10, a64Regs, highBytes, arm64.X11)
+			c.a.LDR(arm64.X2, a64Ctx, jitCtxFastRecHighPtr)
+			lSelfHighOK := c.a.NewLabel()
+			lSelfBumpHigh := c.a.NewLabel()
+			c.a.CMP(arm64.X10, arm64.X2)
+			c.a.BCond(arm64.HI, lSelfBumpHigh)
+			c.a.Bind(lSelfHighOK)
+			c.a.SUBSImm(a64Poll, a64Poll, 1)
+			c.a.BCond(arm64.LE, c.poll(ipc))
+			c.a.ADDImm(arm64.X11, arm64.X8, 1)
+			c.a.STR(arm64.X11, a64Ctx, jitCtxFastRecDepth)
+			c.a.LDR(arm64.X9, a64Ctx, jitCtxFastRecPtr)
+			c.a.ADDShift(arm64.X9, arm64.X9, arm64.X8, arm64.ShiftLSL, 4)
+			packed := uint64((a+1)*16) | (uint64(ipc+1) << 16) | (uint64(cArg-1) << 48)
+			c.a.MOVImm64(arm64.X11, packed)
+			c.a.STR(arm64.X11, arm64.X9, 0)
+			if nargs < int(c.bp.numParams) {
+				c.a.MOVZ(arm64.X11, uint16(tagNil), 0)
+				for p := nargs; p < int(c.bp.numParams); p++ {
+					c.storeReg(a+1+p, arm64.XZR, arm64.X11)
+				}
+			}
+			deltaBytes := int64(a+1) * 16
+			c.emitAddRegImm64(a64Regs, a64Regs, deltaBytes, arm64.X11)
+			c.a.BL(c.pcLabels[0])
+			c.emitAddRegImm64(a64Regs, a64Regs, -deltaBytes, arm64.X11)
+			if cArg == 2 {
+				c.storeReg(a, arm64.X14, arm64.X15)
+			}
+			c.a.B(c.pcLabels[ipc+1])
+			c.deferred = append(c.deferred, func() {
+				c.a.Bind(lSelfFlush)
+				c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperMatFastRec)
+				c.a.BLR(arm64.X16)
+				c.a.MOVZ(arm64.X8, 0, 0)
+				c.a.B(lSelfGo)
+				c.a.Bind(lSelfBumpHigh)
+				c.a.STR(arm64.X10, a64Ctx, jitCtxFastRecHighPtr)
+				c.a.B(lSelfHighOK)
+			})
+		})
+	} else if !c.bp.isVararg && b != 0 && c.baseCallSelf[ipc] == nil {
+		lSelf := c.a.NewLabel()
+		c.a.LDRW(arm64.X8, a64Ctx, jitCtxCurClRef)
+		c.a.CMPW(arm64.X5, arm64.X8)
+		c.a.BCond(arm64.EQ, lSelf)
+		c.deferred = append(c.deferred, func() {
+			c.a.Bind(lSelf)
+			c.emitSyncFastRec()
 			c.a.LDR(arm64.X12, a64Ctx, jitCtxTh)
 			c.a.LDR(arm64.X13, arm64.X12, jitThNFrame)
 			c.a.LDR(arm64.X14, arm64.X12, jitThFramesCap)
@@ -5650,13 +5816,25 @@ func (c *a64Baseline) emitCall(ipc int, w bytecode.Instruction) {
 	}
 
 	// Fast native-to-native Lua call
-	if c.inSelfCall {
-		c.a.Bind(c.inSelfCallLbl)
-	}
 	c.emitResolveSmall(arm64.X5, arm64.X7, arm64.X8) // X7 = *Closure
 	c.a.LDRW(arm64.X8, arm64.X7, jitClProtoIdx)      // X8 = calleeProtoIdx
 	if sc := c.baseCallSelf[ipc]; sc != nil {
 		c.tryEmitInlineLeafCall(ipc, a, b, cArg, false, sc)
+	}
+	if c.hasSelfCall {
+		lFastSynced := c.a.NewLabel()
+		lDoSync := c.a.NewLabel()
+		c.a.LDR(arm64.X9, a64Ctx, jitCtxFastRecDepth)
+		c.a.CBNZ(arm64.X9, lDoSync)
+		c.a.Bind(lFastSynced)
+		c.deferred = append(c.deferred, func() {
+			c.a.Bind(lDoSync)
+			c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperMatFastRec)
+			c.a.BLR(arm64.X16)
+			c.emitResolveSmall(arm64.X5, arm64.X7, arm64.X8)
+			c.a.LDRW(arm64.X8, arm64.X7, jitClProtoIdx)
+			c.a.B(lFastSynced)
+		})
 	}
 	c.a.LDR(arm64.X9, a64Ctx, jitCtxJITProtoCap)
 	c.a.CMP(arm64.X8, arm64.X9)
@@ -5829,6 +6007,7 @@ func (c *a64Baseline) emitCall(ipc int, w bytecode.Instruction) {
 	}
 	// Static builtin calls.
 	c.a.Bind(lCheckStatic)
+	c.emitSyncFastRec()
 	if (cArg == 0 && b != 4 && b != 3) || (cArg != 0 && ((b < 2 && !(b == 0 && cArg == 2)) || cArg < 1 || cArg > 3)) {
 		c.a.B(c.cold(ipc))
 		return
@@ -6264,6 +6443,10 @@ func (c *a64Baseline) emitCall(ipc int, w bytecode.Instruction) {
 // directly to setmetatable(obj, {__index = proto}) into a zero-allocation
 // virtual proxy update via jitCtxHelperCallSetMeta.
 func (c *a64Baseline) emitVirtualProxySetMeta(ipc int, m virtualProxySetMetaMatch, lNormal arm64.Label) {
+	if c.hasSelfCall {
+		c.a.LDR(arm64.X4, a64Ctx, jitCtxFastRecDepth)
+		c.a.CBNZ(arm64.X4, lNormal)
+	}
 	c.a.LDR(arm64.X4, a64Ctx, jitCtxArenaPtr)
 	c.a.CBZ(arm64.X4, lNormal)
 	c.loadReg(m.fnReg, arm64.X5, arm64.X6)
@@ -8410,6 +8593,7 @@ func (c *a64Baseline) emitSelfLeafBody(ipc, a, cArg int, isTail bool, sc *ir.Sel
 }
 
 func (c *a64Baseline) emitTailCall(ipc int, w bytecode.Instruction) {
+	c.emitSyncFastRec()
 	// A poll must precede any change to the open list. Once the
 	// prefix is closed, a failed callee guard may resume in OP_TAILCALL.
 	if w.K() {
@@ -8810,6 +8994,22 @@ func (c *a64Baseline) emitPopLuaFrame() {
 }
 
 func (c *a64Baseline) emitReturn0() {
+	if c.hasSelfCall {
+		lFastRet := c.a.NewLabel()
+		c.a.LDR(arm64.X9, a64Ctx, jitCtxFastRecDepth)
+		c.a.CBNZ(arm64.X9, lFastRet)
+		c.deferred = append(c.deferred, func() {
+			c.a.Bind(lFastRet)
+			c.a.SUBImm(arm64.X9, arm64.X9, 1)
+			c.a.STR(arm64.X9, a64Ctx, jitCtxFastRecDepth)
+			c.a.LDR(arm64.X10, a64Ctx, jitCtxFastRecPtr)
+			c.a.ADDShift(arm64.X10, arm64.X10, arm64.X9, arm64.ShiftLSL, 4)
+			c.a.LDR(arm64.X30, arm64.X10, 8)
+			c.a.MOVZ(arm64.X14, 0, 0)
+			c.a.MOVZ(arm64.X15, uint16(tagNil), 0)
+			c.a.RET()
+		})
+	}
 	c.emitPopLuaFrame()
 	lNoFill := c.a.NewLabel()
 	c.a.CMPImm(arm64.X6, 0)
@@ -9581,6 +9781,20 @@ func (c *a64Baseline) emitReturn1(a int) {
 
 // emitReturn1Loaded returns the Value already loaded in (X14=bits, X15=tag).
 func (c *a64Baseline) emitReturn1Loaded() {
+	if c.hasSelfCall {
+		lFastRet := c.a.NewLabel()
+		c.a.LDR(arm64.X9, a64Ctx, jitCtxFastRecDepth)
+		c.a.CBNZ(arm64.X9, lFastRet)
+		c.deferred = append(c.deferred, func() {
+			c.a.Bind(lFastRet)
+			c.a.SUBImm(arm64.X9, arm64.X9, 1)
+			c.a.STR(arm64.X9, a64Ctx, jitCtxFastRecDepth)
+			c.a.LDR(arm64.X10, a64Ctx, jitCtxFastRecPtr)
+			c.a.ADDShift(arm64.X10, arm64.X10, arm64.X9, arm64.ShiftLSL, 4)
+			c.a.LDR(arm64.X30, arm64.X10, 8)
+			c.a.RET()
+		})
+	}
 	c.emitPopLuaFrame()
 
 	lSetTop := c.a.NewLabel()
@@ -9858,4 +10072,100 @@ func (c *a64Baseline) emitReturnRestoreCallerBody() {
 	c.a.STP(arm64.XZR, arm64.X15, arm64.X10, 0)
 	c.a.Bind(lFinDone)
 	c.a.B(lRestoreLua)
+}
+
+// emitSyncFastRec flushes any pending shadow self-recursion frames into th.frames
+// before executing a non-self call, tailcall, upvalue capture/close, or opt-loop.
+// Preserves X0, X5, X6, and all pinned registers (X19..X27).
+func (c *a64Baseline) emitSyncFastRec() {
+	if !c.hasSelfCall {
+		return
+	}
+	lDone := c.a.NewLabel()
+	lMat := c.a.NewLabel()
+	c.a.LDR(arm64.X9, a64Ctx, jitCtxFastRecDepth)
+	c.a.CBNZ(arm64.X9, lMat)
+	c.a.Bind(lDone)
+	c.deferred = append(c.deferred, func() {
+		c.a.Bind(lMat)
+		c.a.LDR(arm64.X16, a64Ctx, jitCtxHelperMatFastRec)
+		c.a.BLR(arm64.X16)
+		c.a.B(lDone)
+	})
+}
+
+// emitMaterializeFastRecBody is a pure leaf helper (0 BL/BLR) that flushes
+// ctx.fastRecDepth (1..jitFastRecMax) shadow self-recursion entries from fastRecBuf
+// into th.frames and updates ctx & Thread state.
+// Preserves X0, X5, X6, X30, and all pinned registers (X19..X27).
+func (c *a64Baseline) emitMaterializeFastRecBody() {
+	c.a.LDR(arm64.X4, a64Ctx, jitCtxCurCF)
+	c.a.LDR(arm64.X9, a64Ctx, jitCtxCI)
+	c.a.LDR(arm64.X7, a64Ctx, jitCtxBase)
+	c.a.LDR(arm64.X10, a64Ctx, jitCtxFastRecDepth)
+	c.a.LDR(arm64.X8, a64Ctx, jitCtxFastRecPtr)
+
+	lLoop := c.a.NewLabel()
+	c.a.Bind(lLoop)
+	c.a.LDR(arm64.X1, arm64.X8, 0) // packed
+	c.a.UBFX(arm64.X2, arm64.X1, 16, 32) // retPC
+	c.a.STR(arm64.X2, arm64.X4, jitCFPC)
+
+	c.a.ADDImm(arm64.X4, arm64.X4, uint32(jitCFSize))
+	c.a.LDRB(arm64.X2, arm64.X4, jitCFDirty)
+	lClean := c.a.NewLabel()
+	c.a.CBZ(arm64.X2, lClean)
+	for off := int32(0); off+16 <= jitCFSize; off += 16 {
+		c.a.STP(arm64.XZR, arm64.XZR, arm64.X4, off)
+	}
+	if jitCFSize%16 != 0 {
+		c.a.STR(arm64.XZR, arm64.X4, jitCFSize-8)
+	}
+	c.a.Bind(lClean)
+
+	c.a.LDRW(arm64.X2, a64Ctx, jitCtxCurClRef)
+	c.a.STRW(arm64.X2, arm64.X4, jitCFClRef)
+	c.a.UBFX(arm64.X2, arm64.X1, 4, 12) // a + 1
+	c.a.SUBImm(arm64.X2, arm64.X2, 1)   // a
+	c.a.ADD(arm64.X2, arm64.X7, arm64.X2) // funcIdx = base + a
+	c.a.STR(arm64.X2, arm64.X4, jitCFFuncIdx)
+	c.a.ADDImm(arm64.X7, arm64.X2, 1) // newBase = funcIdx + 1
+	c.a.STR(arm64.X7, arm64.X4, jitCFBase)
+	c.a.STR(arm64.XZR, arm64.X4, jitCFPC)
+	c.a.LSRImm(arm64.X2, arm64.X1, 48) // nresults
+	c.a.STR(arm64.X2, arm64.X4, jitCFNResults)
+	c.a.MOVImm64(arm64.X2, ^uint64(0))
+	c.a.STR(arm64.X2, arm64.X4, jitCFOldPC)
+
+	c.a.ADDImm(arm64.X9, arm64.X9, 1)
+	c.a.ADDImm(arm64.X8, arm64.X8, 16)
+	c.a.SUBSImm(arm64.X10, arm64.X10, 1)
+	c.a.BCond(arm64.NE, lLoop)
+
+	c.a.STR(arm64.X4, a64Ctx, jitCtxCurCF)
+	c.a.STR(arm64.X9, a64Ctx, jitCtxCI)
+	c.a.STR(arm64.X7, a64Ctx, jitCtxBase)
+	c.a.STR(arm64.XZR, a64Ctx, jitCtxFastRecDepth)
+
+	c.a.LDR(arm64.X8, a64Ctx, jitCtxTh)
+	c.a.ADDImm(arm64.X9, arm64.X9, 1) // newNFrame
+	c.a.STR(arm64.X9, arm64.X8, jitThNFrame)
+	c.a.LDR(arm64.X3, arm64.X8, jitThHighFrames)
+	lHFOK := c.a.NewLabel()
+	c.a.CMP(arm64.X9, arm64.X3)
+	c.a.BCond(arm64.LE, lHFOK)
+	c.a.STR(arm64.X9, arm64.X8, jitThHighFrames)
+	c.a.Bind(lHFOK)
+
+	c.a.LDR(arm64.X1, a64Ctx, jitCtxCurBP)
+	c.a.LDRB(arm64.X2, arm64.X1, jitBPMaxStack)
+	c.a.ADD(arm64.X2, arm64.X7, arm64.X2) // newTop = base + maxStack
+	c.a.STR(arm64.X2, arm64.X8, jitThTop)
+	c.a.LDR(arm64.X3, arm64.X8, jitThHighStack)
+	lHSOK := c.a.NewLabel()
+	c.a.CMP(arm64.X2, arm64.X3)
+	c.a.BCond(arm64.LE, lHSOK)
+	c.a.STR(arm64.X2, arm64.X8, jitThHighStack)
+	c.a.Bind(lHSOK)
+	c.a.RET()
 }

@@ -597,6 +597,8 @@ func (s *State) runJIT(th *Thread, entryDepth int) error {
 	ctx.thSelf = uint32(th.self)
 	ctx.epilogue = trampEpilogue
 	ctx.helperRetRestore = thp.retRestore
+	ctx.helperMatFastRec = thp.matFastRec
+	ctx.fastRecPtr = uintptr(unsafe.Pointer(&s.jit.fastRecBuf[0]))
 	s.jit.syncExtraHelpers(&ctx)
 	ctx.sqrtIdx = uint32(s.natives.sqrtIdx)
 	ctx.absIdx = uint32(s.natives.absIdx)
@@ -743,6 +745,9 @@ reloadFrame:
 		ctx.pagePtrs = pagesPtr
 		ctx.largeSpans = uintptr(unsafe.Pointer(unsafe.SliceData(s.arena.LargeSpans())))
 		ctx.stack = uintptr(unsafe.Pointer(unsafe.SliceData(ev.stack)))
+		ctx.stackEnd = ctx.stack + uintptr(len(ev.stack))*16
+		ctx.fastRecHighPtr = 0
+		ctx.fastRecDepth = 0
 		ctx.frames = uintptr(unsafe.Pointer(unsafe.SliceData(ev.frames)))
 		ctx.collectorPtr = uintptr(unsafe.Pointer(s.collector))
 		if !s.allocCanFail() && s.memLimit == 0 && s.intrFlag == nil && !s.closeSelfPending &&
@@ -790,6 +795,14 @@ reloadFrame:
 
 	reenter:
 		exitCode := call.Call(trampEntry, unsafe.Pointer(&ctx))
+		if ctx.fastRecHighPtr != 0 {
+			if ctx.fastRecHighPtr > ctx.stack {
+				if hs := int((ctx.fastRecHighPtr - ctx.stack) >> 4); hs > th.highStack {
+					th.highStack = hs
+				}
+			}
+			ctx.fastRecHighPtr = 0
+		}
 		if exitCode == jitExitDone {
 			runtime.KeepAlive(s)
 			return nil
@@ -888,6 +901,7 @@ reloadFrame:
 			ctx.curCF = uintptr(unsafe.Pointer(&ev.frames[ev.ci]))
 			ctx.curClRef = uint32(ev.cl.self)
 			ctx.curPCTable = uintptr(unsafe.Pointer(unsafe.SliceData(jf.pcEntries)))
+			ctx.fastRecDepth = 0
 			s.jit.syncExtraHelpers(&ctx)
 			ctx.entryPC = jf.pcEntries[pc]
 			goto reenter
@@ -1662,6 +1676,8 @@ func (s *State) callSortCompJIT(th *Thread, c *sortJITCache, fn, a, b Value) (bo
 		c.ctx.epilogue = trampEpi
 		thp := getJITHelpers()
 		c.ctx.helperRetRestore = thp.retRestore
+		c.ctx.helperMatFastRec = thp.matFastRec
+		c.ctx.fastRecPtr = uintptr(unsafe.Pointer(&s.jit.fastRecBuf[0]))
 		s.jit.syncExtraHelpers(&c.ctx)
 		c.ctx.sqrtIdx = uint32(s.natives.sqrtIdx)
 		c.ctx.absIdx = uint32(s.natives.absIdx)
@@ -1759,6 +1775,7 @@ func (s *State) callSortCompJIT(th *Thread, c *sortJITCache, fn, a, b Value) (bo
 	if th.stackGen != c.lastStackGen {
 		c.lastStackGen = th.stackGen
 		c.ctx.stack = uintptr(unsafe.Pointer(unsafe.SliceData(stack)))
+		c.ctx.stackEnd = c.ctx.stack + uintptr(len(stack))*16
 	}
 	if th.framesGen != c.lastFrameGen {
 		c.lastFrameGen = th.framesGen
@@ -1797,9 +1814,19 @@ func (s *State) callSortCompJIT(th *Thread, c *sortJITCache, fn, a, b Value) (bo
 	c.ctx.base = int64(argBase)
 	c.ctx.pc = 0
 	c.ctx.poll = jitPollInterval
+	c.ctx.fastRecDepth = 0
+	c.ctx.fastRecHighPtr = 0
 	c.ctx.entryPC = c.jf.pcEntries[0]
 
 	exitCode := call.Call(c.trampEntry, unsafe.Pointer(&c.ctx))
+	if c.ctx.fastRecHighPtr != 0 {
+		if c.ctx.fastRecHighPtr > c.ctx.stack {
+			if hs := int((c.ctx.fastRecHighPtr - c.ctx.stack) >> 4); hs > th.highStack {
+				th.highStack = hs
+			}
+		}
+		c.ctx.fastRecHighPtr = 0
+	}
 	var err error
 	if exitCode != jitExitDone {
 		c.dirty = true

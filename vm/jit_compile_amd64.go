@@ -70,6 +70,12 @@ func getJITTrampoline() (entry, epilogue uintptr, ok bool) {
 		epOff := a.Len()
 		epLbl := a.NewLabel()
 		a.Bind(epLbl)
+		// Materialize any pending shadow self-recursion frames before returning to Go.
+		lEpSync := a.NewLabel()
+		lEpMat := a.NewLabel()
+		a.CMPQMemImm(amd64.BaseDisp(x64Ctx, jitCtxFastRecDepth), 0)
+		a.JCC(amd64.NE, lEpMat)
+		a.Bind(lEpSync)
 		// Sync pinned registers back into ctx before returning RAX (exitCode) to Go.
 		a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxRegs), x64Regs)
 		a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxPoll), x64Poll)
@@ -90,6 +96,16 @@ func getJITTrampoline() (entry, epilogue uintptr, ok bool) {
 		retRestOff := a.Len()
 		tc.emitReturnRestoreCallerBody()
 
+		matFastRecOff := a.Len()
+		_ = matFastRecOff
+		matFastRecLbl := a.NewLabel()
+		a.Bind(matFastRecLbl)
+		tc.emitMaterializeFastRecBody()
+
+		a.Bind(lEpMat)
+		a.CALLRel(matFastRecLbl)
+		a.JMP(lEpSync)
+
 		code, err := a.Finish()
 		if err != nil {
 			return
@@ -104,6 +120,7 @@ func getJITTrampoline() (entry, epilogue uintptr, ok bool) {
 		x64TrampEpilogue = base + uintptr(epOff)
 		x64TrampHelpers = jitTrampHelpers{
 			retRestore: base + uintptr(retRestOff),
+			matFastRec: base + uintptr(matFastRecOff),
 		}
 		x64TrampOK = true
 	})
@@ -237,6 +254,7 @@ type x64Baseline struct {
 	callHints         staticCallHints
 	usesExtraHelpers  bool
 	usesClosureHelper bool
+	hasSelfCall       bool
 	isTramp      bool
 	trampReload amd64.Label
 	a           *amd64.Assembler
@@ -338,6 +356,18 @@ func compileBaselineNativeWithBudget(bp *boundProto, fb *ir.Feedback, canPublish
 			}
 		}
 	}
+	entryBinRec := analyzePureBinRec(bp)
+	var entryBinRec2 *pureBinRec2Plan
+	var entryTailAff *tailAffine
+	if entryBinRec == nil {
+		entryBinRec2 = analyzePureBinRec2(bp)
+		if entryBinRec2 == nil {
+			entryTailAff = analyzeTailAffine(bp.proto, c.algFlags)
+		}
+	}
+	if entryBinRec == nil && entryBinRec2 == nil && entryTailAff == nil {
+		c.hasSelfCall = canUseFastSelfRec(bp, c.baseCallSelf)
+	}
 	if len(c.baseCallSelf) > 0 {
 		c.fusedSelfLeaf = buildFusedSelfLeafPlans(code, c.baseCallSelf, c.jumpTargets, func(pc int) bool {
 			return c.optByEntry[pc] != nil
@@ -347,15 +377,16 @@ func compileBaselineNativeWithBudget(bp *boundProto, fb *ir.Feedback, canPublish
 		c.pcOffsets[ipc] = c.a.Len()
 		c.a.Bind(c.pcLabels[ipc])
 		if ipc == 0 {
-			if plan := analyzePureBinRec(bp); plan != nil {
-				c.emitPureBinRecEntry(plan)
-			} else if plan2 := analyzePureBinRec2(bp); plan2 != nil {
-				c.emitPureBinRec2Entry(plan2)
-			} else if tail := analyzeTailAffine(bp.proto, c.algFlags); tail != nil {
-				c.emitTailAffine(tail)
+			if entryBinRec != nil {
+				c.emitPureBinRecEntry(entryBinRec)
+			} else if entryBinRec2 != nil {
+				c.emitPureBinRec2Entry(entryBinRec2)
+			} else if entryTailAff != nil {
+				c.emitTailAffine(entryTailAff)
 			}
 		}
 		if ref, ok := c.optByEntry[ipc]; ok {
+			c.emitSyncFastRec()
 			c.a.JMP(ref.entryLbl)
 			c.a.Bind(ref.baseLbl)
 		}
@@ -873,6 +904,7 @@ func (c *x64Baseline) emitOp(ipc int, w bytecode.Instruction) {
 // Repair both links before inspecting another cell: a cold exit can
 // safely finish the suffix. Leave all __close handling to the VM.
 func (c *x64Baseline) emitCloseUpvals(ipc, offset int) {
+	c.emitSyncFastRec()
 	done, loop := c.a.NewLabel(), c.a.NewLabel()
 	c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxTh))
 	c.a.MOVQLoad(amd64.RDI, amd64.BaseDisp(x64Ctx, jitCtxBase))
@@ -3187,10 +3219,19 @@ func (c *x64Baseline) emitSetList(ipc int, w bytecode.Instruction) {
 	c.a.Bind(end)
 	c.a.MOVLStore(amd64.BaseDisp(amd64.RSI, jitTblArrLen), amd64.R9)
 	// Match interp_cold.go:4259: th.top = ev.base + int(ev.bp.maxStack).
+	var lSkipTop amd64.Label
+	if c.hasSelfCall {
+		lSkipTop = c.a.NewLabel()
+		c.a.CMPQMemImm(amd64.BaseDisp(x64Ctx, jitCtxFastRecDepth), 0)
+		c.a.JCC(amd64.NE, lSkipTop)
+	}
 	c.a.MOVQLoad(amd64.RAX, amd64.BaseDisp(x64Ctx, jitCtxBase))
 	c.a.ADDQImm(amd64.RAX, int32(c.bp.maxStack))
 	c.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxTh))
 	c.a.MOVQStore(amd64.BaseDisp(amd64.RCX, jitThTop), amd64.RAX)
+	if c.hasSelfCall {
+		c.a.Bind(lSkipTop)
+	}
 }
 
 // emitNewTable allocates a small record (vb<=2, vc==0) or a buffered table (vb>2 || vc>0)
@@ -3533,6 +3574,16 @@ func (c *x64Baseline) emitClosure(ipc int, w bytecode.Instruction) {
 	c.a.JCC(amd64.LE, c.cold(ipc))
 
 	// Resolve/allocate upvalues BEFORE allocating Closure so Closure is brand-new white (no barrier!).
+	hasInStack := false
+	for _, ud := range sub.Upvalues {
+		if ud.InStack != 0 {
+			hasInStack = true
+			break
+		}
+	}
+	if hasInStack {
+		c.emitSyncFastRec()
+	}
 	for i, ud := range sub.Upvalues {
 		if ud.InStack == 0 {
 			if nUpvals == 1 {
@@ -3644,10 +3695,19 @@ func (c *x64Baseline) emitNewTable(ipc int, w bytecode.Instruction) {
 		c.a.JCC(amd64.E, c.cold(ipc))
 		c.storeRegTagImm(w.A(), amd64.RAX, int32(tagTable))
 		if bufElems == maxInlineRecord {
+			var lSkipTop amd64.Label
+			if c.hasSelfCall {
+				lSkipTop = c.a.NewLabel()
+				c.a.CMPQMemImm(amd64.BaseDisp(x64Ctx, jitCtxFastRecDepth), 0)
+				c.a.JCC(amd64.NE, lSkipTop)
+			}
 			c.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxTh))
 			c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxBase))
 			c.a.ADDQImm(amd64.RDX, int32(w.A()+1))
 			c.a.MOVQStore(amd64.BaseDisp(amd64.RCX, jitThTop), amd64.RDX)
+			if c.hasSelfCall {
+				c.a.Bind(lSkipTop)
+			}
 		}
 		c.a.JMP(c.pcLabels[ipc+2])
 		return
@@ -3669,10 +3729,19 @@ func (c *x64Baseline) emitNewTable(ipc int, w bytecode.Instruction) {
 		c.a.MOVBStoreImm8(amd64.BaseDisp(amd64.R10, jitTblSlotsCap), 0)
 		c.a.MOVBStoreImm8(amd64.BaseDisp(amd64.R10, jitTblArrKind), uint8(arrGeneric))
 		c.storeRegTagImm(w.A(), amd64.RAX, int32(tagTable))
+		var lSkipTop amd64.Label
+		if c.hasSelfCall {
+			lSkipTop = c.a.NewLabel()
+			c.a.CMPQMemImm(amd64.BaseDisp(x64Ctx, jitCtxFastRecDepth), 0)
+			c.a.JCC(amd64.NE, lSkipTop)
+		}
 		c.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxTh))
 		c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxBase))
 		c.a.ADDQImm(amd64.RDX, int32(w.A()+1))
 		c.a.MOVQStore(amd64.BaseDisp(amd64.RCX, jitThTop), amd64.RDX)
+		if c.hasSelfCall {
+			c.a.Bind(lSkipTop)
+		}
 		c.a.JMP(c.pcLabels[ipc+2])
 		return
 	}
@@ -3700,10 +3769,19 @@ func (c *x64Baseline) emitNewTable(ipc int, w bytecode.Instruction) {
 	c.a.JCC(amd64.E, c.cold(ipc))
 	c.storeRegTagImm(w.A(), amd64.RAX, int32(tagTable))
 	// Match ordinary NEWTABLE stack/high-water updates.
+	var lSkipTop amd64.Label
+	if c.hasSelfCall {
+		lSkipTop = c.a.NewLabel()
+		c.a.CMPQMemImm(amd64.BaseDisp(x64Ctx, jitCtxFastRecDepth), 0)
+		c.a.JCC(amd64.NE, lSkipTop)
+	}
 	c.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxTh))
 	c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxBase))
 	c.a.ADDQImm(amd64.RDX, int32(w.A()+1))
 	c.a.MOVQStore(amd64.BaseDisp(amd64.RCX, jitThTop), amd64.RDX)
+	if c.hasSelfCall {
+		c.a.Bind(lSkipTop)
+	}
 	c.a.JMP(c.pcLabels[ipc+2])
 }
 
@@ -3765,10 +3843,19 @@ func (c *x64Baseline) emitPreShapedNewTable(ipc, dstReg, bufElems, nFields int, 
 	c.a.MOVBStoreImm8(amd64.BaseDisp(amd64.RSI, jitTblSlotsLen), uint8(nFields))
 	c.storeRegTagImm(dstReg, amd64.RAX, int32(tagTable))
 	if bufElems > 0 {
+		var lSkipTop amd64.Label
+		if c.hasSelfCall {
+			lSkipTop = c.a.NewLabel()
+			c.a.CMPQMemImm(amd64.BaseDisp(x64Ctx, jitCtxFastRecDepth), 0)
+			c.a.JCC(amd64.NE, lSkipTop)
+		}
 		c.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxTh))
 		c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxBase))
 		c.a.ADDQImm(amd64.RDX, int32(dstReg+1))
 		c.a.MOVQStore(amd64.BaseDisp(amd64.RCX, jitThTop), amd64.RDX)
+		if c.hasSelfCall {
+			c.a.Bind(lSkipTop)
+		}
 	}
 	if bufElems > maxInlineRecord {
 		c.a.MOVLLoad(amd64.R9, amd64.BaseDisp(amd64.RSI, jitTblStorageRef))
@@ -4867,6 +4954,9 @@ func (c *x64Baseline) emitMetaFieldHelper(isNewIndex bool) {
 	lCold := c.a.NewLabel()
 	lPoll := c.a.NewLabel()
 
+	c.a.CMPQMemImm(amd64.BaseDisp(x64Ctx, jitCtxFastRecDepth), 0)
+	c.a.JCC(amd64.NE, lCold)
+
 	c.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(amd64.R8, jitICEpoch))
 	c.a.CMPQMem(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxProtoEpoch))
 	c.a.JCC(amd64.NE, lCold)
@@ -5756,14 +5846,79 @@ func (c *x64Baseline) emitCall(ipc int, w bytecode.Instruction) {
 		c.a.JCC(amd64.NE, c.cold(ipc))
 	}
 
-	// Fast self-closure recursive call path (non-vararg, fixed nargs only), placed out-of-line so non-recursive calls fall straight through.
-	if !c.bp.isVararg && b != 0 {
+	// Fast self-closure recursive call path (non-vararg, fixed nargs, cArg in {1,2}), placed out-of-line so non-recursive calls fall straight through.
+	if c.inSelfCall {
+		c.a.Bind(c.inSelfCallLbl)
+	}
+	if c.hasSelfCall && b == int(c.bp.numParams)+1 && (cArg == 1 || cArg == 2) && c.baseCallSelf[ipc] == nil {
 		lSelf := c.a.NewLabel()
 		c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxCurClRef))
 		c.a.CMPL(amd64.RAX, amd64.RCX)
 		c.a.JCC(amd64.E, lSelf)
 		c.deferred = append(c.deferred, func() {
 			c.a.Bind(lSelf)
+			c.a.MOVQLoad(amd64.R8, amd64.BaseDisp(x64Ctx, jitCtxFastRecDepth))
+			lSelfGo := c.a.NewLabel()
+			lSelfFlush := c.a.NewLabel()
+			c.a.CMPQImm(amd64.R8, jitFastRecMax)
+			c.a.JCC(amd64.AE, lSelfFlush)
+			c.a.Bind(lSelfGo)
+			c.a.MOVQLoad(amd64.R9, amd64.BaseDisp(x64Ctx, jitCtxTh))
+			c.a.MOVQLoad(amd64.R10, amd64.BaseDisp(amd64.R9, jitThNFrame))
+			c.a.ADDQ(amd64.R10, amd64.R8)
+			c.a.CMPQMem(amd64.R10, amd64.BaseDisp(amd64.R9, jitThFramesCap))
+			c.a.JCC(amd64.GE, c.cold(ipc))
+			maxStk := int32(c.bp.maxStack)
+			c.a.LEAQ(amd64.RCX, amd64.BaseDisp(x64Regs, int32(a+1+nargs+stackSlack)*16+maxStk*16))
+			c.a.CMPQMem(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxStackEnd))
+			c.a.JCC(amd64.A, c.cold(ipc))
+			c.a.LEAQ(amd64.RDX, amd64.BaseDisp(x64Regs, int32(a+1)*16+maxStk*16))
+			lSelfHighOK := c.a.NewLabel()
+			lSelfBumpHigh := c.a.NewLabel()
+			c.a.CMPQMem(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxFastRecHighPtr))
+			c.a.JCC(amd64.A, lSelfBumpHigh)
+			c.a.Bind(lSelfHighOK)
+			c.a.SUBQImm(x64Poll, 1)
+			c.a.JCC(amd64.LE, c.poll(ipc))
+			c.a.LEAQ(amd64.R10, amd64.BaseDisp(amd64.R8, 1))
+			c.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxFastRecDepth), amd64.R10)
+			c.a.SHLQImm(amd64.R8, 4)
+			c.a.ADDQMem(amd64.R8, amd64.BaseDisp(x64Ctx, jitCtxFastRecPtr))
+			packed := uint64((a+1)*16) | (uint64(ipc+1) << 16) | (uint64(cArg-1) << 48)
+			c.a.MOVImm64(amd64.R10, packed)
+			c.a.MOVQStore(amd64.BaseDisp(amd64.R8, 0), amd64.R10)
+			if nargs < int(c.bp.numParams) {
+				for p := nargs; p < int(c.bp.numParams); p++ {
+					c.a.MOVQStoreImm32(amd64.BaseDisp(x64Regs, int32((a+1+p)*16)), 0)
+					c.a.MOVQStoreImm32(amd64.BaseDisp(x64Regs, int32((a+1+p)*16+8)), int32(tagNil))
+				}
+			}
+			c.a.ADDQImm(x64Regs, int32((a+1)*16))
+			c.a.CALLRel(c.pcLabels[0])
+			c.a.SUBQImm(x64Regs, int32((a+1)*16))
+			if cArg == 2 {
+				c.storeReg(a, amd64.R10, amd64.R11)
+			}
+			c.a.JMP(c.pcLabels[ipc+1])
+			c.deferred = append(c.deferred, func() {
+				c.a.Bind(lSelfFlush)
+				c.a.MOVQLoad(amd64.R11, amd64.BaseDisp(x64Ctx, jitCtxHelperMatFastRec))
+				c.a.CALLReg(amd64.R11)
+				c.a.XORL(amd64.R8, amd64.R8)
+				c.a.JMP(lSelfGo)
+				c.a.Bind(lSelfBumpHigh)
+				c.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxFastRecHighPtr), amd64.RDX)
+				c.a.JMP(lSelfHighOK)
+			})
+		})
+	} else if !c.bp.isVararg && b != 0 && c.baseCallSelf[ipc] == nil {
+		lSelf := c.a.NewLabel()
+		c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxCurClRef))
+		c.a.CMPL(amd64.RAX, amd64.RCX)
+		c.a.JCC(amd64.E, lSelf)
+		c.deferred = append(c.deferred, func() {
+			c.a.Bind(lSelf)
+			c.emitSyncFastRec()
 			c.a.MOVQLoad(amd64.R9, amd64.BaseDisp(x64Ctx, jitCtxTh))
 			c.a.MOVQLoad(amd64.R10, amd64.BaseDisp(amd64.R9, jitThNFrame))
 			c.a.CMPQMem(amd64.R10, amd64.BaseDisp(amd64.R9, jitThFramesCap))
@@ -5824,13 +5979,25 @@ func (c *x64Baseline) emitCall(ipc int, w bytecode.Instruction) {
 	}
 
 	// RAX = cl.self; resolve *Closure -> RSI
-	if c.inSelfCall {
-		c.a.Bind(c.inSelfCallLbl)
-	}
 	c.emitResolveSmall(amd64.RAX, amd64.RSI, amd64.RCX)
 	c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.RSI, jitClProtoIdx)) // RCX = calleeProtoIdx
 	if sc := c.baseCallSelf[ipc]; sc != nil {
 		c.tryEmitInlineLeafCall(ipc, a, b, cArg, false, sc)
+	}
+	if c.hasSelfCall {
+		lFastSynced := c.a.NewLabel()
+		lDoSync := c.a.NewLabel()
+		c.a.CMPQMemImm(amd64.BaseDisp(x64Ctx, jitCtxFastRecDepth), 0)
+		c.a.JCC(amd64.NE, lDoSync)
+		c.a.Bind(lFastSynced)
+		c.deferred = append(c.deferred, func() {
+			c.a.Bind(lDoSync)
+			c.a.MOVQLoad(amd64.R11, amd64.BaseDisp(x64Ctx, jitCtxHelperMatFastRec))
+			c.a.CALLReg(amd64.R11)
+			c.emitResolveSmall(amd64.RAX, amd64.RSI, amd64.RCX)
+			c.a.MOVLLoad(amd64.RCX, amd64.BaseDisp(amd64.RSI, jitClProtoIdx))
+			c.a.JMP(lFastSynced)
+		})
 	}
 	c.a.CMPQMem(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxJITProtoCap))
 	c.a.JCC(amd64.AE, c.cold(ipc))
@@ -6008,6 +6175,7 @@ func (c *x64Baseline) emitCall(ipc int, w bytecode.Instruction) {
 	}
 	// Static builtin calls.
 	c.a.Bind(lCheckStatic)
+	c.emitSyncFastRec()
 	if (cArg == 0 && b != 4 && b != 3) || (cArg != 0 && ((b < 2 && !(b == 0 && cArg == 2)) || cArg < 1 || cArg > 3)) {
 		c.a.JMP(c.cold(ipc))
 		return
@@ -6470,6 +6638,10 @@ func (c *x64Baseline) emitCall(ipc int, w bytecode.Instruction) {
 // directly to setmetatable(obj, {__index = proto}) into a zero-allocation
 // virtual proxy update via jitCtxHelperCallSetMeta.
 func (c *x64Baseline) emitVirtualProxySetMeta(ipc int, m virtualProxySetMetaMatch, lNormal amd64.Label) {
+	if c.hasSelfCall {
+		c.a.CMPQMemImm(amd64.BaseDisp(x64Ctx, jitCtxFastRecDepth), 0)
+		c.a.JCC(amd64.NE, lNormal)
+	}
 	c.a.CMPQMemImm(amd64.BaseDisp(x64Ctx, jitCtxArenaPtr), 0)
 	c.a.JCC(amd64.E, lNormal)
 	c.loadReg(m.fnReg, amd64.RAX, amd64.RDX)
@@ -8683,6 +8855,7 @@ func (c *x64Baseline) emitSelfLeafBody(ipc, a, cArg, selfReg int, isTail bool, s
 }
 
 func (c *x64Baseline) emitTailCall(ipc int, w bytecode.Instruction) {
+	c.emitSyncFastRec()
 	// A poll must precede any change to the open list. Once the
 	// prefix is closed, a failed callee guard may resume in OP_TAILCALL.
 	if w.K() {
@@ -9103,6 +9276,20 @@ func (c *x64Baseline) emitPopLuaFrame() {
 }
 
 func (c *x64Baseline) emitReturn0() {
+	if c.hasSelfCall {
+		lFastRet := c.a.NewLabel()
+		c.a.CMPQMemImm(amd64.BaseDisp(x64Ctx, jitCtxFastRecDepth), 0)
+		c.a.JCC(amd64.NE, lFastRet)
+		c.deferred = append(c.deferred, func() {
+			c.a.Bind(lFastRet)
+			c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxFastRecDepth))
+			c.a.SUBQImm(amd64.RDX, 1)
+			c.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxFastRecDepth), amd64.RDX)
+			c.a.XORL(amd64.R10, amd64.R10)
+			c.a.MOVImm32(amd64.R11, uint32(tagNil))
+			c.a.RET()
+		})
+	}
 	c.emitPopLuaFrame()
 
 	lNoFill := c.a.NewLabel()
@@ -9169,6 +9356,10 @@ func (c *x64Baseline) guardSelfClosure(selfUpIdx int, lFallback amd64.Label, tai
 
 func (c *x64Baseline) emitTailAffine(p *tailAffine) {
 	done := c.a.NewLabel()
+	if c.hasSelfCall {
+		c.a.CMPQMemImm(amd64.BaseDisp(x64Ctx, jitCtxFastRecDepth), 0)
+		c.a.JCC(amd64.NE, done)
+	}
 	c.a.CMPQMemImm(c.regBits(0), 4)
 	c.a.JCC(amd64.L, done)
 	c.a.MOVQLoad(amd64.RAX, c.regTag(0))
@@ -9231,6 +9422,10 @@ func (c *x64Baseline) emitPureBinRecEntry(plan *pureBinRecPlan) {
 	strideBytes := stride * 16
 	call1Off := int32(plan.call1Reg * 16)
 	lFallback := c.a.NewLabel()
+	if c.hasSelfCall {
+		c.a.CMPQMemImm(amd64.BaseDisp(x64Ctx, jitCtxFastRecDepth), 0)
+		c.a.JCC(amd64.NE, lFallback)
+	}
 
 	// Guard 1: R[0] must be tagInt (0).
 	c.a.MOVQLoad(amd64.RAX, c.regTag(0))
@@ -9531,6 +9726,10 @@ func (c *x64Baseline) emitPureBinRec2Entry(plan *pureBinRec2Plan) {
 	strideBytes := stride * 16
 	call1Off := int32(plan.call1Reg * 16)
 	lFallback := c.a.NewLabel()
+	if c.hasSelfCall {
+		c.a.CMPQMemImm(amd64.BaseDisp(x64Ctx, jitCtxFastRecDepth), 0)
+		c.a.JCC(amd64.NE, lFallback)
+	}
 
 	// Guard 1: R[0] and R[1] must both be tagInt (0).
 	c.a.MOVQLoad(amd64.RAX, c.regTag(0))
@@ -9915,6 +10114,18 @@ func (c *x64Baseline) emitReturn1(a int) {
 }
 
 func (c *x64Baseline) emitReturn1Loaded() {
+	if c.hasSelfCall {
+		lFastRet := c.a.NewLabel()
+		c.a.CMPQMemImm(amd64.BaseDisp(x64Ctx, jitCtxFastRecDepth), 0)
+		c.a.JCC(amd64.NE, lFastRet)
+		c.deferred = append(c.deferred, func() {
+			c.a.Bind(lFastRet)
+			c.a.MOVQLoad(amd64.RDX, amd64.BaseDisp(x64Ctx, jitCtxFastRecDepth))
+			c.a.SUBQImm(amd64.RDX, 1)
+			c.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxFastRecDepth), amd64.RDX)
+			c.a.RET()
+		})
+	}
 	c.emitPopLuaFrame()
 
 	lSetTop := c.a.NewLabel()
@@ -10212,4 +10423,106 @@ func (c *x64Baseline) emitReturnRestoreCallerBody() {
 	c.a.MOVQStoreImm32(amd64.BaseDisp(amd64.RDI, 8), int32(tagNil))
 	c.a.Bind(lFinDone)
 	c.a.JMP(lRestoreLua)
+}
+
+// emitSyncFastRec flushes any pending shadow self-recursion frames into th.frames
+// before executing a non-self call, tailcall, upvalue capture/close, or opt-loop.
+// Preserves RAX, RDX, and all pinned registers (x64Ctx, x64Regs, x64PagePtrs, x64Poll).
+func (c *x64Baseline) emitSyncFastRec() {
+	if !c.hasSelfCall {
+		return
+	}
+	lDone := c.a.NewLabel()
+	lMat := c.a.NewLabel()
+	c.a.CMPQMemImm(amd64.BaseDisp(x64Ctx, jitCtxFastRecDepth), 0)
+	c.a.JCC(amd64.NE, lMat)
+	c.a.Bind(lDone)
+	c.deferred = append(c.deferred, func() {
+		c.a.Bind(lMat)
+		c.a.MOVQLoad(amd64.R11, amd64.BaseDisp(x64Ctx, jitCtxHelperMatFastRec))
+		c.a.CALLReg(amd64.R11)
+		c.a.JMP(lDone)
+	})
+}
+
+// emitMaterializeFastRecBody flushes ctx.fastRecDepth (1..jitFastRecMax) shadow
+// self-recursion entries from fastRecBuf into th.frames, unwinds the matching hardware
+// CALL return addresses from RSP, and updates ctx & Thread state.
+// Preserves RAX, RDX, and all pinned registers; clobbers RCX, RSI, RDI, R8, R9, R10, R11.
+func (c *x64Baseline) emitMaterializeFastRecBody() {
+	c.a.POPQ(amd64.R11)
+	c.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxOptVecTmp), amd64.R11)
+
+	c.a.MOVQLoad(amd64.RSI, amd64.BaseDisp(x64Ctx, jitCtxCurCF))
+	c.a.MOVQLoad(amd64.R9, amd64.BaseDisp(x64Ctx, jitCtxCI))
+	c.a.MOVQLoad(amd64.RDI, amd64.BaseDisp(x64Ctx, jitCtxBase))
+	c.a.MOVQLoad(amd64.R10, amd64.BaseDisp(x64Ctx, jitCtxFastRecDepth))
+	c.a.MOVQ(amd64.R11, amd64.R10)
+	c.a.SHLQImm(amd64.R11, 3)
+	c.a.ADDQ(amd64.RSP, amd64.R11)
+	c.a.MOVQLoad(amd64.R8, amd64.BaseDisp(x64Ctx, jitCtxFastRecPtr))
+
+	lLoop := c.a.NewLabel()
+	c.a.Bind(lLoop)
+	c.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(amd64.R8, 0)) // packed
+	c.a.MOVQ(amd64.R11, amd64.RCX)
+	c.a.SHLQImm(amd64.R11, 16)
+	c.a.SHRQImm(amd64.R11, 32) // retPC (32-bit zero-extended)
+	c.a.MOVQStore(amd64.BaseDisp(amd64.RSI, jitCFPC), amd64.R11)
+
+	c.a.ADDQImm(amd64.RSI, jitCFSize)
+	lClean := c.a.NewLabel()
+	c.a.CMPBMemImm(amd64.BaseDisp(amd64.RSI, jitCFDirty), 0)
+	c.a.JCC(amd64.E, lClean)
+	for off := int32(0); off < jitCFSize; off += 8 {
+		c.a.MOVQStoreImm32(amd64.BaseDisp(amd64.RSI, off), 0)
+	}
+	c.a.Bind(lClean)
+
+	c.a.MOVLLoad(amd64.R11, amd64.BaseDisp(x64Ctx, jitCtxCurClRef))
+	c.a.MOVLStore(amd64.BaseDisp(amd64.RSI, jitCFClRef), amd64.R11)
+	c.a.MOVQ(amd64.R11, amd64.RCX)
+	c.a.ANDQImm(amd64.R11, 0xFFFF)
+	c.a.SHRQImm(amd64.R11, 4)
+	c.a.SUBQImm(amd64.R11, 1) // a
+	c.a.ADDQ(amd64.R11, amd64.RDI) // funcIdx = base + a
+	c.a.MOVQStore(amd64.BaseDisp(amd64.RSI, jitCFFuncIdx), amd64.R11)
+	c.a.LEAQ(amd64.RDI, amd64.BaseDisp(amd64.R11, 1)) // newBase = funcIdx + 1
+	c.a.MOVQStore(amd64.BaseDisp(amd64.RSI, jitCFBase), amd64.RDI)
+	c.a.MOVQStoreImm32(amd64.BaseDisp(amd64.RSI, jitCFPC), 0)
+	c.a.MOVQ(amd64.R11, amd64.RCX)
+	c.a.SHRQImm(amd64.R11, 48) // nresults
+	c.a.MOVQStore(amd64.BaseDisp(amd64.RSI, jitCFNResults), amd64.R11)
+	c.a.MOVQStoreImm32(amd64.BaseDisp(amd64.RSI, jitCFOldPC), -1)
+
+	c.a.ADDQImm(amd64.R9, 1)
+	c.a.ADDQImm(amd64.R8, 16)
+	c.a.SUBQImm(amd64.R10, 1)
+	c.a.JCC(amd64.NE, lLoop)
+
+	c.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxCurCF), amd64.RSI)
+	c.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxCI), amd64.R9)
+	c.a.MOVQStore(amd64.BaseDisp(x64Ctx, jitCtxBase), amd64.RDI)
+	c.a.MOVQStoreImm32(amd64.BaseDisp(x64Ctx, jitCtxFastRecDepth), 0)
+
+	c.a.MOVQLoad(amd64.R8, amd64.BaseDisp(x64Ctx, jitCtxTh))
+	c.a.ADDQImm(amd64.R9, 1) // newNFrame
+	c.a.MOVQStore(amd64.BaseDisp(amd64.R8, jitThNFrame), amd64.R9)
+	lHFOK := c.a.NewLabel()
+	c.a.CMPQMem(amd64.R9, amd64.BaseDisp(amd64.R8, jitThHighFrames))
+	c.a.JCC(amd64.LE, lHFOK)
+	c.a.MOVQStore(amd64.BaseDisp(amd64.R8, jitThHighFrames), amd64.R9)
+	c.a.Bind(lHFOK)
+
+	c.a.MOVQLoad(amd64.RCX, amd64.BaseDisp(x64Ctx, jitCtxCurBP))
+	c.a.MOVZXBL(amd64.R11, amd64.BaseDisp(amd64.RCX, jitBPMaxStack))
+	c.a.ADDQ(amd64.R11, amd64.RDI) // newTop = base + maxStack
+	c.a.MOVQStore(amd64.BaseDisp(amd64.R8, jitThTop), amd64.R11)
+	lHSOK := c.a.NewLabel()
+	c.a.CMPQMem(amd64.R11, amd64.BaseDisp(amd64.R8, jitThHighStack))
+	c.a.JCC(amd64.LE, lHSOK)
+	c.a.MOVQStore(amd64.BaseDisp(amd64.R8, jitThHighStack), amd64.R11)
+	c.a.Bind(lHSOK)
+	c.a.MOVQLoad(amd64.R11, amd64.BaseDisp(x64Ctx, jitCtxOptVecTmp))
+	c.a.JMPReg(amd64.R11)
 }

@@ -24,6 +24,17 @@ type jitTrampHelpers struct {
 	getFieldDict uintptr
 	findUpval    uintptr
 	allocClosure uintptr
+	matFastRec   uintptr
+}
+
+const jitFastRecMax = 24
+
+// jitFastRecFrame holds packed metadata (and ARM64 saved LR) for one hardware-CALL
+// shadow self-recursion frame:
+// packed bits 0..15: (a+1)*16; bits 16..47: retPC; bits 48..63: nresults (0 or 1).
+type jitFastRecFrame struct {
+	packed uint64
+	lr     uintptr
 }
 
 // jitExitCode values returned by native JIT code through internal/jit/call.Call.
@@ -113,7 +124,12 @@ type jitExecCtx struct {
 	rootShapeRef uint32    // s.shapes.rootRef
 	optOuterRem int64      // strip-mined outer remaining trip count for Tier-2 counted loops
 	optInitRem  int64      // initial remaining trip count when HasNumFloatInit skips materialize on iter-1 deopt
-	optVecTmp   uint64     // dedicated 8-byte scratch slot for SIMD vector loops (e.g. AMD64 pair counter save)
+	optVecTmp          uint64 // dedicated 8-byte scratch slot for SIMD vector loops (e.g. AMD64 pair counter save)
+	fastRecDepth       uint64  // active shadow self-recursion depth (0..jitFastRecMax)
+	fastRecPtr         uintptr // &s.jit.fastRecBuf[0]
+	stackEnd           uintptr // &th.stack[len(th.stack)]
+	fastRecHighPtr     uintptr // max &th.stack[frameEnd] reached during fastRec (0 when unused)
+	helperMatFastRec   uintptr
 	optSpill    [32]uint64 // pointer-free scratch spill slots for Tier-2 optimizing loop IR
 	optUVCache0 [32]int64  // preheader-cached closed/open int64 upval[0] for small read-only closure arrays
 	optUVCache1 [32]int64  // preheader-cached closed/open int64 upval[1] for small read-only closure arrays
@@ -158,6 +174,11 @@ const (
 	jitCtxHelperGetFieldDict = int32(unsafe.Offsetof(jitExecCtx{}.helperGetFieldDict))
 	jitCtxHelperFindUpval    = int32(unsafe.Offsetof(jitExecCtx{}.helperFindUpval))
 	jitCtxHelperAllocClosure = int32(unsafe.Offsetof(jitExecCtx{}.helperAllocClosure))
+	jitCtxHelperMatFastRec   = int32(unsafe.Offsetof(jitExecCtx{}.helperMatFastRec))
+	jitCtxStackEnd           = int32(unsafe.Offsetof(jitExecCtx{}.stackEnd))
+	jitCtxFastRecPtr         = int32(unsafe.Offsetof(jitExecCtx{}.fastRecPtr))
+	jitCtxFastRecDepth       = int32(unsafe.Offsetof(jitExecCtx{}.fastRecDepth))
+	jitCtxFastRecHighPtr     = int32(unsafe.Offsetof(jitExecCtx{}.fastRecHighPtr))
 	jitCtxJITEntries  = int32(unsafe.Offsetof(jitExecCtx{}.jitEntries))
 	jitCtxJITPCTables = int32(unsafe.Offsetof(jitExecCtx{}.jitPCTables))
 	jitCtxJITProtoCap = int32(unsafe.Offsetof(jitExecCtx{}.jitProtoCap))

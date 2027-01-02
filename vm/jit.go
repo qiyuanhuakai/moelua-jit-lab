@@ -249,6 +249,7 @@ type jitState struct {
 	natCacheLen     int                 // cached len(s.natives.entries) for selectIdx/toStringIdx
 	selectIdx       uint32              // cached static-native idx for base select (0B on vm.State)
 	toStringIdx     uint32              // cached static-native idx for base tostring (0B on vm.State)
+	fastRecBuf      [jitFastRecMax]jitFastRecFrame // shadow stack for hardware-CALL self-recursion (0B on vm.State/runJIT stack)
 }
 
 func (j *jitState) effectiveAlgFlags() ir.AlgFlags {
